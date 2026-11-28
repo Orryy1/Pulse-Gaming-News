@@ -648,3 +648,8 @@ Rechecked 2026-11-28 10:40 UK (codex-pulse-engine-20261128-1036): no change, not
 
 
 66. Pulse watch saveState: retry the state-live.json rename 3 times with a short wait when Windows returns EPERM or EBUSY, then exit 0 with a logged warning. 27 Nov 16:18: the first EPERM in all the watch's runs (a transient file lock) made the task report 0x1.
+
+
+## Engine check, 2026-11-28 15:06 UK (codex-pulse-engine-20261128-1502)
+
+No change, not in progress. Budget endpoint reports 99% from 27 Nov 15:49 UTC, now about 23 hours old; conservatively follow steps 1, 2 and 6. The single next eligible pick remains item 65 'Stance titles', a truthful Why-only STANCE_TITLE_SHARE=0.5 split. Canonical and scratchpad source/tests both contain RANKING_STANCE and no STANCE_TITLE; reuse Packaging Lab, verify stage identity and live settings, and exclude active title tests before building. Keep the 20-per-arm, 7-day subscriber/comment conversion pass mark with median views no lower; comments alone do not pass. No setting changed. Fresh RSS at 15:04 UTC lists two streams today, with no other upload listed since 27 Nov 17:16. The owning runtime should check the possible output gap before a growth test. Mac SSH host-key verification and orchestrator lock access remain blocked; no trust or permission workaround. FACT_REPAIR and LONG_WEEKLY_AFTER_TARGET due today await fresh evidence; parallax due tomorrow. Canonical Git status shows unrelated tracked deletions; leave them alone. Stage Git ownership is refused. Report commit/push awaits Git write access. Evidence: C:/Claude/analytics/pulse/engine_20261128_1502/report.md.

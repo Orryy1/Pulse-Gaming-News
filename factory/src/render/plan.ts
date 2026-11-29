@@ -416,7 +416,14 @@ export function splitAtThen<T extends { start: number; end: number; segment: num
   return joined;
 }
 
-const wordsOf = (s: string) => s.toLowerCase().replace(/[^a-z0-9' ]/g, "").split(/\s+/).filter(Boolean);
+const visualStopWords = new Set([
+  "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has", "have",
+  "he", "her", "his", "i", "in", "is", "it", "its", "of", "on", "or", "she",
+  "that", "the", "their", "they", "this", "to", "was", "we", "were", "what",
+  "when", "where", "which", "who", "will", "with", "you", "your",
+]);
+const wordsOf = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}']+/gu)
+  ?.filter((word) => !visualStopWords.has(word)) ?? [];
 const saidIn = (words: Word[], cut: { start: number; end: number }) =>
   new Set(words.filter((w) => toFrame(w.start) >= cut.start - 1 && toFrame(w.start) < cut.end).flatMap((w) => wordsOf(w.text)));
 
@@ -454,20 +461,15 @@ export function pictureForWords(
   uses: number[],
   last?: { type: string; index: number },
 ): number | undefined {
-  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9' ]/g, "").split(/\s+/).filter(Boolean);
-  const said = new Set(
-    words
-      .filter((w) => toFrame(w.start) >= cut.start - 1 && toFrame(w.start) < cut.end)
-      .flatMap((w) => norm(w.text)),
-  );
+  const said = saidIn(words, cut);
   let best: number | undefined;
   let bestScore = 0;
   for (const [i, im] of images.entries()) {
     if (!im.forWords || im.then || uses[i]! >= 1 || (last?.type === "image" && last.index === i)) continue;
-    const want = norm(im.forWords);
+    const want = [...new Set(wordsOf(im.forWords))];
     if (!want.length) continue;
     const hits = want.filter((w) => said.has(w)).length;
-    const score = Math.max(hits / want.length, said.size >= 3 ? hits / said.size : 0);
+    const score = Math.max(hits / want.length, said.size >= 2 && hits >= 2 ? hits / said.size : 0);
     if (score > bestScore) {
       bestScore = score;
       best = i;
@@ -703,7 +705,8 @@ export function planShots(
     if (footageFirst) return takeFootage(n, c, forBeat, calm, ownOnly);
     const len = c.end - c.start;
     const fits = clipOrder.filter(
-      (i) => !clipUsed[i] && clipFrames[i]! >= Math.min(len, MIN_SHOT),
+      (i) => !clipUsed[i] && clipFrames[i]! >= Math.min(len, MIN_SHOT) &&
+        !wordsElsewhere(clips[i]!, input.words, c),
     );
     if (!fits.length) return undefined;
     const tagged = forBeat === undefined ? undefined : fits.find((i) => matchesTarget(i, forBeat));
@@ -772,14 +775,15 @@ export function planShots(
     };
     const own = open.filter((i) => forBeat !== undefined && matchesTarget(i, forBeat));
     const free = open.filter(
-      (i) => clips[i]!.beatIndex === undefined && clips[i]!.role === undefined && !clips[i]!.cutsceneMatch?.targetKey,
+      (i) => clips[i]!.beatIndex === undefined && clips[i]!.role === undefined && !clips[i]!.cutsceneMatch?.targetKey &&
+        !wordsElsewhere(clips[i]!, input.words, c),
     );
     const beatsBefore = segments
       .slice(0, c.segment)
       .filter((s) => s.kind === "beat").length;
     const passed = open.filter((i) => {
       const cl = clips[i]!;
-      return !cl.cutsceneMatch?.targetKey && (
+      return !cl.cutsceneMatch?.targetKey && !wordsElsewhere(cl, input.words, c) && (
         cl.role === "hook" ||
         (cl.beatIndex !== undefined && cl.beatIndex < beatsBefore)
       );
@@ -791,9 +795,7 @@ export function planShots(
       ? worded
       : ownNow.length
         ? fresh(ownNow)
-        : own.length
-      ? fresh(own)
-      : ownOnly
+        : ownOnly
         ? undefined
         : free.length
           ? fresh(free)
@@ -1100,7 +1102,7 @@ function spendLeftoverClips(
     const isLast = n === shots.length - 1;
     const replaceable =
       s.media.type === "plate" ||
-      (im && (im.beatIndex === undefined || im.beatIndex !== beat));
+      (im && !im.forWords && (im.beatIndex === undefined || im.beatIndex !== beat));
     const len = s.end - s.start;
     const pick =
       replaceable && !(n === 0 && s.media.type === "image") && !isLast
@@ -1109,6 +1111,7 @@ function spendLeftoverClips(
             .filter(
               (i) =>
                 clipLeft(i) >= MIN_SHOT &&
+                !wordsElsewhere(clips[i]!, input.words, s) &&
                 !(prev?.media.type === "clip" && prev.media.index === i) &&
                 (!clips[i]!.cutsceneMatch?.targetKey ||
                   (beat !== undefined

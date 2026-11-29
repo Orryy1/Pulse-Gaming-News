@@ -336,6 +336,8 @@ export interface LongPlanInput {
   variant: number;
   /** Moments per ranking entry: when given, each sentence gets its own matched picture. */
   momentCounts?: number[];
+  /** Use sentence-bound evidence and illustrations. An unmatched sentence has a neutral plate. */
+  strictMomentVisuals?: boolean;
   /** Per entry, per sentence: what it lands on screen (momentKeys), so its picture arrives on that word. */
   momentKeys?: string[][][];
   /** The entry whose media plays behind the outro (the weekly recap's "our read" story). */
@@ -942,7 +944,7 @@ export function buildLongPlan(input: LongPlanInput): LongPlan {
         ]);
       };
       /** movingFirst: whether this chapter still has footage left to play (its own, or its game's from other chapters). */
-      const footageLeft = movingFirst
+      const footageLeft = movingFirst && !input.strictMomentVisuals
         ? () =>
             entryClips.some((k) => !clipUsed[k] && !clips[k]!.cutsceneMatch?.targetKey && !clips[k]!.stock) ||
             kinClips.some((k) => !clipUsed[k]) ||
@@ -955,6 +957,10 @@ export function buildLongPlan(input: LongPlanInput): LongPlan {
       let current = 0;
       /** stillsOnly: the fill's still fallback, asked when no clip fits the gap: no footage, or the gap goes to the plate. */
       const leastUsed = (stillsOnly = false): LongMedia => {
+        if (input.strictMomentVisuals) {
+          const still = entryImages.find((k) => images[k]!.moment === current && !atCap(k));
+          return still === undefined ? { type: "plate", index: 0 } : { type: "image", index: still };
+        }
         // An entry with no picture of its own never borrows the topic's art: for "Grand Theft Auto" that was
         // GTA V's key art under GTA Advance. It replays its own footage, or shows the branded plate.
         // An unplayed clip first: replaying one the chapter already showed repeats a moment (31 Oct 2026).
@@ -1111,6 +1117,7 @@ export function buildLongPlan(input: LongPlanInput): LongPlan {
         // sentence is spread across the chapter instead of all playing in its first minute and leaving the
         // rest to stills (29 Oct 2026 review).
         const footageFirst = (): LongMedia => {
+          if (input.strictMomentVisuals) return leastUsed(true);
           const loose = entryClips.filter(
             (k) => clips[k]!.moment === undefined,
           );

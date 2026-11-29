@@ -173,6 +173,7 @@ export async function visionQa(
   // runs on the mid tier; the other checks are a handful of frames and keep the top tier.
   return llm
     .structured({
+      site: "vision",
       system,
       content,
       schema: VisionQaSchema,

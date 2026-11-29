@@ -181,6 +181,7 @@ export function longDocOfScript(
 export function withoutSpoilerWarning(hook: string): string {
   return hook
     .trim()
+    .replace(/^Spoilers ahead for [^\r\n]+?, including the ending\.\s*/i, "")
     .replace(/^Spoiler warning:.*?this is your stop\.\s*/i, "")
     .replace(/\s*(?:Fair warning: story spoilers ahead\.|And expect story spoilers\.)$/i, "")
     .trim();

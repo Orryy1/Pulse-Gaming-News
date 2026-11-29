@@ -285,7 +285,7 @@ export function createServices(db: Db, cfg: Config): Services {
       },
       {
         enabled: true,
-        sites: [site],
+        sites: site === "releasegate" ? [site, "gameplay", "vision"] : [site],
         vision: true,
         timeoutMs: Math.min(cfg.codexTimeoutMinutes, 5) * 60_000,
         python: cfg.codexPython,
@@ -334,10 +334,12 @@ export function createServices(db: Db, cfg: Config): Services {
     logEvent(db, null, "note", {
       text: `Codex (the ChatGPT plan) now answers these steps instead of Claude, with Claude as the fallback: ${cfg.codexCalls.join(", ")}${cfg.codexVision ? " (vision checks included)" : ""}.`,
     }).catch(() => undefined);
+  const editorialReview = cfg.unattendedEditorial ? codexOnly("releasegate") : undefined;
   return {
     db,
     cfg,
     llm,
+    editorialReview,
     discover: async () => {
       const [rss, rockstar] = await Promise.all([
         fetchFeeds(FEEDS),
@@ -764,7 +766,7 @@ export function createServices(db: Db, cfg: Config): Services {
     normalise: normaliseLoudness,
     technicalQa,
     extractFrames,
-    visionQa: (frames, ctx) => visionQa(llm, frames, ctx),
+    visionQa: (frames, ctx) => visionQa(editorialReview ?? llm, frames, ctx),
     // The picture checker's hold (VISION_HOLD): down when the relay is down and neither the paid API nor Codex may look.
     visionDown: async () =>
       !cfg.visionPaidFallback && !(codexHere && cfg.codexVision) && (await localVisionDown()),

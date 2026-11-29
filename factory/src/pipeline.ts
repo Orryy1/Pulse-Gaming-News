@@ -684,7 +684,7 @@ import {
   muteFaults,
   passDecision,
 } from "./qa/graphicscheck.ts";
-import { releaseGateStep } from "./qa/releaseGate.ts";
+import { gateShots, scoreShots, releaseGateStep, type ScoredShot } from "./qa/releaseGate.ts";
 import { releaseWriterNotes, writerNoteHits } from "./editorial/writernotes.ts";
 import { guardScript, scriptSpoilers, stopForWriterNotes } from "./writerguard.ts";
 import { isContentFault, pausesEveryLane, platformAlert } from "./faultclass.ts";
@@ -1085,6 +1085,7 @@ export interface Services {
   db: Db;
   cfg: Config;
   llm: Llm;
+  editorialReview?: Llm;
   discover(): Promise<StoryCluster[]>;
   discoverEvergreen(): Promise<EvergreenCandidate[]>;
   fetchArticle(url: string): Promise<ArticleText | undefined>;
@@ -6998,13 +6999,15 @@ async function gameplayExperiments(cfg: Config) {
 async function priorGameplayReview(
   db: Db,
   id: string,
+  codexOnly: boolean,
 ): Promise<GameplayReview | undefined> {
   const [row] = await db.query<{ review: unknown }>(
     `SELECT detail->'review' AS review FROM events
       WHERE kind = 'gameplay_reviewed' AND detail->>'id' = $1 AND detail->'review' IS NOT NULL
+        AND (NOT $2::boolean OR detail->>'reviewedBy' = 'codex')
         AND created_at > now() - interval '24 hours'
       ORDER BY created_at DESC LIMIT 1`,
-    [id],
+    [id, codexOnly],
   );
   const parsed = GameplayReviewSchema.safeParse(row?.review);
   return parsed.success ? parsed.data : undefined;
@@ -7044,7 +7047,7 @@ export async function ingestGameplay(
       await writeMeta(dir, { status: "reviewing" });
       // A verdict whose file write failed (a locked folder) is not paid for or lost: the event holds it, and an
       // episode already made from it is the same episode (4 Nov 2026: clips reviewed up to five times over).
-      const prior = await priorGameplayReview(db, meta.id);
+      const prior = await priorGameplayReview(db, meta.id, Boolean(cfg.unattendedEditorial));
       let review: GameplayReview;
       if (prior) review = prior;
       else {
@@ -7057,8 +7060,9 @@ export async function ingestGameplay(
         }
         const words = (await s.hearClip?.(clip).catch(() => [])) ?? [];
         await writeWhole(path.join(dir, "words.json"), JSON.stringify(words));
+        if (cfg.unattendedEditorial && !s.editorialReview) throw new Error("ChatGPT gameplay reviewer unavailable");
         review = await reviewClip(
-          s.llm,
+          s.editorialReview ?? s.llm,
           dir,
           meta,
           words.map((w) => w.text).join(" "),
@@ -7066,6 +7070,7 @@ export async function ingestGameplay(
         );
         await logEvent(db, null, "gameplay_reviewed", {
           id: meta.id,
+          reviewedBy: cfg.unattendedEditorial ? "codex" : undefined,
           keep: review.keep,
           score: review.score,
           reason: review.reason,
@@ -7107,6 +7112,7 @@ export async function ingestGameplay(
             id: meta.id,
             dir,
             review,
+            reviewedBy: cfg.unattendedEditorial ? "codex" : undefined,
             rehearsal: isRehearsal(
               meta,
               dayKey(s.now(), cfg.timezone),
@@ -14106,7 +14112,12 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
     script.gta_guide?.versus ? versusPins(xs, moments) : xs;
   if (script.gta_guide?.versus)
     for (const [k, i] of versusPins(images, moments).entries()) images[k]!.moment = i.moment;
-  const clips = pinned(sounded?.clips ?? assets.clips ?? []).map((c) => ({
+  // Older scene-index caches pinned act-position guesses to individual sentences. Drop those guesses
+  // unless the named subject was independently confirmed in the picture.
+  const clips = pinned(sounded?.clips ?? assets.clips ?? []).filter((c) =>
+    !assets.releaseRepair?.excludedFiles.includes(c.file) && (
+    !(/^scene index:.*\(confidence 0\.3(?:[,)]|$)/i.test(c.reason ?? "")) || Boolean(c.cutsceneMatch?.targetKey)),
+  ).map((c) => ({
     file: c.file,
     durationSeconds: c.durationSeconds,
     beatIndex: c.beatIndex,
@@ -14171,6 +14182,7 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
       // Real-world photos only on their own sentence (REAL_PHOTOS_PINNED_ONLY; 31 Oct 2026 owner review).
       realPinnedOnly: s.cfg.realPhotosPinnedOnly,
       momentCounts: hasMoments ? moments.map((m) => m.length) : undefined,
+      strictMomentVisuals: hasMoments,
       momentKeys: hasMoments
         ? moments.map((e) => e.map(momentKeys))
         : undefined,
@@ -14211,6 +14223,15 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
       // trailers for that share, so documentaries and the rest keep LONG_MOVING_FIRST's own say.
       minMovingShare: script.evergreen_format === "ranking" ? (s.cfg.longMinMovingShare ?? 0) : 0,
     });
+  // A cached plan indexes the render clip list. Rebuild it when filtering changes that list.
+  const visualInputs = { version: 1 as const, files: clips.map((clip) => clip.file), strict: hasMoments };
+  const previousInputs = assets.longPlanVisualInputs;
+  if (assets.longPlan && (!previousInputs || previousInputs.strict !== hasMoments ||
+      previousInputs.version !== visualInputs.version || previousInputs.files.length !== clips.length ||
+      previousInputs.files.some((file, index) => file !== visualInputs.files[index]))) {
+    delete assets.longPlan;
+  }
+  assets.longPlanVisualInputs = visualInputs;
   const freshPlan = !assets.longPlan;
   let plan = assets.longPlan ?? makePlan();
   // LONG_OPENING_CONTRACT check or fix: the plan's two speeds go on the record (openingPace), the plan unchanged by it.
@@ -17015,12 +17036,30 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
     plan.totalFrames,
   );
   const entryProblems = entryCardProblems(entryCards, segments);
+  let pictureScores: ScoredShot[] = [];
+  if (s.cfg.unattendedEditorial && tech.ok) {
+    if (!s.editorialReview) throw new Error("ChatGPT shot reviewer unavailable");
+    const shots = gateShots(plan, words, [], []);
+    if (!shots.length) throw new Error("No narrated shots available for unattended review");
+    const frames = await s.extractFrames(final, path.join(dir, "qa", "narrated-shots"),
+      shots.map((shot) => shot.frame / plan.fps));
+    if (frames.length !== shots.length) throw new Error("Missing rendered frames for shot review");
+    const frameFiles = new Map(shots.map((shot, index) => [shot.index, frames[index]!]));
+    pictureScores = await scoreShots(shots, {
+      llm: s.editorialReview, kind: "Short", headline: script.headline, game: script.game_title,
+      frame: async (shot) => frameFiles.get(shot.index)!,
+    });
+    if (pictureScores.some((shot) => shot.score === undefined))
+      throw new Error("Incomplete ChatGPT shot review");
+  }
+  const mismatches = pictureScores.filter((shot) => shot.score! < 2);
   const qa = {
     technical: tech,
     vision: vision ?? null,
     rubric,
     media_rich: mediaRich,
     ...(entryCards.length ? { entry_cards: entryCards } : {}),
+    ...(pictureScores.length ? { narrated_shots: pictureScores } : {}),
     checked_at: s.now().toISOString(),
   };
   const visionProblems =
@@ -17052,7 +17091,8 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
       coverScreened: Boolean(coverLook),
     });
   }
-  const problems = [...tech.problems, ...visionProblems, ...entryProblems, ...frameProblems, ...adSafe];
+  const problems = [...tech.problems, ...visionProblems, ...entryProblems, ...frameProblems, ...adSafe,
+    ...mismatches.map((shot) => `Shot ${shot.index + 1} at ${shot.start}s: ${shot.reason}`)];
   // The check was skipped (the relay went down mid-render): held, the render kept on disk, checked again when back.
   if (
     s.cfg.visionHold &&
@@ -17111,6 +17151,11 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
       await markLibraryFaults(s.cfg.dataDir, script.game_title, libKeys, [...visionProblems, ...adSafe].join(" | "))
         .then((n) => (n ? logEvent(s.db, ep.id, "library_faults_marked", { keys: libKeys, marked: n }) : undefined))
         .catch(() => undefined);
+    for (const shot of mismatches) {
+      const media = plan.shots[shot.index]!.media;
+      if (media.type === "clip") off.clips.add(media.index);
+      if (media.type === "image") off.images.add(media.index);
+    }
     const dropped = dropOffending(withoutPlan, off);
     if (dropped.clips || dropped.images) {
       log("warn", "faulted media dropped for the retry", {
@@ -17150,6 +17195,11 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
 
 async function stepRequestApproval(s: Services, ep: Episode): Promise<void> {
   const script = ep.script_json!;
+  if (s.cfg.unattendedEditorial && ["news", "news_breaking", "evergreen", "free"].includes(ep.lane) &&
+      !Array.isArray(ep.qa_json?.narrated_shots)) {
+    await transition(s.db, ep.id, "rendered", "voiced", { qa_json: null });
+    return;
+  }
   const links = approvalLinks(s.cfg, ep.id);
   // At release, every lane: the script, the words as voiced and the captions. Fails, never holds for a tap.
   if (s.cfg.writerNotesGuard) {
@@ -17166,12 +17216,14 @@ async function stepRequestApproval(s: Services, ep: Episode): Promise<void> {
     });
     if (found.length) await stopForWriterNotes(s, ep, "at release", found);
   }
+  if (s.cfg.unattendedEditorial && ep.lane === "longform" && !ep.assets_json?.longPlan)
+    throw new Error("Missing shot plan for unattended longform release");
   // The release gate (src/qa/releaseGate.ts): every long video's shots (documentary, ranking, recap) are
   // scored against the words spoken over them before it may go out on its own, with the same thresholds.
   // A held one waits here for the owner like a manual approval.
   if (
     ep.lane === "longform" &&
-    longCraft(script, s.cfg).releaseGate &&
+    (s.cfg.unattendedEditorial || longCraft(script, s.cfg).releaseGate) &&
     ep.assets_json?.longPlan
   ) {
     const a = ep.assets_json;
@@ -17186,11 +17238,13 @@ async function stepRequestApproval(s: Services, ep: Episode): Promise<void> {
     const chapters = [...(script.entries ?? [])]
       .sort((x, y) => y.rank - x.rank)
       .map((e) => ({ game: e.game_title, year: e.year }));
+    if (s.cfg.unattendedEditorial && !s.editorialReview)
+      throw new Error("ChatGPT editorial reviewer unavailable");
     const held = await releaseGateStep(
       {
         db: s.db,
         cfg: s.cfg,
-        llm: s.llm,
+        llm: s.editorialReview ?? s.llm,
         notify: (m) => s.notify(m),
         now: () => s.now(),
         episodeDir: (id) => episodeDir(s.cfg, id),
@@ -17223,10 +17277,14 @@ async function stepRequestApproval(s: Services, ep: Episode): Promise<void> {
   // carry is reported as a labelled report ("reportedly" throughout, the title says so) under the lane's
   // usual mode: from 25 Oct 2026 the channel covers leaks and reports, clearly marked.
   const risky = !ep.story_json.corroborated;
+  const gameplay = ep.story_json.gameplay;
+  const reviewedGameplay = s.cfg.unattendedEditorial && ep.lane === "gameplay" &&
+    gameplay?.reviewedBy === "codex" && gameplay.review.keep === true && gameplay.review.radio_audible === false &&
+    script.gameplay?.inbox_id === gameplay.id && script.gameplay.radio === false && !gameplay.rehearsal;
   // The owner taps every gameplay Short: their own recordings never publish on a timer.
   // A twin repeats a Short the owner already approved: it goes out on its own.
   const mode =
-    ep.lane === "twin"
+    ep.lane === "twin" || reviewedGameplay
       ? "auto"
       : risky || ep.lane === "gameplay"
         ? "manual"
@@ -17235,6 +17293,13 @@ async function stepRequestApproval(s: Services, ep: Episode): Promise<void> {
           : ep.lane === "longform"
             ? s.cfg.longformApprovalMode
             : s.cfg.approvalMode;
+  // Unattended releases retain each lane's eligibility rules. A manual-only item stays private.
+  if (s.cfg.unattendedEditorial && (mode === "manual" || (argues && !argues.pass))) {
+    if (await transition(s.db, ep.id, "rendered", "rejected", {
+      last_error: argues && !argues.pass ? argues.problems.join(", ") : "not eligible for unattended release",
+    })) await logEvent(s.db, ep.id, "editorial_rejected", { lane: ep.lane, risky });
+    return;
+  }
   const when =
     mode === "auto"
       ? "Auto mode: publishing now."
@@ -17246,7 +17311,9 @@ async function stepRequestApproval(s: Services, ep: Episode): Promise<void> {
   const g = script.gameplay;
   const tap = gameplayLinks(s.cfg, ep.id, Boolean(g?.live));
   const rehearsal = ep.lane === "gameplay" && !!ep.story_json.gameplay?.rehearsal;
-  const description = rehearsal && g
+  const description = reviewedGameplay
+    ? [`Gameplay review passed. ${g?.question ?? ""}`, `▶️ [Watch](${links.preview})`]
+    : rehearsal && g
     ? [
         "🧪 **Rehearsal: nothing here can publish.**",
         `**Question:** ${g.question}`,
@@ -17298,7 +17365,7 @@ async function stepRequestApproval(s: Services, ep: Episode): Promise<void> {
     );
   const delivered = await s.notify({
     // Gameplay notices buzz the phone: the Maze Bank Short sat unseen for 48 hours among the channel's alerts.
-    ping: ep.lane === "gameplay",
+    ping: ep.lane === "gameplay" && !s.cfg.unattendedEditorial,
     embeds: [
       {
         title: `🎬 ${rehearsal ? "[REHEARSAL] " : ""}${script.youtube.title}`,
@@ -17316,7 +17383,7 @@ async function stepRequestApproval(s: Services, ep: Episode): Promise<void> {
       "approval notice could not be posted to Discord; retrying before any auto-publish",
     );
   // The owner's tap is the only way a gameplay Short moves: a notice that never arrived is tried again.
-  if (delivered === false && ep.lane === "gameplay")
+  if (delivered === false && ep.lane === "gameplay" && !reviewedGameplay)
     throw new Error(
       "gameplay approval notice could not be posted to Discord; trying again",
     );
@@ -17354,6 +17421,12 @@ async function stepAwaitApproval(s: Services, ep: Episode): Promise<void> {
   const waited =
     s.now().getTime() - new Date(ep.approval_requested_at).getTime();
   if (ep.approval_mode === "manual") {
+    if (s.cfg.unattendedEditorial) {
+      await transition(s.db, ep.id, "awaiting_approval", "rendered", {
+        approval_requested_at: null, approval_mode: null,
+      });
+      return;
+    }
     const gameplay = ep.lane === "gameplay";
     const expiryHours = gameplay
       ? s.cfg.gameplayApprovalHours

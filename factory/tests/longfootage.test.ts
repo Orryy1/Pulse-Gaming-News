@@ -365,6 +365,22 @@ function timeline(n: number) {
   return { words, segments, duration: t + 6 };
 }
 
+test("strict sentence visuals never borrow the next sentence's footage or use generic B-roll as evidence", () => {
+  const { words, segments, duration } = timeline(2);
+  const plan = buildLongPlan({
+    segments, words, durationSeconds: duration, images: [],
+    clips: [
+      { durationSeconds: 6, beatIndex: 0, moment: 1 },
+      { durationSeconds: 6, beatIndex: 0 },
+    ],
+    variant: 0, momentCounts: [2], movingFirst: true, strictMomentVisuals: true,
+  });
+  const cuts = plan.shots.filter(({ segment }) => segment === 1);
+  assert.equal(cuts[0]?.media.type, "plate", "the first sentence has no matched visual");
+  assert.ok(cuts.some(({ media }) => media.type === "clip" && media.index === 0));
+  assert.ok(cuts.every(({ media }) => media.type !== "clip" || media.index !== 1));
+});
+
 test("LONG_MOVING_FIRST: unplayed footage comes before stills, and a still with footage to come is a brief accent", () => {
   const { words, segments, duration } = timeline(8);
   // Eight sentences, each with a pinned still; footage: loose clips plus one per even sentence.

@@ -34,7 +34,7 @@ import { clipBigText, clipOverlayText } from "../assets/cliptext.ts";
 import { checkClip, hasSubjectFallback, lookSubject, namedSubjects, SUBJECT_CONFIDENCE, type SubjectAsk } from "../assets/scenecheck.ts";
 import { rejectReason, screenFrames, subjectFrames, type FrameFlags, type SubjectLook } from "../assets/localvision.ts";
 import type { VisualAsset } from "../assets/steam.ts";
-import { brollShotAtPlace, findQuote, findShots, shotAtPlace } from "./lookup.ts";
+import { findQuote, findShots } from "./lookup.ts";
 import { indexNamesFor, loadSceneIndex, sceneSlug, type SceneIndex, type SceneShot } from "./schema.ts";
 import { requestSceneIndex } from "./job.ts";
 import { sectionArgs } from "./build.ts";
@@ -182,13 +182,6 @@ export function planIndexedClips(
       ...(within ? { within } : {}),
     }))
       candidates.push({ shot: h.shot, confidence: h.confidence });
-    // Nothing in the act matched by name or words: the act's own scene at the line's place in the chapter (a chapter
-    // about the game rather than its story takes the liveliest shot near that place: brollShotAtPlace).
-    if (t.within) {
-      const at = (t.within.broll ? brollShotAtPlace : shotAtPlace)(index, t.within, MIN_CLIP_SECONDS + 0.3);
-      if (at !== undefined && !candidates.some((c) => c.shot === at))
-        candidates.push({ shot: at, confidence: 0.3 });
-    }
     for (const c of candidates) {
       const shot = index.shots[c.shot];
       if (!shot || shot.blank || shot.menu || (o.allow && !o.allow(shot, t.key))) continue;

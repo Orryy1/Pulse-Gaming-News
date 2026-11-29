@@ -329,6 +329,7 @@ async function documentary(dir: string, scoresPerShot: number[]) {
     notify: async (m: any) => void notices.push(m),
     now: () => new Date("2026-10-30T12:00:00Z"),
     episodeDir: () => dir,
+    scan: async () => ({ frames: 2, empty: 0, share: 0, at: [] }),
     frame: async (_v: string, _t: number, dest: string) => {
       await fs.mkdir(path.dirname(dest), { recursive: true });
       await fs.writeFile(dest, "jpeg");
@@ -453,4 +454,35 @@ test("the gate fails a film on the empty slate, without footage or with placehol
     "a game with nothing to find is not held for it",
   );
   assert.match(gateDecision(stats, limits, [], { ...good, placeholders: 7 }).reasons[0]!, /placeholder/);
+});
+
+test("unattended review retries unavailable evidence before any release", async () => {
+  const { db, s, ctx, notices } = await documentary(await tmpDir(), []);
+  s.cfg.unattendedEditorial = true;
+  const ep = (await getEpisode(db, "doc1"))!;
+  await assert.rejects(releaseGateStep(s, ep, ctx), /incomplete shot coverage/);
+  assert.equal((await getEpisode(db, "doc1"))!.status, "rendered");
+  assert.equal(notices.length, 0);
+  await db.close();
+});
+
+test("unattended review replaces a wrong clip once and keeps a failed recut private", async () => {
+  const { db, s, ctx, notices } = await documentary(await tmpDir(), [0, 2]);
+  s.cfg.unattendedEditorial = true;
+  const ep = (await getEpisode(db, "doc1"))!;
+  const assets = ep.assets_json!;
+  assets.longPlan!.shots[0]!.media = { type: "clip", index: 0 };
+  assets.longPlanVisualInputs = { version: 1, strict: true, files: ["wrong.mp4"] };
+  assert.equal(await releaseGateStep(s, ep, ctx), true);
+  const recut = (await getEpisode(db, "doc1"))!;
+  assert.equal(recut.status, "voiced");
+  assert.deepEqual(recut.assets_json!.releaseRepair?.excludedFiles, ["wrong.mp4"]);
+  assert.equal(recut.assets_json!.longPlan, undefined);
+  await transition(db, ep.id, "voiced", "rendered", {
+    assets_json: { ...assets, releaseRepair: recut.assets_json!.releaseRepair },
+  });
+  assert.equal(await releaseGateStep(s, (await getEpisode(db, ep.id))!, ctx), true);
+  assert.equal((await getEpisode(db, ep.id))!.status, "rejected");
+  assert.equal(notices.length, 0);
+  await db.close();
 });

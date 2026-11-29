@@ -460,6 +460,13 @@ test("in a line with two sentences, the clip chosen for the words said now plays
 
 // ---------------------------------------------------------------- 4. no hardware or merchandise
 
+test("the short planner cannot match a clip using only shared filler words", () => {
+  const clips = [{ forWords: "The bike is on the bridge", durationSeconds: 4 }];
+  const words = "The plane is on the runway".split(" ")
+    .map((text, i) => ({ text, start: i * 0.34, end: i * 0.34 + 0.28 }));
+  assert.equal(clipForWords(clips, [0], words, { start: 0, end: 120 }), undefined);
+});
+
 test("controllers, consoles, editions and merch are hardware; a story about them may show them", () => {
   assert.ok(
     isHardwareAsset({
@@ -689,6 +696,14 @@ test("a comparison line's footage of the other game never opens the Short", asyn
   assert.equal(clipOfOtherGame(six, "Grand Theft Auto VI"), false);
   assert.equal(clipOfOtherGame(own, "Grand Theft Auto V"), false);
   assert.deepEqual(openingCandidates([own, six] as never, { game: "Grand Theft Auto VI", entries: 0 } as never), [1]);
+});
+
+test("a still cannot earn a sentence match on shared articles and prepositions", async () => {
+  const { pictureForWords } = await import("../src/render/plan.ts");
+  const words = "The plane is on the runway".split(" ")
+    .map((text, i) => ({ text, start: i * 0.3, end: i * 0.3 + 0.25 }));
+  const images = [{ kind: "screenshot", aspect: 1, forWords: "The bike is on the bridge" }];
+  assert.equal(pictureForWords(images, words, { start: 0, end: 90 }, [0]), undefined);
 });
 
 test("a picture chosen for a sentence plays over a cut inside that sentence, even when the sentence spans several cuts", async () => {

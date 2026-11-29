@@ -378,6 +378,28 @@ test("formatMetric: views rendered as integer", () => {
   assert.equal(a.formatMetric("views", 1234.7), "1235");
 });
 
+test("analyseStory skips metrics that the platform did not report", () => {
+  const { updates } = a.analyseStory({
+    story: { id: "missing-analytics", title: "Test" },
+    snapshot: { views: 500, retention_percent: null, comments: null },
+    modelState: new Map(),
+  });
+  assert.deepEqual([...new Set(updates.map(({ metric }) => metric))], ["views"]);
+});
+
+test("analyseStory keeps real zeroes and allows repeat-viewing retention", () => {
+  const story = { id: "real-analytics", title: "Test" };
+  function observe(snapshot) {
+    const { updates } = a.analyseStory({ story, snapshot, modelState: new Map() });
+    return Object.fromEntries(updates.map(({ metric, running_mean }) => [metric, running_mean]));
+  }
+  const zero = observe({ views: "500", retention_percent: 0, average_percentage_viewed: 50, comments: "0" });
+  assert.equal(zero.avg_view_pct, 0);
+  assert.equal(zero.comments_per_view, 0);
+  assert.equal(observe({ views: 500, retention_percent: null, average_percentage_viewed: "125" }).avg_view_pct, 1.25);
+  assert.deepEqual(observe({ views: null, retention_percent: "", comments: "" }), {});
+});
+
 // ── latestSnapshotsByPlatform ────────────────────────────────────
 
 test("latestSnapshotsByPlatform: keeps the most recent per platform", () => {

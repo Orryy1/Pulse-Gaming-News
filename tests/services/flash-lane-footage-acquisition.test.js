@@ -113,3 +113,21 @@ test("footage acquisition markdown is readable and explicit about safety", () =>
   assert.match(md, /Shopping List/);
   assert.match(md, /No downloads are performed/);
 });
+
+test("GTA footage shortlist keeps approved candidates separate from validated windows", () => {
+  const clip = { id: "algrow:1", title: "Motorbike", source: "Capture log",
+    startSeconds: 3, endSeconds: 7, rights: { status: "approved", evidence: "Rights log" } };
+  const plan = buildFlashLaneFootageAcquisitionPlan({
+    frameReport: frameReport(),
+    segmentValidationReport: segmentReport(),
+    footageStoryboard: [{ beat: "Motorbike chase", candidates: [
+      clip, { ...clip, id: "unverified", rights: { status: "unverified" } },
+      { ...clip, id: "no-proof", rights: { status: "approved" } },
+      { ...clip, id: "spoiler", spoiler: true },
+    ] }],
+  });
+  assert.equal(plan.validated_clip_windows, 1);
+  assert.equal(plan.verdict, "needs_more_validated_footage");
+  assert.deepEqual(plan.footage_shortlist[0].candidates.map(({ id }) => id), ["algrow:1"]);
+  assert.match(renderFlashLaneFootageAcquisitionMarkdown(plan), /Motorbike chase/);
+});

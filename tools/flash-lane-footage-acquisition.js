@@ -2,7 +2,7 @@
 "use strict";
 
 const path = require("node:path");
-const fs = require("fs-extra");
+const fs = require("node:fs/promises");
 
 const {
   buildFlashLaneFootageAcquisitionPlan,
@@ -21,6 +21,7 @@ function parseArgs(argv) {
     storyId: null,
     frameReport: DEFAULT_FRAME_REPORT,
     segmentReport: DEFAULT_SEGMENT_REPORT,
+    footageStoryboard: null,
   };
   for (let i = 2; i < argv.length; i++) {
     const arg = argv[i];
@@ -29,6 +30,10 @@ function parseArgs(argv) {
     else if (arg === "--story" || arg === "--story-id") args.storyId = argv[++i] || null;
     else if (arg === "--frame-report") args.frameReport = argv[++i] || DEFAULT_FRAME_REPORT;
     else if (arg === "--segment-report") args.segmentReport = argv[++i] || DEFAULT_SEGMENT_REPORT;
+    else if (arg === "--footage-storyboard") {
+      args.footageStoryboard = argv[++i];
+      if (!args.footageStoryboard) throw new Error("--footage-storyboard requires a JSON path");
+    }
   }
   return args;
 }
@@ -42,6 +47,7 @@ function printHelp() {
       "  --story-id <id>       Story id to inspect",
       "  --frame-report <p>    Controlled frame extraction worker report",
       "  --segment-report <p>  Official trailer segment validation report",
+      "  --footage-storyboard <p>  Optional GTA VI footage shortlist JSON from Leonida Intel",
       "  --json                Print JSON instead of Markdown",
       "",
       "This command is report-only. It creates a shopping list for missing validated footage windows.",
@@ -51,8 +57,12 @@ function printHelp() {
 
 async function readJson(filePath, label) {
   const resolved = path.resolve(ROOT, filePath);
-  if (!(await fs.pathExists(resolved))) throw new Error(`${label} not found: ${resolved}`);
-  return { path: resolved, data: await fs.readJson(resolved) };
+  try {
+    return { path: resolved, data: JSON.parse(await fs.readFile(resolved, "utf8")) };
+  } catch (error) {
+    if (error.code === "ENOENT") throw new Error(`${label} not found: ${resolved}`);
+    throw error;
+  }
 }
 
 async function main() {
@@ -63,19 +73,19 @@ async function main() {
   }
   const frame = await readJson(args.frameReport, "frame report");
   const segment = await readJson(args.segmentReport, "segment report");
+  const storyboard = args.footageStoryboard ? await readJson(args.footageStoryboard, "footage storyboard") : null;
   const plan = buildFlashLaneFootageAcquisitionPlan({
     storyId: args.storyId,
     frameReport: frame.data,
     segmentValidationReport: segment.data,
+    footageStoryboard: storyboard?.data ?? null,
   });
   plan.frame_report_source = frame.path;
   plan.segment_report_source = segment.path;
   const markdown = renderFlashLaneFootageAcquisitionMarkdown(plan);
 
-  await fs.ensureDir(OUT);
-  await fs.writeJson(path.join(OUT, "flash_lane_footage_acquisition_v1.json"), plan, {
-    spaces: 2,
-  });
+  await fs.mkdir(OUT, { recursive: true });
+  await fs.writeFile(path.join(OUT, "flash_lane_footage_acquisition_v1.json"), JSON.stringify(plan, null, 2) + "\n", "utf8");
   await fs.writeFile(path.join(OUT, "flash_lane_footage_acquisition_v1.md"), markdown, "utf8");
   process.stdout.write(args.json ? JSON.stringify(plan, null, 2) + "\n" : markdown);
   process.stderr.write("[flash-footage-acquisition] wrote test/output/flash_lane_footage_acquisition_v1.{json,md}\n");

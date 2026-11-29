@@ -684,7 +684,7 @@ import {
   muteFaults,
   passDecision,
 } from "./qa/graphicscheck.ts";
-import { gateShots, scoreShots, releaseGateStep, type ScoredShot } from "./qa/releaseGate.ts";
+import { gateSequence, gateShots, scoreShots, releaseGateStep, type ScoredShot } from "./qa/releaseGate.ts";
 import { releaseWriterNotes, writerNoteHits } from "./editorial/writernotes.ts";
 import { guardScript, scriptSpoilers, stopForWriterNotes } from "./writerguard.ts";
 import { isContentFault, pausesEveryLane, platformAlert } from "./faultclass.ts";
@@ -17048,6 +17048,7 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
     pictureScores = await scoreShots(shots, {
       llm: s.editorialReview, kind: "Short", headline: script.headline, game: script.game_title,
       frame: async (shot) => frameFiles.get(shot.index)!,
+      sequence: (shot) => gateSequence(final, shot, path.join(dir, "qa", "narrated-shots", `seq${shot.index}.jpg`)),
     });
     if (pictureScores.some((shot) => shot.score === undefined))
       throw new Error("Incomplete ChatGPT shot review");

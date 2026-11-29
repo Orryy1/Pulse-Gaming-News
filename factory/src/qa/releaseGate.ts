@@ -63,6 +63,7 @@ export interface GateShot {
 }
 
 export interface ScoredShot extends GateShot {
+  evidence?: "sequence" | "frame";
   score?: number; // 0-3; absent when the model did not score it
   reason: string;
 }
@@ -290,6 +291,7 @@ export async function scoreShots(
   deps: {
     llm: Llm;
     frame: (shot: GateShot) => Promise<string>;
+    sequence?: (shot: GateShot) => Promise<string>;
     headline: string;
     game: string;
     /** The owner's word for the format (src/longformat.ts longKindLabel); default Documentary. */
@@ -309,9 +311,11 @@ export async function scoreShots(
     const content: LlmContent = [];
     const files: string[] = [];
     for (const [i, s] of batch.entries()) {
-      const file = await deps.frame(s);
+      const sequence = deps.sequence && needsSequence(s) ? deps.sequence : undefined;
+      const file = await (sequence ?? deps.frame)(s);
       files.push(file);
-      content.push({ type: "text", text: `Frame ${i + 1} of ${batch.length}` });
+      content.push({ type: "text", text: `Frame ${i + 1} of ${batch.length}` +
+        (sequence ? ". Three samples of this shot in playback order, left to right. Inspect the initial state, action and outcome. Contradicted order or numbers score 0. If the claimed change is not visible, score at most 1. Give one score for the shot." : "") });
       content.push({
         type: "image",
         source: {
@@ -348,6 +352,7 @@ export async function scoreShots(
       const f = byFrame.get(i + 1);
       out.push({
         ...s,
+        evidence: deps.sequence && needsSequence(s) ? "sequence" : "frame",
         score: f ? Math.max(0, Math.min(3, Math.round(f.score))) : undefined,
         reason: f ? f.reason.slice(0, 200) : "not scored",
       });
@@ -356,7 +361,22 @@ export async function scoreShots(
   return out;
 }
 
-/** One frame from the middle of a shot, 384 px wide, as the model sees it. */
+export function needsSequence(shot: GateShot): boolean {
+  return shot.end - shot.start >= 0.75 &&
+    /\b(?:counter|increas(?:e[sd]?|ing)|decreas(?:e[sd]?|ing)|ris(?:e[sd]?|ing)|rose|fell|drops?|dropped|before|after|then|turns? into|changes? (?:to|from)|goes from|went from|cross(?:es|ed)|lands?|landed|overtakes?)\b/i.test(shot.words);
+}
+
+/** One chronological triptych from a single rendered interval. */
+export async function gateSequence(video: string, shot: GateShot, dest: string): Promise<string> {
+  await fs.mkdir(path.dirname(dest), {recursive: true});
+  const inputs = [0.12, 0.5, 0.88].flatMap((fraction) =>
+    ["-ss", (shot.start + (shot.end - shot.start) * fraction).toFixed(4), "-i", video]);
+  const panels = [0, 1, 2].map((i) => `[${i}:v]scale=480:-2,setsar=1[p${i}]`);
+  await run(FFMPEG, ["-nostdin", "-loglevel", "error", "-y", ...inputs, "-filter_complex",
+    [...panels, "[p0][p1][p2]hstack=inputs=3[out]"].join(";"), "-map", "[out]", "-frames:v", "1", "-q:v", "3", dest]);
+  return dest;
+}
+
 export async function gateFrame(
   video: string,
   seconds: number,
@@ -524,6 +544,8 @@ export async function scoreEpisode(
       headline: script.headline,
       game: script.game_title,
       kind: longKindLabel(longFormatOf(script)),
+      sequence: s.cfg.unattendedEditorial && !s.frame
+        ? (shot) => gateSequence(video, shot, path.join(frameDir, `seq${shot.index}.jpg`)) : undefined,
       frame: (shot) =>
         grab(
           video,
@@ -604,7 +626,7 @@ export async function releaseGateStep(
     ep.script_json?.youtube.title ?? ep.script_json?.headline ?? ep.id;
   const prior = ep.qa_json?.release as GateResult | undefined;
   let result: GateResult;
-  if (prior && (!s.cfg.unattendedEditorial || (prior.reviewedBy === "codex" && prior.shots?.length && prior.shots.every((shot) => shot.score !== undefined && (!prior.pass || shot.score >= 2)))) && prior.for === (ep.qa_json?.checked_at ?? null) && prior.shots) {
+  if (prior && (!s.cfg.unattendedEditorial || (prior.reviewedBy === "codex" && prior.shots?.length && prior.shots.every((shot) => !needsSequence(shot) || shot.evidence === "sequence") && prior.shots.every((shot) => shot.score !== undefined && (!prior.pass || shot.score >= 2)))) && prior.for === (ep.qa_json?.checked_at ?? null) && prior.shots) {
     result = prior;
   } else {
     try {

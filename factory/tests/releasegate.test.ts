@@ -486,3 +486,12 @@ test("unattended review replaces a wrong clip once and keeps a failed recut priv
   assert.equal(notices.length, 0);
   await db.close();
 });
+
+test("sequence evidence is reserved for observable changes with enough screen time", async () => {
+  const { needsSequence } = await import("../src/qa/releaseGate.ts");
+  const sample = { start: 1, end: 5, index: 0, seconds: 4, frame: 90, chapter: "GTA V", words: "The counter rises to seventeen." };
+  assert.equal(needsSequence(sample), true);
+  assert.equal(needsSequence({ ...sample, words: "The helicopter landed." }), true);
+  assert.equal(needsSequence({ ...sample, end: 1.3 }), false);
+  assert.equal(needsSequence({ ...sample, words: "The helicopter is blue." }), false);
+});

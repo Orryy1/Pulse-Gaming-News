@@ -6,6 +6,8 @@ import { captureCtr, ctrCaptureDue, type ReachClient } from "./reach.ts";
 import { runPreRenderGate } from "./qa/preRenderGate.ts";
 import { scorePackagingConcept } from "./packaging/titleFirst.ts";
 import { buildEndScreenBridge, planCliffhangerShorts } from "./editorial/bingeFunnel.ts";
+import { formatThumbAbDiscord, generateThumbAbPack } from "./render/thumbLab.ts";
+import { evaluateLongDemand } from "./discovery/demandGate.ts";
 import { packBeforeUpload, pickHookWords, rankTitles } from "./packaging/lab.ts";
 import { loadModel } from "./packaging/score.ts";
 import { strandThumbWords, strandTitleProblems } from "./strandframe.ts";
@@ -15594,6 +15596,39 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
     } catch (err) {
       log("warn", "binge funnel plan skipped", { episode: ep.id, error: errorMessage(err) });
     }
+  }
+  // THUMB_AB_LAB (src/render/thumbLab.ts): render 3 distinct high-CTR PNG variants for YouTube Test & Compare.
+  if (process.env.THUMB_AB_LAB === "true") {
+    try {
+      const heroCandidates = [path.join(dir, "thumb.png"), ...(assets.media ?? []).map((m) => m.file).filter((f) => /\.(png|jpe?g|webp)$/i.test(f))];
+      let sourceImage = "";
+      for (const c of heroCandidates) {
+        if (c && (await fs.access(c).then(() => true, () => false))) { sourceImage = c; break; }
+      }
+      if (sourceImage) {
+        const manifest = await generateThumbAbPack({
+          episodeId: ep.id,
+          episodeDir: dir,
+          sourceImage,
+          title: script.youtube?.title || script.headline || ep.id,
+          game: script.game_title || "",
+        });
+        await logEvent(s.db, ep.id, "thumb_ab_pack", { variants: manifest.variants.length });
+        await s.notify({ level: "info", content: formatThumbAbDiscord(manifest, s.cfg.publicUrl, ep.youtube_video_id ?? undefined) }).catch(() => undefined);
+      }
+    } catch (err) {
+      log("warn", "thumb A/B lab skipped", { episode: ep.id, error: errorMessage(err) });
+    }
+  }
+  // DEMAND_GATE_LONG telemetry: record live demand score alongside every rendered Long.
+  if (process.env.DEMAND_GATE_LONG === "true") {
+    await evaluateLongDemand({
+      topic: script.youtube?.title || script.headline || ep.id,
+      game: script.game_title || "",
+      dataDir: s.cfg.dataDir,
+    })
+      .then((v) => logEvent(s.db, ep.id, "demand_gate_score", { score: v.score, pass: v.pass, signals: v.signals }))
+      .catch(() => undefined);
   }
   const tech = await s.technicalQa(final, renderSeconds, {
     minSeconds: 180,

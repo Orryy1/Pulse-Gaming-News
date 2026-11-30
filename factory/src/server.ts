@@ -36,6 +36,11 @@ import {
   readCommentDemand,
   runCommentDemandJob,
 } from "./discovery/commentDemand.ts";
+import {
+  buildDemandBackedLongBoard,
+  evaluateLongDemand,
+} from "./discovery/demandGate.ts";
+import { renderSponsorMediaKitHtml } from "./site/sponsorKit.ts";
 import { runDiskHygiene } from "./lib/diskHygiene.ts";
 
 /** Module-level quota-aware scheduler populated by main() for /admin/jobs telemetry. */
@@ -1067,6 +1072,9 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
             retentionBoost: process.env.RETENTION_BOOST === "true",
             loopSeam: process.env.LOOP_SEAM === "true",
             localLlmFallback: process.env.LOCAL_LLM_FALLBACK !== "false",
+            demandGateLong: process.env.DEMAND_GATE_LONG === "true",
+            thumbAbLab: process.env.THUMB_AB_LAB === "true",
+            debatePin: process.env.DEBATE_PIN === "true",
           },
         }),
       );
@@ -1129,6 +1137,61 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
       res.writeHead(200, { "content-type": "application/json" }).end(
         JSON.stringify({ ok: true, ...(await readDubQueue(cfg.dataDir)) }),
       );
+      return;
+    }
+    // Public auto-updating Sponsor Media Kit (no secrets exposed — live public channel stats only).
+    if (url.pathname === "/sponsors" && req.method === "GET") {
+      const [northStar, series, dubs] = await Promise.all([
+        computeNorthStarScorecard(db, { dataDir: cfg.dataDir }),
+        readSeriesMomentum(cfg.dataDir),
+        readDubQueue(cfg.dataDir),
+      ]);
+      res
+        .writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "public, max-age=300",
+        })
+        .end(renderSponsorMediaKitHtml({ northStar, series, dubs }));
+      return;
+    }
+    if (url.pathname === "/admin/demand-gate" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      const topic = url.searchParams.get("topic")?.trim();
+      if (topic) {
+        const verdict = await evaluateLongDemand({
+          topic,
+          game: url.searchParams.get("game")?.trim() || undefined,
+          dataDir: cfg.dataDir,
+        });
+        res.writeHead(200, { "content-type": "application/json" }).end(
+          JSON.stringify({ ok: true, verdict }),
+        );
+        return;
+      }
+      const board = await buildDemandBackedLongBoard(cfg.dataDir);
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ ok: true, ...board }),
+      );
+      return;
+    }
+    if (url.pathname === "/admin/thumb-file" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      const ep = String(url.searchParams.get("episode") ?? "").trim();
+      const variant = String(url.searchParams.get("variant") ?? "").trim().toLowerCase();
+      if (!/^[A-Za-z0-9_-]{3,80}$/.test(ep) || !/^(a|b|c)$/.test(variant)) {
+        res.writeHead(400).end("Invalid episode or variant");
+        return;
+      }
+      const pngPath = path.join(cfg.dataDir, "episodes", ep, "thumbs_ab", `variant_${variant}.png`);
+      if (!fs.existsSync(pngPath)) {
+        res.writeHead(404).end("Thumbnail variant not found");
+        return;
+      }
+      res.writeHead(200, {
+        "content-type": "image/png",
+        "content-disposition": `inline; filename="${ep}_variant_${variant}.png"`,
+      });
+      fs.createReadStream(pngPath).pipe(res);
       return;
     }
     if (url.pathname === "/admin/dub-file" && req.method === "GET") {

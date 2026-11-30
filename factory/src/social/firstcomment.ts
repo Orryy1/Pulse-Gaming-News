@@ -6,6 +6,7 @@
 
 import type { Script } from "../editorial/schema.ts";
 import { pinnedComment } from "../editorial/seo.ts";
+import { craftDebateQuestion } from "./debateEngine.ts";
 
 const QUESTION_MAX = 140;
 
@@ -27,7 +28,20 @@ export function arguableQuestion(script: Script): string {
   // 19 Nov 2026: scripts now end on a verdict, so from 12 Nov 41 Shorts in a row posted no comment at all. The
   // writer's own comment_question (one per Short, in its specifics, so never the repeated text a spam filter hides)
   // stands in when the video does not end on a question.
-  return usable(script.loop_line) || usable(script.comment_question);
+  const direct = usable(script.loop_line) || usable(script.comment_question);
+  if (direct) return direct;
+  if (process.env.DEBATE_PIN === "true") {
+    const title = script.youtube?.title || script.headline || "";
+    if (title) {
+      return craftDebateQuestion({
+        episodeId: `${title}|${script.game_title ?? ""}`,
+        title,
+        game: script.game_title,
+        verdict: script.verdict,
+      });
+    }
+  }
+  return "";
 }
 
 /** True for the plain story Shorts, whose comment opens on one general question. */

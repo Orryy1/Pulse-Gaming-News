@@ -788,7 +788,14 @@ export function allFaults(
   return { faults, memory: stuck.memory, thin: disk.thin };
 }
 
-/** True while the Mac renders: remotion, ffmpeg or headless Chrome running (pure over the probe's process list). */
+const LIVE_STREAM_FFMPEG =
+  /liveclips[\\/]buffer|rtmps:\/\/a\.rtmps\.youtube\.com\/live2|ttvnw\.net|stream-relay/i;
+
+/** True while the Mac renders: remotion, headless Chrome, or a non-livestream ffmpeg job (pure over the probe's process list). */
 export function rendering(procs: readonly string[]): boolean {
-  return procs.some((p) => /remotion|ffmpeg|chrome-headless-shell/i.test(p));
+  return procs.some(
+    (p) =>
+      /remotion|chrome-headless-shell/i.test(p) ||
+      (/ffmpeg/i.test(p) && !LIVE_STREAM_FFMPEG.test(p)),
+  );
 }

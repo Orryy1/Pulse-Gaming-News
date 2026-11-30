@@ -388,6 +388,19 @@ export async function mineVod(
   const verdict = deps.verdict ?? askLocalVerdict;
   let list = asks;
   const moments: MinedMoment[] = [];
+  if (!deps.frame) {
+    const exists = await fs
+      .access(vod.file)
+      .then(() => true)
+      .catch(() => false);
+    if (!exists) {
+      log("warn", "stream asks: VOD file unavailable on disk; skipping", {
+        vod: vod.vodId,
+        file: vod.file,
+      });
+      return { asks: list, moments };
+    }
+  }
   const game = vod.game.toLowerCase();
   for (const ask of asks.filter(
     (a) => a.status === "open" && (!game || a.game.toLowerCase() === game),

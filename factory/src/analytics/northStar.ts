@@ -3,6 +3,7 @@
 // the factory's Postgres/PGlite database, plus exact daily watch-hour pace needed.
 
 import type { Db } from "../db.ts";
+import { readYpp } from "../levers/ypp.ts";
 
 export const YPP_WATCH_HOURS_TARGET = 4_000;
 export const YPP_SUBS_TARGET = 1_000;
@@ -33,7 +34,11 @@ export interface NorthStarScorecard {
     published7d: number;
     failureRatePercent: number;
     /** 5. Estimated watch hours captured in last 28d & pace vs YPP 4,000h goal. */
+    watchHours365d: number;
     watchHours28d: number;
+    shortsHours365d: number | null;
+    subscribers: number | null;
+    recentSubs28d: number | null;
     projectedWatchHoursByDeadline: number;
     dailyWatchHoursNeeded: number;
   };
@@ -55,6 +60,7 @@ export async function computeNorthStarScorecard(
     now?: Date;
     yppDeadline?: string;
     knownWatchHours365d?: number;
+    dataDir?: string;
   } = {},
 ): Promise<NorthStarScorecard> {
   const now = opts.now ?? new Date();
@@ -137,14 +143,24 @@ export async function computeNorthStarScorecard(
     ? Math.round((shortAvds.filter((v) => v >= 100).length / shortAvds.length) * 1000) / 1000
     : null;
 
-  const watchHours28d = Math.round((watchSeconds28d / 3600) * 10) / 10;
-  const dailyWatchRate = watchHours28d / 28;
-  const baseHours = opts.knownWatchHours365d ?? watchHours28d;
+  const ypp = opts.dataDir ? readYpp(opts.dataDir)?.latest : undefined;
+  const dbWatchHours28d = Math.round((watchSeconds28d / 3600) * 10) / 10;
+  const watchHours28d =
+    ypp && ypp.recentHours > 0 ? Math.round(ypp.recentHours * 10) / 10 : dbWatchHours28d;
+  const watchHours365d =
+    opts.knownWatchHours365d ??
+    (ypp ? Math.round(ypp.publicHours * 10) / 10 : watchHours28d);
+  const dailyWatchRate =
+    ypp && ypp.perDay > 0 ? ypp.perDay : watchHours28d / 28;
   const projectedWatchHoursByDeadline = Math.round(
-    baseHours + dailyWatchRate * daysToYppDeadline,
+    watchHours365d + dailyWatchRate * daysToYppDeadline,
   );
-  const remainingHours = Math.max(0, YPP_WATCH_HOURS_TARGET - baseHours);
+  const remainingHours = Math.max(0, YPP_WATCH_HOURS_TARGET - watchHours365d);
   const dailyWatchHoursNeeded = Math.round((remainingHours / daysToYppDeadline) * 10) / 10;
+  const shortsHours365d =
+    ypp && Number.isFinite(ypp.shortsHours) ? Math.round(ypp.shortsHours * 10) / 10 : null;
+  const subscribers = ypp?.subscribers ?? null;
+  const recentSubs28d = ypp?.recentSubs ?? null;
 
   const priorities: string[] = [];
   if (failureRatePercent > NORTH_STAR_TARGETS.maxFailureRatePercent) {
@@ -189,7 +205,11 @@ export async function computeNorthStarScorecard(
       failed7d,
       published7d,
       failureRatePercent,
+      watchHours365d,
       watchHours28d,
+      shortsHours365d,
+      subscribers,
+      recentSubs28d,
       projectedWatchHoursByDeadline,
       dailyWatchHoursNeeded,
     },
@@ -206,12 +226,16 @@ export function formatNorthStarDiscord(card: NorthStarScorecard): string {
     k.shortsMeanAvdPercent !== null
       ? `${k.shortsMeanAvdPercent}% avg (${Math.round((k.shortsOver100AvdShare ?? 0) * 100)}% over 100% loop)`
       : "n/a";
+  const subsLine =
+    k.subscribers !== null
+      ? ` · ${k.subscribers} subs${k.recentSubs28d !== null ? ` (+${k.recentSubs28d}/28d)` : ""}`
+      : "";
   const lines = [
     `${icon} **Pulse North Star Scorecard** (${card.daysToYppDeadline}d to YPP ${card.yppDeadline})`,
     `• **Long-form (7d):** ${k.longPublished7d} / ${k.longTarget7d} target`,
     `• **Shorts (7d):** ${k.shortsPublished7d} live · median ${k.shortsMedianViews7d} views · AVD ${avd}`,
     `• **Reliability (7d):** ${k.failureRatePercent}% failure rate (${k.failed7d} failed / ${k.published7d} published; target <5%)`,
-    `• **Watch Hours (28d):** ${k.watchHours28d}h captured · projected ${k.projectedWatchHoursByDeadline}h / 4,000h (need ${k.dailyWatchHoursNeeded}h/day)`,
+    `• **YPP Watch Hours:** ${k.watchHours365d}h qualified (${k.watchHours28d}h/28d) · projected ${k.projectedWatchHoursByDeadline}h / 4,000h (need ${k.dailyWatchHoursNeeded}h/day)${subsLine}`,
   ];
   if (card.priorities.length) {
     lines.push("", "**Top priorities:**", ...card.priorities.map((p) => `- ${p}`));

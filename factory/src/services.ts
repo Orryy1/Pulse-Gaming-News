@@ -14,6 +14,7 @@ import type { Services } from "./pipeline.ts";
 import { createClaude, withVoiceTags } from "./editorial/llm.ts";
 import { codexRunnerPresent, createCodexLlm } from "./editorial/codex.ts";
 import { QuotaGovernor } from "./editorial/governor.ts";
+import { createGeminiFallbackLlm } from "./editorial/geminiFallback.ts";
 import { createLocalLlm } from "./editorial/localLlm.ts";
 import { createMaxLlm, weekReader } from "./editorial/maxplan.ts";
 import { codexSubjectLook, setSubjectFallback } from "./assets/scenecheck.ts";
@@ -252,8 +253,11 @@ export function createServices(db: Db, cfg: Config): Services {
     shedExperimentalAt: Number(process.env.QUOTA_SHED_EXPERIMENTAL_AT || 75),
     shedStandardAt: Number(process.env.QUOTA_SHED_STANDARD_AT || 92),
   });
-  const localFallback =
+  const localOnly =
     process.env.LOCAL_LLM_FALLBACK !== "false" ? createLocalLlm() : undefined;
+  const localFallback = process.env.GEMINI_API_KEY?.trim()
+    ? createGeminiFallbackLlm({}, localOnly)
+    : localOnly;
 
   const routed = codexHere
       ? createCodexLlm(claude, {

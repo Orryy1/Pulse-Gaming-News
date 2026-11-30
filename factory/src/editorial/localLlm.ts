@@ -30,6 +30,8 @@ export const DEFAULT_LOCAL_FALLBACK_SITES = [
   "classify",
   "selection",
   "pipeline",
+  "longform.topic",
+  "bigstories",
 ];
 
 export interface LocalLlmOptions {

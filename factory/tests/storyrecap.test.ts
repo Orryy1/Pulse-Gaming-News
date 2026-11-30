@@ -285,7 +285,7 @@ test("the topic is a story-only retrospective: story chapters only, in order, wi
   );
   assert.match(
     withRetroWarning("Lucia wakes up.", "GTA 6"),
-    /^Spoiler warning: this is the whole story of GTA 6/,
+    /^Spoilers ahead for GTA 6, including the ending\. Lucia/,
   );
 });
 

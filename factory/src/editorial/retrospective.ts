@@ -18,6 +18,7 @@
 //     the whole strand to Codex without moving the other documentaries.
 
 import { z } from "zod";
+import { hasSpoilerWarning } from "../sceneindex/spoilers.ts";
 import type { Llm } from "./llm.ts";
 import { writerNoteProblems } from "./writernotes.ts";
 import type { DocChapterPlan, DocOutline } from "./documentary.ts";
@@ -610,14 +611,18 @@ export function retroDocOutline(
 
 /** The warning a retrospective opens on: its very first line. */
 export function retroSpoilerLine(short: string): string {
-  return `Spoiler warning: this is the whole story of ${short}, ending and all, so if you haven't finished it, this is your stop.`;
+  return `Spoilers ahead for ${short}, including the ending.`;
 }
 
 /** The opening with the warning first, unless it already starts with one (pure). */
 export function withRetroWarning(hook: string, short: string): string {
   const h = hook.trim();
-  if (/^[^.!?]*\bspoilers?\b/i.test(h)) return h;
-  return `${retroSpoilerLine(short)} ${h}`;
+  if (h.startsWith(retroSpoilerLine(short))) return h;
+  const first = h.match(/^[^.!?]*(?:[.!?]|$)/)?.[0] ?? h;
+  if (hasSpoilerWarning([first])) return h;
+  const claim = /\bspoiler[-\s]free\b|\bno\s+(story\s+|plot\s+)?spoilers\b|\bwithout\s+(any\s+)?(story\s+|plot\s+)?spoilers\b/i;
+  const opening = claim.test(first) ? h.slice(first.length).trimStart() : h;
+  return `${retroSpoilerLine(short)} ${opening}`.trimEnd();
 }
 
 /** A title says it spoils (pure): "Full Story", "Spoilers" or "Ending" in it. */

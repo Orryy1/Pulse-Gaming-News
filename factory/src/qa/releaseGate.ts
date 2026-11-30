@@ -63,6 +63,7 @@ export interface GateShot {
 }
 
 export interface ScoredShot extends GateShot {
+  evidence?: "sequence" | "frame";
   score?: number; // 0-3; absent when the model did not score it
   reason: string;
 }
@@ -115,7 +116,7 @@ export const mmss = (s: number): string => {
  * out: there is nothing to score them against.
  */
 export function gateShots(
-  plan: Pick<LongPlan, "fps" | "shots">,
+  plan: { fps: number; shots: ReadonlyArray<Pick<LongPlan["shots"][number], "start" | "end" | "settle">> },
   words: Word[],
   windows: MomentWindow[],
   chapters: Array<{ game: string; year?: number }>,
@@ -255,7 +256,7 @@ export function estimateGateCost(
   };
 }
 
-export const RELEASE_GATE_PROMPT = `You review a long gaming video (a documentary, a ranking or a weekly news recap) shot by shot before it is published. Each frame is one shot of the video, with the exact words the narrator says while it is on screen and the chapter (game and year) it belongs to; a ranking's chapters are its entries, a recap's its stories. A ranking's own rank card and a recap's story card score 3 when they name the entry or story being spoken about.
+export const RELEASE_GATE_PROMPT = `You review a gaming video (a Short, documentary, ranking or weekly news recap) shot by shot before it is published. Each frame is one shot of the video, with the exact words the narrator says while it is on screen and the chapter (game and year) it belongs to; a ranking's chapters are its entries, a recap's its stories. A ranking's own rank card and a recap's story card score 3 when they name the entry or story being spoken about.
 Score every frame 0-3 for how well the picture fits those words:
 3: shows exactly what is said (the named game, person, place, screen, document or event).
 2: the right game and era, in keeping with the words, without showing the specific thing named.
@@ -290,6 +291,7 @@ export async function scoreShots(
   deps: {
     llm: Llm;
     frame: (shot: GateShot) => Promise<string>;
+    sequence?: (shot: GateShot) => Promise<string>;
     headline: string;
     game: string;
     /** The owner's word for the format (src/longformat.ts longKindLabel); default Documentary. */
@@ -309,9 +311,11 @@ export async function scoreShots(
     const content: LlmContent = [];
     const files: string[] = [];
     for (const [i, s] of batch.entries()) {
-      const file = await deps.frame(s);
+      const sequence = deps.sequence && needsSequence(s) ? deps.sequence : undefined;
+      const file = await (sequence ?? deps.frame)(s);
       files.push(file);
-      content.push({ type: "text", text: `Frame ${i + 1} of ${batch.length}` });
+      content.push({ type: "text", text: `Frame ${i + 1} of ${batch.length}` +
+        (sequence ? ". Three samples of this shot in playback order, left to right. Inspect the initial state, action and outcome. Contradicted order or numbers score 0. If the claimed change is not visible, score at most 1. Give one score for the shot." : "") });
       content.push({
         type: "image",
         source: {
@@ -331,6 +335,7 @@ export async function scoreShots(
         effort: "low",
         cache: "1h",
         system: RELEASE_GATE_PROMPT,
+        site: "releasegate",
         content,
         schema: GateBatchSchema,
       })
@@ -347,6 +352,7 @@ export async function scoreShots(
       const f = byFrame.get(i + 1);
       out.push({
         ...s,
+        evidence: deps.sequence && needsSequence(s) ? "sequence" : "frame",
         score: f ? Math.max(0, Math.min(3, Math.round(f.score))) : undefined,
         reason: f ? f.reason.slice(0, 200) : "not scored",
       });
@@ -355,7 +361,22 @@ export async function scoreShots(
   return out;
 }
 
-/** One frame from the middle of a shot, 384 px wide, as the model sees it. */
+export function needsSequence(shot: GateShot): boolean {
+  return shot.end - shot.start >= 0.75 &&
+    /\b(?:counter|increas(?:e[sd]?|ing)|decreas(?:e[sd]?|ing)|ris(?:e[sd]?|ing)|rose|fell|drops?|dropped|before|after|then|turns? into|changes? (?:to|from)|goes from|went from|cross(?:es|ed)|lands?|landed|overtakes?)\b/i.test(shot.words);
+}
+
+/** One chronological triptych from a single rendered interval. */
+export async function gateSequence(video: string, shot: GateShot, dest: string): Promise<string> {
+  await fs.mkdir(path.dirname(dest), {recursive: true});
+  const inputs = [0.12, 0.5, 0.88].flatMap((fraction) =>
+    ["-ss", (shot.start + (shot.end - shot.start) * fraction).toFixed(4), "-i", video]);
+  const panels = [0, 1, 2].map((i) => `[${i}:v]scale=480:-2,setsar=1[p${i}]`);
+  await run(FFMPEG, ["-nostdin", "-loglevel", "error", "-y", ...inputs, "-filter_complex",
+    [...panels, "[p0][p1][p2]hstack=inputs=3[out]"].join(";"), "-map", "[out]", "-frames:v", "1", "-q:v", "3", dest]);
+  return dest;
+}
+
 export async function gateFrame(
   video: string,
   seconds: number,
@@ -420,7 +441,7 @@ export function heldNotice(
 /** The services the gate step needs (a slice of src/pipeline.ts Services, so tests can fake it). */
 export interface GateServices {
   db: Db;
-  cfg: Pick<Config, "dataDir" | "releaseGateMinMean" | "releaseGateMaxZero" | "writerNotesGuard" | "releaseGateMaxSlate" | "releaseGateMinFootage" | "releaseGateMinFootageRanking">;
+  cfg: Pick<Config, "unattendedEditorial" | "dataDir" | "releaseGateMinMean" | "releaseGateMaxZero" | "writerNotesGuard" | "releaseGateMaxSlate" | "releaseGateMinFootage" | "releaseGateMinFootageRanking">;
   llm: Llm;
   notify(msg: DiscordMessage): Promise<unknown>;
   now(): Date;
@@ -433,6 +454,7 @@ export interface GateServices {
 }
 
 export interface GateResult {
+  reviewedBy?: "codex";
   pass: boolean;
   stats: GateStats;
   visuals?: GateVisuals;
@@ -522,10 +544,12 @@ export async function scoreEpisode(
       headline: script.headline,
       game: script.game_title,
       kind: longKindLabel(longFormatOf(script)),
+      sequence: s.cfg.unattendedEditorial && !s.frame
+        ? (shot) => gateSequence(video, shot, path.join(frameDir, `seq${shot.index}.jpg`)) : undefined,
       frame: (shot) =>
         grab(
           video,
-          (shot.start + shot.end) / 2,
+          shot.frame / plan.fps,
           path.join(frameDir, `s${shot.index}.jpg`),
         ),
     });
@@ -535,17 +559,21 @@ export async function scoreEpisode(
       .catch(() => undefined);
   }
   const unscored = scored.filter((x) => x.score === undefined).length;
+  if (s.cfg.unattendedEditorial && (!shots.length || unscored > 0))
+    throw new Error(`release gate: incomplete shot coverage (${shots.length - unscored}/${shots.length})`);
   if (shots.length && unscored > shots.length / 2)
     throw new Error(
       `release gate: ${unscored} of ${shots.length} shots could not be scored`,
     );
   const stats = gateStats(scored);
   const visuals = await gateVisuals(s, ep, windows, moments, video);
+  if (s.cfg.unattendedEditorial && visuals.frameSlate === undefined)
+    throw new Error("release gate: the final picture scan is unavailable");
   const { pass, reasons } = gateDecision(
     stats,
     {
       minMean: s.cfg.releaseGateMinMean,
-      maxZero: s.cfg.releaseGateMaxZero,
+      maxZero: s.cfg.unattendedEditorial ? 0 : s.cfg.releaseGateMaxZero,
       maxSlate: s.cfg.releaseGateMaxSlate,
       // A documentary leans on footage; a ranking on its art; a recap reuses its Shorts and isn't held to a share.
       minFootage:
@@ -563,8 +591,11 @@ export async function scoreEpisode(
       : [],
     visuals,
   );
+  const weak = s.cfg.unattendedEditorial ? scored.filter((shot) => shot.score === 1).length : 0;
+  if (weak) reasons.push(`${weak} shots show only a generic visual for the narration`);
   return {
-    pass,
+    reviewedBy: s.cfg.unattendedEditorial ? "codex" : undefined,
+    pass: pass && !weak,
     stats,
     visuals,
     reasons,
@@ -595,7 +626,7 @@ export async function releaseGateStep(
     ep.script_json?.youtube.title ?? ep.script_json?.headline ?? ep.id;
   const prior = ep.qa_json?.release as GateResult | undefined;
   let result: GateResult;
-  if (prior && prior.for === (ep.qa_json?.checked_at ?? null) && prior.shots) {
+  if (prior && (!s.cfg.unattendedEditorial || (prior.reviewedBy === "codex" && prior.shots?.length && prior.shots.every((shot) => !needsSequence(shot) || shot.evidence === "sequence") && prior.shots.every((shot) => shot.score !== undefined && (!prior.pass || shot.score >= 2)))) && prior.for === (ep.qa_json?.checked_at ?? null) && prior.shots) {
     result = prior;
   } else {
     try {
@@ -608,6 +639,7 @@ export async function releaseGateStep(
       await logEvent(s.db, ep.id, "release_gate", {
         skipped: errorMessage(err).slice(0, 300),
       });
+      if (s.cfg.unattendedEditorial) throw err; // The episode worker backs off and bounds retries.
       await s.notify({
         content: `⚠️ The release gate could not check "${title}" (${errorMessage(err).slice(0, 160)}). It carries on to its usual publish path unchecked.`,
       });
@@ -646,6 +678,31 @@ export async function releaseGateStep(
       content: `✅ "${title}" passed the release gate: mean shot score ${result.stats.mean.toFixed(2)} of 3, ${Math.round(result.stats.zeroShare * 100)}% of screen time wrong, ${result.stats.shots} shots, about $${result.cost.usd.toFixed(2)}.`,
     });
     return false;
+  }
+  if (s.cfg.unattendedEditorial) {
+    const assets = ep.assets_json!;
+    const excluded = new Set<string>();
+    for (const shot of result.shots) {
+      if (shot.score === undefined || shot.score >= 2) continue;
+      const media = assets.longPlan?.shots[shot.index]?.media;
+      if (!media) continue;
+      const file = media.type === "clip"
+        ? assets.longPlanVisualInputs?.files[media.index] ?? assets.clips?.[media.index]?.file
+        : media.type === "image" ? assets.images?.[media.index]?.file : undefined;
+      if (file) excluded.add(file);
+    }
+    if (!assets.releaseRepair && excluded.size) {
+      const next = { ...assets, releaseRepair: { excludedFiles: [...excluded] } };
+      if (next.images) next.images = next.images.filter((image) => !excluded.has(image.file));
+      delete next.longPlan;
+      if (await transition(s.db, ep.id, "rendered", "voiced", { assets_json: next, qa_json: null }))
+        await logEvent(s.db, ep.id, "release_repair", { excludedFiles: [...excluded] });
+    } else if (await transition(s.db, ep.id, "rendered", "rejected", {
+      last_error: result.reasons.join(", ") || "release quality below threshold",
+    })) {
+      await logEvent(s.db, ep.id, "editorial_rejected", { reasons: result.reasons });
+    }
+    return true;
   }
   // Held: it waits for the owner like a manual approval (Approve publishes it as it is; a fix and re-render
   // starts the gate afresh). The status moves first so a failed notice can never let it slip through.

@@ -1194,6 +1194,7 @@ export interface Config {
   graphicsPostcheckMax: number; // graphics sampled from the finished video, at most
   /** The release gate for documentaries (src/qa/releaseGate.ts): every shot scored against the words over it. */
   releaseGate: boolean;
+  unattendedEditorial?: boolean;
   releaseGateMinMean: number; // 0-3, the time-weighted mean a documentary needs to go out on its own
   releaseGateMaxZero: number; // 0-1, the share of screen time that may show the wrong thing
   /** A code reload (data/admin/reload-requested, src/reload.ts) never happens this close before a slot. */
@@ -2621,6 +2622,7 @@ export function loadConfig(): Config {
     graphicsRerenderPasses: int("GRAPHICS_RERENDER_PASSES", 1),
     graphicsPostcheckMax: int("GRAPHICS_POSTCHECK_MAX", 32),
     releaseGate: bool("RELEASE_GATE", true),
+    unattendedEditorial: bool("UNATTENDED_EDITORIAL", false),
     releaseGateMinMean: Number(str("RELEASE_GATE_MIN_MEAN", "2.0")) || 2.0,
     releaseGateMaxZero: Math.max(
       0,

@@ -322,10 +322,14 @@ test("a retrospective opens on its spoiler warning, which the spoiler guard read
   );
   assert.match(
     hook,
-    /^Spoiler warning: this is the whole story of GTA San Andreas, ending and all/,
+    /^Spoilers ahead for GTA San Andreas, including the ending\. In 2004/,
   );
   assert.ok(hasSpoilerWarning([hook]));
   assert.equal(withRetroWarning(hook, "GTA San Andreas"), hook);
+  assert.equal(
+    withRetroWarning("This is a spoiler-free recap. CJ comes home.", "GTA San Andreas"),
+    "Spoilers ahead for GTA San Andreas, including the ending. CJ comes home.",
+  );
   assert.ok(
     titleWarnsSpoilers("The Full Story of GTA San Andreas, Spoilers and All"),
   );
@@ -611,10 +615,9 @@ test("a story line's footage is found inside its act, in story order", () => {
     ],
     { maxClips: 4, maxSeconds: 60, minConfidence: 0.3 },
   );
-  assert.equal(planned.length, 2);
+  assert.equal(planned.length, 1, "a shot at the right point of the act is not a match for unrelated narration");
   assert.ok(planned.every((c) => c.from >= 3600 && c.from < 7200));
   assert.equal(planned[0]!.shot, 700);
-  assert.ok(planned[1]!.from > 3600 + 0.85 * 3600);
 });
 
 test("speakers named from the dialogue: only sure answers on the cast list, never over a shown name", () => {

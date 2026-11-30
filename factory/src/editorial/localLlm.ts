@@ -118,6 +118,7 @@ export function createLocalLlm(opts: LocalLlmOptions = {}): Llm {
         const body = {
           model,
           stream: false,
+          think: process.env.LOCAL_LLM_THINK === "true",
           format: jsonSchema,
           options: {
             temperature: 0.1,

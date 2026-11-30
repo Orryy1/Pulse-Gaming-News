@@ -111,11 +111,11 @@ export function createLocalFirstRouter(
     ""
   ).trim();
   const textModel =
-    opts.textModel || process.env.LOCAL_LLM_MODEL || "qwen3.6:27b";
+    opts.textModel || process.env.LOCAL_LLM_MODEL || "qwen3.5:9b";
   const visionPrecisionModel =
     opts.visionPrecisionModel ||
     process.env.LOCAL_VISION_MODEL ||
-    "qwen3-vl:30b";
+    "qwen3-vl:8b";
   const visionFastModel =
     opts.visionFastModel ||
     process.env.LOCAL_VISION_FAST_MODEL ||

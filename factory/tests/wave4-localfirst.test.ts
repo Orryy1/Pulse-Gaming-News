@@ -10,6 +10,8 @@ import {
   embedTexts,
 } from "../src/lib/localEmbeddings.ts";
 import { cleanGameLabel, craftRescueTitle } from "../src/packaging/rescueLoop.ts";
+import { buildDubPack } from "../src/voice/dubPipeline.ts";
+import { tmpDir } from "./helpers.ts";
 
 const OutSchema = z.object({ ok: z.boolean(), source: z.string() });
 
@@ -253,4 +255,39 @@ test("wave4: cleanGameLabel strips long brief notes from game_title for crisp re
   );
   assert.ok(!res.title.includes(";"));
   assert.ok(res.title.includes("Metal Gear"));
+});
+
+test("wave4b: buildDubPack synthesises ES/PT-BR dubs on local GPU VoxCPM 2 at $0 ElevenLabs chars", async () => {
+  const dir = await tmpDir();
+  let calledUrl = "";
+  const pack = await buildDubPack({
+    dataDir: dir,
+    episodeId: "ep_local_dub",
+    youtubeVideoId: "ytDub999",
+    language: "es",
+    cues: [
+      {
+        index: 0,
+        startSec: 0,
+        endSec: 6,
+        translatedText: "Rockstar escondio una isla secreta en Vice City.",
+      },
+    ],
+    remainingElevenLabsChars: 0, // Zero ElevenLabs balance -> local GPU still succeeds at $0!
+    localTtsUrl: "http://10.77.0.1:8766",
+    localVoiceId: "OJ8Q3U8s4XUozYoCc8n7",
+    synthesise: true,
+    fetchFn: (async (url) => {
+      calledUrl = String(url);
+      return new Response(
+        JSON.stringify({
+          audio_base64: Buffer.from("FAKE_VOXCPM_MP3_STREAM_BYTES").toString("base64"),
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch,
+  });
+  assert.equal(pack.status, "synthesised");
+  assert.equal(pack.provider, "local_gpu_voxcpm");
+  assert.match(calledUrl, /10\.77\.0\.1:8766\/v1\/text-to-speech\/OJ8Q3U8s4XUozYoCc8n7\/with-timestamps/);
 });

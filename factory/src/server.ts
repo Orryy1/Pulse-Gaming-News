@@ -3148,7 +3148,10 @@ async function main(): Promise<void> {
   });
   frontierScheduler.register({
     name: "multilang-dub-queue",
-    tier: "experimental",
+    tier:
+      process.env.LOCAL_FIRST_ROUTING === "true" && Boolean(cfg.localTtsUrl)
+        ? "core"
+        : "experimental",
     intervalMs: 6 * 3600_000,
     initialDelayMs: 12 * 60_000,
     run: async () => {
@@ -3158,6 +3161,8 @@ async function main(): Promise<void> {
         episodeDir: (id) => episodeDir(cfg, id),
         llm: services.llm,
         prepare: process.env.MULTILANG_DUB === "true",
+        localTtsUrl: cfg.localTtsUrl || undefined,
+        localVoiceId: cfg.localVoiceId || undefined,
       });
     },
   });

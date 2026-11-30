@@ -7,7 +7,10 @@ import { metaRepliesTick, type MetaPlatform } from "./social/metacomments.ts";
 import * as metaApi from "./social/platforms.ts";
 import { socialProblems } from "./social/scoreboard.ts";
 import { evaluateExperimentConcurrency } from "./experiments/guard.ts";
-import { computeNorthStarScorecard } from "./analytics/northStar.ts";
+import {
+  computeNorthStarScorecard,
+  formatNorthStarDiscord,
+} from "./analytics/northStar.ts";
 import { currentWarRoomPolicy, setWarRoomOverride } from "./warroom.ts";
 import {
   TIKTOK_SAFE_MAX_PER_DAY,
@@ -2971,6 +2974,13 @@ async function main(): Promise<void> {
       if (!key) return;
       await markDigestSent(db, key);
       await services.notify(await weeklyDigest(db, cfg, new Date()));
+      await computeNorthStarScorecard(db)
+        .then((card) =>
+          services.notify({ level: "info", content: formatNorthStarDiscord(card) }),
+        )
+        .catch((err) =>
+          log("warn", "north star digest skipped", { error: errorMessage(err) }),
+        );
       log("info", "weekly digest sent", { week: key });
     })().catch((err) =>
       log("error", "weekly digest failed", { error: errorMessage(err) }),

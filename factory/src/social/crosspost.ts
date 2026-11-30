@@ -38,7 +38,12 @@ import {
   shortFormat,
   type ShortTraits,
 } from "../loopfeedback.ts";
-import { checkZeroViewCircuit } from "./roiGuard.ts";
+import {
+  checkZeroViewCircuit,
+  TIKTOK_SAFE_MAX_PER_DAY,
+  TIKTOK_SAFE_MIN_GAP_MINUTES,
+} from "./roiGuard.ts";
+import { buildNativeCutSpec } from "./nativeCuts.ts";
 
 export type Platform =
   | "facebook"
@@ -661,7 +666,19 @@ export async function crosspostTick(
     if (!post) continue;
     // The hard limit, checked before anything else so no path (the Instagram hold's fallback included) passes it.
     if (await capReached(d.db, d.cfg, platform, d.now())) continue;
-    if (await tooSoon(d.db, platform, gapMinutes(d.cfg, platform), d.now()))
+    // ROI_GUARD TikTok anti-throttle floor: prevents >4/day or <3h spacing dead windows even if env is uncapped.
+    const effectiveGap =
+      platform === "tiktok" && process.env.ROI_GUARD !== "false"
+        ? Math.max(gapMinutes(d.cfg, platform), TIKTOK_SAFE_MIN_GAP_MINUTES)
+        : gapMinutes(d.cfg, platform);
+    if (
+      platform === "tiktok" &&
+      process.env.ROI_GUARD !== "false" &&
+      (await postsLast24h(d.db, "tiktok", d.now())) >= TIKTOK_SAFE_MAX_PER_DAY
+    ) {
+      continue;
+    }
+    if (await tooSoon(d.db, platform, effectiveGap, d.now()))
       continue;
     if (process.env.ROI_GUARD !== "false") {
       const roi = await checkZeroViewCircuit(d.db, platform, d.now());
@@ -769,9 +786,21 @@ export async function crosspostTick(
         platform === "facebook" &&
         Boolean(d.posters.facebookComment) &&
         (d.posters.facebookCommentReady?.() ?? true);
-      const caption = socialCaption(platform, script, ep.youtube_video_id, {
-        linkInComment,
-      });
+      const nativeCut =
+        process.env.NATIVE_CUTS === "true" &&
+        (platform === "tiktok" || platform === "instagram")
+          ? buildNativeCutSpec({
+              platform,
+              script,
+              youtubeShortId: ep.youtube_video_id,
+              tags: topicTags(script, 4),
+            })
+          : undefined;
+      const caption =
+        nativeCut?.caption ??
+        socialCaption(platform, script, ep.youtube_video_id, {
+          linkInComment,
+        });
       // A crash or a lost response between the remote post and its record used to make the next pass
       // post again (one Short reached TikTok's inbox twice, 23 Oct 2026). The attempt is recorded first;
       // a "started" with no "crosspost" after it is uncertain and is reconciled before anything is re-sent.
@@ -829,10 +858,14 @@ export async function crosspostTick(
             })
           : undefined;
       await logEvent(d.db, ep.id, "crosspost_started", { platform });
-      // IG_TRIAL_SHARE (src/levers/trial.ts): some Reels go to non-followers first, fixed per episode.
+      // IG_TRIAL_SHARE (src/levers/trial.ts) + NATIVE_CUTS non-fandom Trial Reel routing.
       const trialArm =
-        platform === "instagram" && d.cfg.levers
-          ? trialFor(ep.id, d.cfg.levers.igTrialShare, d.cfg.levers.igTrialGraduation)
+        platform === "instagram"
+          ? nativeCut?.useTrialReel
+            ? (d.cfg.levers?.igTrialGraduation ?? ("SS_PERFORMANCE" as const))
+            : d.cfg.levers
+              ? trialFor(ep.id, d.cfg.levers.igTrialShare, d.cfg.levers.igTrialGraduation)
+              : undefined
           : undefined;
       let trialNote: string | undefined;
       const id =

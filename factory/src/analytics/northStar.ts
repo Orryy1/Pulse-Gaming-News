@@ -197,3 +197,24 @@ export async function computeNorthStarScorecard(
     priorities,
   };
 }
+
+/** Formats the 5-KPI YPP North Star Scorecard as a crisp Discord message (pure). */
+export function formatNorthStarDiscord(card: NorthStarScorecard): string {
+  const k = card.kpis;
+  const icon = card.status === "on_track" ? "🟢" : card.status === "watch" ? "🟡" : "🔴";
+  const avd =
+    k.shortsMeanAvdPercent !== null
+      ? `${k.shortsMeanAvdPercent}% avg (${Math.round((k.shortsOver100AvdShare ?? 0) * 100)}% over 100% loop)`
+      : "n/a";
+  const lines = [
+    `${icon} **Pulse North Star Scorecard** (${card.daysToYppDeadline}d to YPP ${card.yppDeadline})`,
+    `• **Long-form (7d):** ${k.longPublished7d} / ${k.longTarget7d} target`,
+    `• **Shorts (7d):** ${k.shortsPublished7d} live · median ${k.shortsMedianViews7d} views · AVD ${avd}`,
+    `• **Reliability (7d):** ${k.failureRatePercent}% failure rate (${k.failed7d} failed / ${k.published7d} published; target <5%)`,
+    `• **Watch Hours (28d):** ${k.watchHours28d}h captured · projected ${k.projectedWatchHoursByDeadline}h / 4,000h (need ${k.dailyWatchHoursNeeded}h/day)`,
+  ];
+  if (card.priorities.length) {
+    lines.push("", "**Top priorities:**", ...card.priorities.map((p) => `- ${p}`));
+  }
+  return lines.join("\n").slice(0, 1950);
+}

@@ -313,7 +313,42 @@ if (
   process.argv[1] &&
   path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))
 ) {
-  createGpuvisServer().listen(GPUVIS_PORT, "127.0.0.1", () =>
+  const srv = createGpuvisServer();
+  srv.on("error", (err: NodeJS.ErrnoException) => {
+    // Task Scheduler / logon restarts can launch a second copy while the service is already live.
+    // Verify the live instance is healthy and exit 0 so the PC watchdog does not log false 0x1 faults.
+    if (err.code === "EADDRINUSE") {
+      void fetch(`http://127.0.0.1:${GPUVIS_PORT}/health`, {
+        signal: AbortSignal.timeout(3000),
+      })
+        .then((r) => {
+          if (r.ok) {
+            log("info", "GPU picture service already running and healthy; exiting duplicate cleanly", {
+              port: GPUVIS_PORT,
+            });
+            process.exit(0);
+          }
+          log("error", "GPU picture service port busy with unhealthy listener", {
+            port: GPUVIS_PORT,
+            status: r.status,
+          });
+          process.exit(1);
+        })
+        .catch(() => {
+          log("error", "GPU picture service port in use by non-responding process", {
+            port: GPUVIS_PORT,
+          });
+          process.exit(1);
+        });
+      return;
+    }
+    log("error", "GPU picture service failed to start", {
+      port: GPUVIS_PORT,
+      error: errorMessage(err),
+    });
+    process.exit(1);
+  });
+  srv.listen(GPUVIS_PORT, "127.0.0.1", () =>
     log("info", "GPU picture service listening", { port: GPUVIS_PORT }),
   );
 }

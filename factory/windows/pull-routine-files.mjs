@@ -6,6 +6,7 @@
 // lists go after two weeks. Plain Node, no packages; nothing here is secret.
 //
 //   node pull-routine-files.mjs [http://pulse-mac.local:8081]
+import dns from "node:dns/promises";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -14,9 +15,13 @@ const BASE = (
   process.env.ROUTINE_BASE ||
   "http://pulse-mac.local:8081"
 ).replace(/\/+$/, "");
+const FALLBACK_BASE = (process.env.ROUTINE_FALLBACK_BASE || "").replace(/\/+$/, "");
 const DIR = process.env.ROUTINE_PC_DIR || "C:\\PulseFactory\\routine-files";
 const KEEP_MS = 14 * 86_400_000;
 const LOG = path.join(DIR, "pull.log");
+// Last resolved IPv4 for mDNS hosts (e.g. pulse-mac.local): Windows mDNS drops intermittently
+// with ENOTFOUND, so caching the last healthy LAN IP keeps routine pulls uninterrupted.
+const LAST_IP = path.join(DIR, "last-mac-ip.txt");
 // When the factory last answered. A blip (a deploy restarting the factory, a dropped Wi-Fi packet) retries
 // inside the run and, failing that, waits for the next run; only an outage longer than OUTAGE_MS ends the
 // run with an error code, so the PC watchdog flags real outages and not every restart.
@@ -26,6 +31,33 @@ const RETRY_WAITS_MS = (process.env.ROUTINE_RETRY_WAITS_MS ?? "15000,30000")
   .split(",")
   .filter(Boolean)
   .map(Number);
+
+async function resolveBaseUrl() {
+  const parsed = new URL(BASE);
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(parsed.hostname) || parsed.hostname === "localhost") {
+    return BASE;
+  }
+  try {
+    const res = await dns.lookup(parsed.hostname, { family: 4 });
+    if (res?.address) {
+      await fs.mkdir(DIR, { recursive: true }).catch(() => {});
+      await fs.writeFile(LAST_IP, res.address, "utf8").catch(() => {});
+      return BASE;
+    }
+  } catch {
+    if (FALLBACK_BASE) {
+      await log(`DNS lookup failed for ${parsed.hostname}; using ROUTINE_FALLBACK_BASE (${FALLBACK_BASE})`);
+      return FALLBACK_BASE;
+    }
+    const cachedIp = (await fs.readFile(LAST_IP, "utf8").catch(() => "")).trim();
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(cachedIp)) {
+      const alt = `${parsed.protocol}//${cachedIp}${parsed.port ? `:${parsed.port}` : ""}`;
+      await log(`DNS lookup failed for ${parsed.hostname}; falling back to cached LAN IP ${alt}`);
+      return alt;
+    }
+  }
+  return BASE;
+}
 
 async function log(...parts) {
   const line = `${new Date().toISOString()} ${parts.join(" ")}\n`;
@@ -78,7 +110,8 @@ const safeRel = (rel) =>
   rel.split("/").every((p) => p !== "." && p !== "..");
 
 async function main() {
-  const list = await get(`${BASE}/routine/pc-files`, "json");
+  const activeBase = await resolveBaseUrl();
+  const list = await get(`${activeBase}/routine/pc-files`, "json");
   if (String(list.dir).toLowerCase() !== DIR.toLowerCase()) {
     // The pages would name paths this puller does not fill.
     await log(
@@ -100,7 +133,7 @@ async function main() {
     const same =
       have && have.size === f.size && Math.abs(have.mtimeMs - f.mtimeMs) < 2000;
     if (same && f.fetched) continue;
-    const body = await get(`${BASE}/routine/pc-file?id=${encodeURIComponent(f.id)}`, "buffer");
+    const body = await get(`${activeBase}/routine/pc-file?id=${encodeURIComponent(f.id)}`, "buffer");
     if (body.length !== f.size) {
       // Usually the factory rewrote the picture between the list and the fetch; the next run gets it.
       await log(`${f.rel}: got ${body.length} bytes, expected ${f.size}; trying again next run`);

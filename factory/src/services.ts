@@ -13,6 +13,8 @@ import type { Db } from "./db.ts";
 import type { Services } from "./pipeline.ts";
 import { createClaude, withVoiceTags } from "./editorial/llm.ts";
 import { codexRunnerPresent, createCodexLlm } from "./editorial/codex.ts";
+import { QuotaGovernor } from "./editorial/governor.ts";
+import { createLocalLlm } from "./editorial/localLlm.ts";
 import { createMaxLlm, weekReader } from "./editorial/maxplan.ts";
 import { codexSubjectLook, setSubjectFallback } from "./assets/scenecheck.ts";
 import { codexSegmentLook, setSegmentLookFallback } from "./assets/localvision.ts";
@@ -244,6 +246,15 @@ export function createServices(db: Db, cfg: Config): Services {
       text: `Codex is switched on (CODEX_LLM) but its helper codex_runner.py is not in ${cfg.codexRunnerDir} on this machine, so these steps use Claude: ${cfg.codexCalls.join(", ")}. Setting: CODEX_RUNNER_DIR.`,
     }).catch(() => undefined);
   }
+  const weekFn = cfg.maxUsageUrl ? weekReader(cfg.maxUsageUrl) : undefined;
+  const governor = new QuotaGovernor({
+    week: weekFn,
+    shedExperimentalAt: Number(process.env.QUOTA_SHED_EXPERIMENTAL_AT || 75),
+    shedStandardAt: Number(process.env.QUOTA_SHED_STANDARD_AT || 92),
+  });
+  const localFallback =
+    process.env.LOCAL_LLM_FALLBACK !== "false" ? createLocalLlm() : undefined;
+
   const routed = codexHere
       ? createCodexLlm(claude, {
           enabled: true,
@@ -255,6 +266,9 @@ export function createServices(db: Db, cfg: Config): Services {
           python: cfg.codexPython,
           runnerDir: cfg.codexRunnerDir,
           tmpDir: path.join(cfg.dataDir, "tmp", "codex"),
+          codexBreaker: governor.codex,
+          emergencyFallback: localFallback,
+          governor,
           // Claude is out of allowance: say which normally-Claude steps went to Codex, once each, for checking.
           onLimitRouted: ((seen) => (site: string) => {
             if (seen.has(site)) return;
@@ -274,11 +288,11 @@ export function createServices(db: Db, cfg: Config): Services {
           })(new Set<string>()),
         })
       : claude;
-  // SCENE_MATCH_CODEX: while the local vision model is down, Codex makes the named-moment picture check. Its client
-  // has a fallback that refuses, so a look Codex fails is left unjudged: never a call to Claude or a paid API.
+  // SCENE_MATCH_CODEX / FOOTAGE_LOOK_CODEX: Codex first, falling back to free local Ollama when Codex is rate-limited
+  // instead of crashing or ever spending paid Claude API credits.
   const codexOnly = (site: string) =>
     createCodexLlm(
-      {
+      localFallback ?? {
         structured: async () => {
           throw new Error(`${site}: Codex only, no fallback`);
         },
@@ -291,6 +305,8 @@ export function createServices(db: Db, cfg: Config): Services {
         python: cfg.codexPython,
         runnerDir: cfg.codexRunnerDir,
         tmpDir: path.join(cfg.dataDir, "tmp", "codex"),
+        codexBreaker: governor.codex,
+        emergencyFallback: localFallback,
       },
     );
   setSubjectFallback(

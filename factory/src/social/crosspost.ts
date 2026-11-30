@@ -38,6 +38,7 @@ import {
   shortFormat,
   type ShortTraits,
 } from "../loopfeedback.ts";
+import { checkZeroViewCircuit } from "./roiGuard.ts";
 
 export type Platform =
   | "facebook"
@@ -662,6 +663,16 @@ export async function crosspostTick(
     if (await capReached(d.db, d.cfg, platform, d.now())) continue;
     if (await tooSoon(d.db, platform, gapMinutes(d.cfg, platform), d.now()))
       continue;
+    if (process.env.ROI_GUARD !== "false") {
+      const roi = await checkZeroViewCircuit(d.db, platform, d.now());
+      if (!roi.allow) {
+        log("info", "crosspost held by zero-view ROI circuit", {
+          platform,
+          reason: roi.reason,
+        });
+        continue;
+      }
+    }
     const base = d.cfg.crosspostDelays[platform];
     // Each platform keeps its place in the stagger inside the window (Facebook first, Instagram, then TikTok).
     const delayFor =

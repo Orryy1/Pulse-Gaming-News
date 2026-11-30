@@ -444,11 +444,16 @@ function main(): void {
   if (tsc.code !== 0) stop(5, `typecheck failed:\n${tsc.out.slice(0, 1500)}`);
   step("typecheck clean");
   const tap = path.join(WORK, `${stamp}-tests.tap`);
+  // Parallelise test files across available CPU cores (default capped at 6 to stay RAM-safe alongside PGlite).
+  const concurrency = Math.max(
+    1,
+    Math.min(6, Number(process.env.MERGE_GATE_CONCURRENCY || 4)),
+  );
   const t = run(
     BASH,
     [
       "-c",
-      `node --import tsx --test --test-reporter=tap tests/*.test.ts > "${tap.replace(/\\/g, "/")}" 2>&1`,
+      `node --import tsx --test --test-concurrency=${concurrency} --test-reporter=tap tests/*.test.ts > "${tap.replace(/\\/g, "/")}" 2>&1`,
     ],
     { cwd: fdir, timeout: 60 * 60_000 },
   );

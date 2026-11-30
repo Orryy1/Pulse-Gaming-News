@@ -759,3 +759,23 @@ test("a clip the owner saved on Xbox can have its own bar; a Twitch cut keeps th
   assert.equal(minScoreFor(m("xbox_clip"), cfg), 6);
   assert.equal(minScoreFor(m("twitch_vod"), cfg), 7);
 });
+
+test("unattended gameplay uses its dedicated review and approves the eligible recording without a tap", async () => {
+  const { db, root, s, notes } = await setup();
+  s.cfg.unattendedEditorial = true;
+  s.editorialReview = s.llm;
+  await inboxClip(root, "gp_private_check");
+  const [id] = await ingestGameplay(s);
+  assert.ok(id);
+  for (let i = 0; i < 12; i++) {
+    const ep = (await getEpisode(db, id!))!;
+    if (ep.status === "approved") break;
+    assert.notEqual(ep.status, "awaiting_approval");
+    await advance(s, ep);
+  }
+  const ep = (await getEpisode(db, id!))!;
+  assert.equal(ep.status, "approved");
+  assert.equal(ep.story_json.gameplay?.reviewedBy, "codex");
+  assert.ok(notes.every(n => !n.ping));
+  await db.close();
+});

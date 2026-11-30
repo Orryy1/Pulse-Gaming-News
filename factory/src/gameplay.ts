@@ -367,6 +367,7 @@ export async function reviewClip(
     ].join("\n"),
   });
   return llm.structured({
+    site: "gameplay",
     system: GAMEPLAY_REVIEW_PROMPT,
     content,
     schema: GameplayReviewSchema,

@@ -562,6 +562,24 @@ test("planWeek: every stream is represented before one gives a third moment", ()
   assert.ok(ids.includes("small"));
 });
 
+test("planWeek: repeated bridge attempts leave room for distinct moments", () => {
+  const bridge = Array.from({ length: 5 }, (_, index) => moment({
+    start: 100 + index * 60, end: 132 + index * 60, kind: "challenge", score: 10 - index,
+    why: [`the game says "undeR the bRidge ${index + 21}/50"`],
+  }));
+  const distinct = [
+    moment({ start: 500, end: 532, kind: "challenge", score: 4, why: ['the game says "Knife Flight"'] }),
+    moment({ start: 560, end: 592, kind: "action", score: 3 }),
+    moment({ start: 620, end: 652, kind: "funny", score: 2 }),
+  ];
+  const plan = planWeek([...bridge, ...distinct], { ...opts, minSeconds: 320, maxSeconds: 380 });
+  const planned = plan.chapters.flatMap(({ moments }) => moments);
+  assert.equal(planned.filter(({ start }) => start < 500).length, 3);
+  assert.ok(planned.some(({ start }) => start === 500));
+  assert.ok(planned.some(({ start }) => start === 620));
+  assert.equal(plan.left.filter(({ why }) => why.includes("repeated challenge")).length, 2);
+});
+
 test("planProblems: too few moments, too few chapters, too short", () => {
   const p = planWeek([moment()], opts);
   const why = planProblems(p, {

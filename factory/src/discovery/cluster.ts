@@ -45,6 +45,7 @@ export interface StoryCluster {
     id: string;
     dir: string;
     review: import("../gameplay.ts").GameplayReview;
+    reviewedBy?: "codex";
     rehearsal?: boolean;
     /** Cut from the live stream minutes after it happened (LIVE_CLIPS, src/liveclips). */
     live?: boolean;

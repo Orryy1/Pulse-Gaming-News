@@ -108,6 +108,18 @@ export interface PlanOptions {
 }
 
 const momentCost = (m: WeekMoment) => m.end - m.start + COST.bridge;
+const MAX_REPEATED_CHALLENGE_MOMENTS = 3;
+
+function challengeSeries(moment: WeekMoment): string | undefined {
+  if (moment.kind !== "challenge") return;
+  for (const reason of moment.why) {
+    const hud = reason.match(/^the game says "([^"]+)"/i)?.[1];
+    const challenge = hud?.toLowerCase().replace(/\s+/g, " ").match(
+      /\b(under the bridge|knife flight|stunt jump|unique stunt)\b/,
+    )?.[1];
+    if (challenge) return challenge === "unique stunt" ? "stunt jump" : challenge;
+  }
+}
 
 /**
  * The cut (pure): moments in, chapters out. The best moments are taken while the estimate stays under the target
@@ -129,6 +141,8 @@ export function planWeek(ranked: WeekMoment[], o: PlanOptions): WeekPlan {
   const streams = new Set(usable.map((m) => m.vodId)).size;
   const taken: WeekMoment[] = [];
   const perStream = new Map<string, number>();
+  const perChallenge = new Map<string, number>();
+  const challengeByMoment = new Map(usable.map((moment) => [moment, challengeSeries(moment)]));
   let seconds = fixed + CHAPTER_ORDER.length * COST.card;
   const pool = [...usable].sort((a, b) => b.score - a.score);
   // Pass one: every stream's best before any stream's third. Pass two: whatever is best.
@@ -137,22 +151,30 @@ export function planWeek(ranked: WeekMoment[], o: PlanOptions): WeekPlan {
       if (taken.includes(m)) continue;
       const n = perStream.get(m.vodId) ?? 0;
       if (pass === 1 && streams > 1 && n >= 2) continue;
+      const challenge = challengeByMoment.get(m);
+      const attempts = challenge ? perChallenge.get(challenge) ?? 0 : 0;
+      if (attempts >= MAX_REPEATED_CHALLENGE_MOMENTS) continue;
       const cost = momentCost(m);
       if (seconds + cost > o.maxSeconds) continue;
       if (seconds >= target && seconds >= o.minSeconds) break;
       taken.push(m);
       perStream.set(m.vodId, n + 1);
+      if (challenge) perChallenge.set(challenge, attempts + 1);
       seconds += cost;
     }
   }
-  for (const m of pool)
-    if (!taken.includes(m))
+  for (const m of pool) {
+    if (!taken.includes(m)) {
+      const challenge = challengeByMoment.get(m);
+      const repeated = challenge && (perChallenge.get(challenge) ?? 0) >= MAX_REPEATED_CHALLENGE_MOMENTS;
       left.push({
         vodId: m.vodId,
         start: m.start,
         score: m.score,
-        why: "not needed for the length",
+        why: repeated ? `repeated challenge: ${challenge}` : "not needed for the length",
       });
+    }
+  }
 
   const minPer = o.minPerChapter ?? 2;
   const byKind = new Map<MomentKind, WeekMoment[]>();

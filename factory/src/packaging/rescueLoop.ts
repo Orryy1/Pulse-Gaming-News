@@ -74,13 +74,22 @@ function median(values: number[]): number {
     : Math.round(s[mid]!);
 }
 
+/** Extracts a clean short game name from raw game_title fields that may carry full brief notes (pure). */
+export function cleanGameLabel(rawGame: string): string {
+  const head = (rawGame || "Gaming")
+    .split(/[;|—–]|:\s+(?:nine|ten|every|full|all|target)/i)[0]
+    ?.trim();
+  const compact = (head || "Gaming").replace(/\s+/g, " ").trim();
+  return compact.length > 32 ? compact.split(/\s+/).slice(0, 4).join(" ") : compact;
+}
+
 /** Builds a sharper curiosity-gap rescue title from an underperforming title + game (pure). */
 export function craftRescueTitle(currentTitle: string, game: string): {
   title: string;
   score: number;
   thumbnailText: string;
 } {
-  const cleanGame = (game || "Gaming").trim();
+  const cleanGame = cleanGameLabel(game);
   const stripped = currentTitle
     .replace(/\s*[-|:]\s*(explained|review|breakdown|news|update).*$/i, "")
     .replace(/^(breaking|news|official)\s*:\s*/i, "")

@@ -1052,6 +1052,7 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
         JSON.stringify({
           ok: true,
           governor: services.governor?.snapshot() ?? null,
+          localFirst: services.localRouterSnapshot?.() ?? null,
           warRoom: currentWarRoomPolicy(),
           experiments: evaluateExperimentConcurrency(process.env, {
             maxPerScope: Number(process.env.MAX_CONCURRENT_EXPERIMENTS || 2),

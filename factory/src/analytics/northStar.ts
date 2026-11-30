@@ -4,6 +4,7 @@
 
 import type { Db } from "../db.ts";
 import { readYpp } from "../levers/ypp.ts";
+import { readArchives } from "../relay/job.ts";
 
 export const YPP_WATCH_HOURS_TARGET = 4_000;
 export const YPP_SUBS_TARGET = 1_000;
@@ -39,6 +40,8 @@ export interface NorthStarScorecard {
     shortsHours365d: number | null;
     subscribers: number | null;
     recentSubs28d: number | null;
+    publicLiveArchives: number;
+    pendingEraseSongArchives: number;
     projectedWatchHoursByDeadline: number;
     dailyWatchHoursNeeded: number;
   };
@@ -161,6 +164,11 @@ export async function computeNorthStarScorecard(
     ypp && Number.isFinite(ypp.shortsHours) ? Math.round(ypp.shortsHours * 10) / 10 : null;
   const subscribers = ypp?.subscribers ?? null;
   const recentSubs28d = ypp?.recentSubs ?? null;
+  const liveArchives = opts.dataDir ? readArchives(opts.dataDir) : [];
+  const publicLiveArchives = liveArchives.length;
+  const pendingEraseSongArchives = liveArchives.filter(
+    (a) => a.eraseSong === "pending",
+  ).length;
 
   const priorities: string[] = [];
   if (failureRatePercent > NORTH_STAR_TARGETS.maxFailureRatePercent) {
@@ -210,6 +218,8 @@ export async function computeNorthStarScorecard(
       shortsHours365d,
       subscribers,
       recentSubs28d,
+      publicLiveArchives,
+      pendingEraseSongArchives,
       projectedWatchHoursByDeadline,
       dailyWatchHoursNeeded,
     },
@@ -236,6 +246,11 @@ export function formatNorthStarDiscord(card: NorthStarScorecard): string {
     `• **Shorts (7d):** ${k.shortsPublished7d} live · median ${k.shortsMedianViews7d} views · AVD ${avd}`,
     `• **Reliability (7d):** ${k.failureRatePercent}% failure rate (${k.failed7d} failed / ${k.published7d} published; target <5%)`,
     `• **YPP Watch Hours:** ${k.watchHours365d}h qualified (${k.watchHours28d}h/28d) · projected ${k.projectedWatchHoursByDeadline}h / 4,000h (need ${k.dailyWatchHoursNeeded}h/day)${subsLine}`,
+    ...(k.publicLiveArchives > 0
+      ? [
+          `• **Public Live Archives:** ${k.publicLiveArchives} live replay${k.publicLiveArchives > 1 ? "s" : ""} banking YPP hours${k.pendingEraseSongArchives > 0 ? ` (${k.pendingEraseSongArchives} pending Studio Erase Song)` : ""}`,
+        ]
+      : []),
   ];
   if (card.priorities.length) {
     lines.push("", "**Top priorities:**", ...card.priorities.map((p) => `- ${p}`));

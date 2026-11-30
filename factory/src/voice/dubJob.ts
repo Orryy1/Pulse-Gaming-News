@@ -75,6 +75,8 @@ export async function runDubQueueJob(opts: {
   maxPreparePerRun?: number;
   localTtsUrl?: string;
   localVoiceId?: string;
+  publicUrl?: string;
+  notify?: (text: string) => Promise<void>;
   now?: Date;
 }): Promise<DubQueueSnapshot> {
   const now = opts.now ?? new Date();
@@ -164,7 +166,7 @@ export async function runDubQueueJob(opts: {
         return undefined;
       });
       if (pkg?.narration && opts.localTtsUrl && opts.localVoiceId) {
-        await buildDubPack({
+        const pack = await buildDubPack({
           dataDir: opts.dataDir,
           episodeId: r.id,
           youtubeVideoId: r.youtube_video_id,
@@ -181,13 +183,34 @@ export async function runDubQueueJob(opts: {
           localTtsUrl: opts.localTtsUrl,
           localVoiceId: opts.localVoiceId,
           synthesise: true,
-        }).catch((err) =>
+        }).catch((err) => {
           log("warn", "local GPU dub audio synthesis skipped", {
             episode: r.id,
             language: lang,
             error: (err as Error)?.message ?? String(err),
-          }),
-        );
+          });
+          return undefined;
+        });
+        if (pack?.status === "synthesised" && opts.notify) {
+          const studioUrl = `https://studio.youtube.com/video/${r.youtube_video_id}/translations`;
+          const base = (opts.publicUrl ?? "").replace(/\/+$/, "");
+          const dl = base
+            ? `${base}/admin/dub-file?episode=${encodeURIComponent(r.id)}&lang=${encodeURIComponent(lang)}`
+            : pack.audioFile ?? "";
+          await opts
+            .notify(
+              [
+                `🌍 **New ${lang.toUpperCase()} Dub Ready (\$0 Local RTX 4090)**`,
+                `• **Original:** ${r.title ?? r.id}`,
+                `• **Localised Title:** ${pkg.title}`,
+                `• **YouTube Studio Translations:** ${studioUrl}`,
+                `• **MP3 Track:** ${dl}`,
+              ]
+                .join("\n")
+                .slice(0, 1900),
+            )
+            .catch(() => undefined);
+        }
       }
       preparedCount++;
     }

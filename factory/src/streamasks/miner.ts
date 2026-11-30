@@ -388,17 +388,31 @@ export async function mineVod(
   const verdict = deps.verdict ?? askLocalVerdict;
   let list = asks;
   const moments: MinedMoment[] = [];
+  let vodFile = vod.file;
   if (!deps.frame) {
     const exists = await fs
-      .access(vod.file)
+      .access(vodFile)
       .then(() => true)
       .catch(() => false);
     if (!exists) {
-      log("warn", "stream asks: VOD file unavailable on disk; skipping", {
-        vod: vod.vodId,
-        file: vod.file,
-      });
-      return { asks: list, moments };
+      const remoteCandidate = path.join(s.dataDir, "vodremote", path.basename(vodFile));
+      const remoteExists = await fs
+        .access(remoteCandidate)
+        .then(() => true)
+        .catch(() => false);
+      if (remoteExists) {
+        vodFile = remoteCandidate;
+        log("info", "stream asks: resolved missing USB VOD via local vodremote copy", {
+          vod: vod.vodId,
+          file: vodFile,
+        });
+      } else {
+        log("warn", "stream asks: VOD file unavailable on disk; skipping", {
+          vod: vod.vodId,
+          file: vod.file,
+        });
+        return { asks: list, moments };
+      }
     }
   }
   const game = vod.game.toLowerCase();
@@ -439,7 +453,7 @@ export async function mineVod(
       const frames: string[] = [];
       for (const [i, t] of times.entries()) {
         const f = path.join("frames", `${String(i + 1).padStart(2, "0")}.jpg`);
-        await frame(vod.file, t, path.join(dir, f));
+        await frame(vodFile, t, path.join(dir, f));
         frames.push(f);
       }
       let model: ModelVerdict | undefined;

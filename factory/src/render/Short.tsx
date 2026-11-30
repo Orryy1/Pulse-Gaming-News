@@ -102,7 +102,6 @@ const MotifSting: React.FC<{ children: React.ReactNode; frames?: number }> = ({ 
       <AbsoluteFill
         style={{
           background: "rgba(5,5,7,0.34)",
-          backdropFilter: "blur(5px)",
         }}
       />
       <div

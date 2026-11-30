@@ -1281,6 +1281,8 @@ export interface Services {
   reachClient?: () => ReachClient;
   /** Priority-tiered LLM budget governor & provider circuit breakers (src/editorial/governor.ts). */
   governor?: import("./editorial/governor.ts").QuotaGovernor;
+  /** RTX 4090 Local-First router & WeeklyQuotaPacer live telemetry (src/editorial/localFirstRouter.ts). */
+  localRouterSnapshot?: () => import("./editorial/localFirstRouter.ts").LocalFirstTelemetry;
   renderCutdown?: typeof renderCutdown;
   renderGameplayShort?: typeof renderGameplayShort;
   normalise(input: string, output: string): Promise<void>;

@@ -16,6 +16,7 @@ import { codexRunnerPresent, createCodexLlm } from "./editorial/codex.ts";
 import { QuotaGovernor } from "./editorial/governor.ts";
 import { createGeminiFallbackLlm } from "./editorial/geminiFallback.ts";
 import { createLocalLlm } from "./editorial/localLlm.ts";
+import { createLocalFirstRouter } from "./editorial/localFirstRouter.ts";
 import { createMaxLlm, weekReader } from "./editorial/maxplan.ts";
 import { codexSubjectLook, setSubjectFallback } from "./assets/scenecheck.ts";
 import { codexSegmentLook, setSegmentLookFallback } from "./assets/localvision.ts";
@@ -349,7 +350,17 @@ export function createServices(db: Db, cfg: Config): Services {
       text: `Claude now answers through the Max plan first (CLAUDE_VIA_MAX), paused at ${cfg.maxWeekCapPercent}% of the week; then ${routed !== claude ? "Codex, then " : ""}the API key.`,
     }).catch(() => undefined);
   // Codex's answers get the same treatment as Claude's: delivery tags out of every field, kept for the voice only.
-  const llm = withVoiceTags(maxed);
+  const cloudLlm = withVoiceTags(maxed);
+  // LOCAL_FIRST_ROUTING (src/editorial/localFirstRouter.ts): routes zero-quality-loss mechanical,
+  // shot-mapping, translation, reply & overflow QA sites directly to the PC's RTX 4090 Ollama models
+  // (qwen3.6:27b / qwen3-vl:30b / qwen3-vl:8b) with GPU-guard safety and WeeklyQuotaPacer balancing.
+  const localRouter = createLocalFirstRouter(cloudLlm, {
+    enabled: process.env.LOCAL_FIRST_ROUTING === "true",
+    governor,
+    week: weekFn,
+    capPercent: cfg.maxWeekCapPercent,
+  });
+  const llm = localRouter.llm;
   if (routed !== claude)
     logEvent(db, null, "note", {
       text: `Codex (the ChatGPT plan) now answers these steps instead of Claude, with Claude as the fallback: ${cfg.codexCalls.join(", ")}${cfg.codexVision ? " (vision checks included)" : ""}.`,
@@ -360,6 +371,7 @@ export function createServices(db: Db, cfg: Config): Services {
     cfg,
     llm,
     governor,
+    localRouterSnapshot: localRouter.snapshot,
     editorialReview,
     discover: async () => {
       const [rss, rockstar] = await Promise.all([

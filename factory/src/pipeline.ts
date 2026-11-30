@@ -3,6 +3,7 @@
 // the status moves, so any step can crash and be retried safely.
 
 import { captureCtr, ctrCaptureDue, type ReachClient } from "./reach.ts";
+import { runPreRenderGate } from "./qa/preRenderGate.ts";
 import { packBeforeUpload, pickHookWords, rankTitles } from "./packaging/lab.ts";
 import { loadModel } from "./packaging/score.ts";
 import { strandThumbWords, strandTitleProblems } from "./strandframe.ts";
@@ -215,7 +216,7 @@ import { wholeLineFiller } from "./render/fillerplan.ts";
 import {
   longCraft,
   longCraftEvent,
-  longKindLabel,
+  longKindLabel, longFormatOf,
   loopsFor,
 } from "./longformat.ts";
 import {
@@ -1275,6 +1276,8 @@ export interface Services {
   igdbSeries?(series: string): Promise<import("./assets/igdb.ts").IgdbSeriesRow[]>;
   /** The Reporting API with this channel's login (src/reach.ts). */
   reachClient?: () => ReachClient;
+  /** Priority-tiered LLM budget governor & provider circuit breakers (src/editorial/governor.ts). */
+  governor?: import("./editorial/governor.ts").QuotaGovernor;
   renderCutdown?: typeof renderCutdown;
   renderGameplayShort?: typeof renderGameplayShort;
   normalise(input: string, output: string): Promise<void>;
@@ -15427,6 +15430,58 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
         .catch(() => undefined);
     }
   }
+  // PRE_RENDER_GATE (src/qa/preRenderGate.ts): score planned source keyframes before the 2-hour render
+  // and auto-swap score 0/1 shots from unused same-chapter media so bad matches never waste a full render.
+  if (process.env.PRE_RENDER_GATE === "true" && s.cfg.visionQa && plan.shots.length) {
+    try {
+      const chapters = [...(script.entries ?? [])]
+        .sort((a, b) => b.rank - a.rank)
+        .map((e) => ({ game: e.game_title, year: e.year }));
+      const pre = await runPreRenderGate({
+        plan,
+        words,
+        windows: graphicsInput().windows,
+        chapters,
+        pool: {
+          episodeDir: dir,
+          clips: (assets.clips ?? []).map((c) => ({
+            file: c.file,
+            entry: c.beatIndex,
+            durationSeconds: c.durationSeconds,
+          })),
+          images: (assets.images ?? []).map((img) => ({
+            file: img.file,
+            entry: img.beatIndex,
+          })),
+        },
+        llm: s.llm,
+        headline: script.headline,
+        game: script.game_title,
+        kind: longKindLabel(longFormatOf(script)),
+        minMean: s.cfg.releaseGateMinMean,
+        maxZero: s.cfg.releaseGateMaxZero,
+      });
+      if (pre.swaps.length) {
+        plan.shots = pre.plan.shots;
+        assets.longPlan = plan;
+        await s.db.query(`UPDATE episodes SET assets_json = $2 WHERE id = $1`, [
+          ep.id,
+          JSON.stringify(assets),
+        ]);
+      }
+      await logEvent(s.db, ep.id, "pre_render_gate", {
+        stats: pre.stats,
+        swaps: pre.swaps.length,
+        unresolved: pre.unresolvedBadShots,
+        readyToRender: pre.readyToRender,
+      });
+    } catch (err) {
+      log("warn", "pre-render release gate skipped", {
+        episode: ep.id,
+        error: errorMessage(err),
+      });
+    }
+  }
   // Again just before the turn is asked for: a breaking Short may have started while the stills were prepared.
   const turnWait = await longRenderGap(s, ep);
   if (turnWait === undefined) return;
@@ -16080,6 +16135,7 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
           stampsAt: stampsFor(script, words).map((x) => x.at),
         }
       : undefined,
+    retentionBoost: process.env.RETENTION_BOOST === "true",
   };
   const footageSeconds = (assets.clips ?? []).reduce(
     (n, c) => n + c.durationSeconds,

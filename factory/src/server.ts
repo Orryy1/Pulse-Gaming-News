@@ -6,6 +6,11 @@ import { communityTick } from "./youtube/viewers.ts";
 import { metaRepliesTick, type MetaPlatform } from "./social/metacomments.ts";
 import * as metaApi from "./social/platforms.ts";
 import { socialProblems } from "./social/scoreboard.ts";
+import { evaluateExperimentConcurrency } from "./experiments/guard.ts";
+import {
+  TIKTOK_SAFE_MAX_PER_DAY,
+  TIKTOK_SAFE_MIN_GAP_MINUTES,
+} from "./social/roiGuard.ts";
 import { COVER_FILE, SOCIAL_FILE } from "./social/cover.ts";
 import { pollPlan, recordPollResult } from "./social/poll.ts";
 import fs from "node:fs";
@@ -1005,6 +1010,30 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
         [kinds, hours],
       );
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(rows));
+      return;
+    }
+    // Live frontier health telemetry: LLM budget governor & circuit breakers, experiment concurrency guard, ROI ceilings.
+    if (url.pathname === "/admin/frontier" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          ok: true,
+          governor: services.governor?.snapshot() ?? null,
+          experiments: evaluateExperimentConcurrency(process.env, {
+            maxPerScope: Number(process.env.MAX_CONCURRENT_EXPERIMENTS || 2),
+          }),
+          roi: {
+            enabled: process.env.ROI_GUARD !== "false",
+            tiktokSafeMaxPerDay: TIKTOK_SAFE_MAX_PER_DAY,
+            tiktokSafeMinGapMinutes: TIKTOK_SAFE_MIN_GAP_MINUTES,
+          },
+          flags: {
+            preRenderGate: process.env.PRE_RENDER_GATE === "true",
+            retentionBoost: process.env.RETENTION_BOOST === "true",
+            localLlmFallback: process.env.LOCAL_LLM_FALLBACK !== "false",
+          },
+        }),
+      );
       return;
     }
     if (url.pathname === "/admin/qa-notes" && req.method === "GET") {

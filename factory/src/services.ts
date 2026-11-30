@@ -354,6 +354,7 @@ export function createServices(db: Db, cfg: Config): Services {
     db,
     cfg,
     llm,
+    governor,
     discover: async () => {
       const [rss, rockstar] = await Promise.all([
         fetchFeeds(FEEDS),

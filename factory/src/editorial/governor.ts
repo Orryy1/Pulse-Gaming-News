@@ -42,6 +42,7 @@ const CORE_FAMILIES = new Set([
   "factrepair",
   "longfacts",
   "selection",
+  "pipeline",
   "bigstories",
   "search",
 ]);

@@ -37,7 +37,6 @@ export function arguableQuestion(script: Script): string {
         episodeId: `${title}|${script.game_title ?? ""}`,
         title,
         game: script.game_title,
-        verdict: script.verdict,
       });
     }
   }

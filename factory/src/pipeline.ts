@@ -15600,7 +15600,8 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
   // THUMB_AB_LAB (src/render/thumbLab.ts): render 3 distinct high-CTR PNG variants for YouTube Test & Compare.
   if (process.env.THUMB_AB_LAB === "true") {
     try {
-      const heroCandidates = [path.join(dir, "thumb.png"), ...(assets.media ?? []).map((m) => m.file).filter((f) => /\.(png|jpe?g|webp)$/i.test(f))];
+      const mediaFiles = await fs.readdir(path.join(dir, "media")).then((list) => list.filter((f) => /\.(png|jpe?g|webp)$/i.test(f)).map((f) => path.join(dir, "media", f))).catch(() => [] as string[]);
+      const heroCandidates = [path.join(dir, "thumb.png"), ...mediaFiles];
       let sourceImage = "";
       for (const c of heroCandidates) {
         if (c && (await fs.access(c).then(() => true, () => false))) { sourceImage = c; break; }

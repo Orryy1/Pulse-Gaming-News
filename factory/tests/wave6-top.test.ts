@@ -21,8 +21,9 @@ import { computeNorthStarScorecard } from "../src/analytics/northStar.ts";
 
 test("wave6: demandGate greenlights WarRoom/Outlier/Series topics and holds zero-demand topics", async () => {
   const dataDir = await tmpDir();
+  await fs.mkdir(path.join(dataDir, "outliers"), { recursive: true });
   await fs.writeFile(
-    path.join(dataDir, "outliers.json"),
+    path.join(dataDir, "outliers", "latest.json"),
     JSON.stringify({
       updatedAt: new Date().toISOString(),
       scanned: 50,

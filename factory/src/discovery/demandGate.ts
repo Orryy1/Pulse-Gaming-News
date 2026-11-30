@@ -136,7 +136,7 @@ export async function buildDemandBackedLongBoard(
   now = new Date(),
 ): Promise<DemandGateBoard> {
   const minPassScore = Number(process.env.DEMAND_GATE_MIN_SCORE || 30);
-  const war = currentWarRoomPolicy(now);
+  const war = currentWarRoomPolicy(process.env, now);
   const [outliers, series, demand] = await Promise.all([
     readOutlierSnapshot(dataDir),
     readSeriesMomentum(dataDir),

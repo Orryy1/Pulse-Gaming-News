@@ -3,6 +3,9 @@
 // the status moves, so any step can crash and be retried safely.
 
 import { captureCtr, ctrCaptureDue, type ReachClient } from "./reach.ts";
+import { runPreRenderGate } from "./qa/preRenderGate.ts";
+import { scorePackagingConcept } from "./packaging/titleFirst.ts";
+import { buildEndScreenBridge, planCliffhangerShorts } from "./editorial/bingeFunnel.ts";
 import { packBeforeUpload, pickHookWords, rankTitles } from "./packaging/lab.ts";
 import { loadModel } from "./packaging/score.ts";
 import { strandThumbWords, strandTitleProblems } from "./strandframe.ts";
@@ -215,7 +218,7 @@ import { wholeLineFiller } from "./render/fillerplan.ts";
 import {
   longCraft,
   longCraftEvent,
-  longKindLabel,
+  longKindLabel, longFormatOf,
   loopsFor,
 } from "./longformat.ts";
 import {
@@ -1275,6 +1278,8 @@ export interface Services {
   igdbSeries?(series: string): Promise<import("./assets/igdb.ts").IgdbSeriesRow[]>;
   /** The Reporting API with this channel's login (src/reach.ts). */
   reachClient?: () => ReachClient;
+  /** Priority-tiered LLM budget governor & provider circuit breakers (src/editorial/governor.ts). */
+  governor?: import("./editorial/governor.ts").QuotaGovernor;
   renderCutdown?: typeof renderCutdown;
   renderGameplayShort?: typeof renderGameplayShort;
   normalise(input: string, output: string): Promise<void>;
@@ -10484,6 +10489,21 @@ async function stepVoiceGameplayDirect(s: Services, ep: Episode): Promise<void> 
 async function stepVoice(s: Services, ep: Episode): Promise<void> {
   // The last door before any credit is spent, whatever the lane and however the script got here.
   await guardScript(s, ep, ep.script_json, "before the voice");
+  // TITLE_FIRST_GATE (src/packaging/titleFirst.ts): audit packaging curiosity gap & zero-echo before spending TTS credits.
+  if (process.env.TITLE_FIRST_GATE === "true" && ep.script_json) {
+    const sc = ep.script_json;
+    const audit = scorePackagingConcept({
+      title: sc.youtube?.title || sc.headline,
+      thumbText: sc.youtube?.thumb_text || sc.headline.split(/\s+/).slice(0, 3).join(" "),
+      visualHook: sc.hook,
+      angle: "curiosity",
+    });
+    await logEvent(s.db, ep.id, "title_first_gate", {
+      score: audit.score,
+      pass: audit.pass,
+      problems: audit.problems,
+    });
+  }
   if (ep.script_json?.gameplay?.direct) return stepVoiceGameplayDirect(s, ep);
   // A cutdown speaks with the long video's own narration, cut with its section; a gameplay Short keeps the game's sound.
   if (ep.lane === "cutdown" || ep.lane === "gameplay") {
@@ -15427,6 +15447,58 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
         .catch(() => undefined);
     }
   }
+  // PRE_RENDER_GATE (src/qa/preRenderGate.ts): score planned source keyframes before the 2-hour render
+  // and auto-swap score 0/1 shots from unused same-chapter media so bad matches never waste a full render.
+  if (process.env.PRE_RENDER_GATE === "true" && s.cfg.visionQa && plan.shots.length) {
+    try {
+      const chapters = [...(script.entries ?? [])]
+        .sort((a, b) => b.rank - a.rank)
+        .map((e) => ({ game: e.game_title, year: e.year }));
+      const pre = await runPreRenderGate({
+        plan,
+        words,
+        windows: graphicsInput().windows,
+        chapters,
+        pool: {
+          episodeDir: dir,
+          clips: (assets.clips ?? []).map((c) => ({
+            file: c.file,
+            entry: c.beatIndex,
+            durationSeconds: c.durationSeconds,
+          })),
+          images: (assets.images ?? []).map((img) => ({
+            file: img.file,
+            entry: img.beatIndex,
+          })),
+        },
+        llm: s.llm,
+        headline: script.headline,
+        game: script.game_title,
+        kind: longKindLabel(longFormatOf(script)),
+        minMean: s.cfg.releaseGateMinMean,
+        maxZero: s.cfg.releaseGateMaxZero,
+      });
+      if (pre.swaps.length) {
+        plan.shots = pre.plan.shots;
+        assets.longPlan = plan;
+        await s.db.query(`UPDATE episodes SET assets_json = $2 WHERE id = $1`, [
+          ep.id,
+          JSON.stringify(assets),
+        ]);
+      }
+      await logEvent(s.db, ep.id, "pre_render_gate", {
+        stats: pre.stats,
+        swaps: pre.swaps.length,
+        unresolved: pre.unresolvedBadShots,
+        readyToRender: pre.readyToRender,
+      });
+    } catch (err) {
+      log("warn", "pre-render release gate skipped", {
+        episode: ep.id,
+        error: errorMessage(err),
+      });
+    }
+  }
   // Again just before the turn is asked for: a breaking Short may have started while the stills were prepared.
   const turnWait = await longRenderGap(s, ep);
   if (turnWait === undefined) return;
@@ -15462,6 +15534,44 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
   }
   await s.normalise(raw, final);
   await fs.rm(raw, { force: true });
+  // BINGE_FUNNEL (src/editorial/bingeFunnel.ts): persist top 3 cliffhanger Short windows & nextDoc end-screen bridge.
+  if (process.env.BINGE_FUNNEL === "true") {
+    try {
+      const orderedEntries = [...(script.entries ?? [])].sort((a, b) => b.rank - a.rank);
+      const beatSegs = segments.filter((g) => g.kind === "beat");
+      const chapters = orderedEntries.map((ent, idx) => {
+        const seg = beatSegs[idx] ?? segments[idx];
+        const momentText = (ent.moments ?? []).map((m) => m.show ?? "").filter(Boolean).join(" ");
+        return {
+          index: idx,
+          title: ent.game_title,
+          game: ent.game_title,
+          startSeconds: seg?.start ?? idx * 45,
+          endSeconds: seg?.end ?? (idx + 1) * 45,
+          text: seg?.text || momentText || ent.game_title,
+        };
+      });
+      const cliffhangers = planCliffhangerShorts({
+        parentEpisodeId: ep.id,
+        parentVideoId: ep.youtube_video_id ?? "pending",
+        parentTitle: script.youtube?.title ?? script.headline,
+        chapters,
+      });
+      const bridge = buildEndScreenBridge({
+        currentGame: script.game_title,
+        nextDoc: assets.nextDoc
+          ? { videoId: assets.nextDoc.videoId, title: assets.nextDoc.title }
+          : undefined,
+      });
+      await fs.writeFile(path.join(dir, "binge_funnel.json"), JSON.stringify({ cliffhangers, bridge }, null, 2), "utf8");
+      await logEvent(s.db, ep.id, "binge_funnel_plan", {
+        cliffhangers: cliffhangers.length,
+        hasBridge: Boolean(bridge),
+      });
+    } catch (err) {
+      log("warn", "binge funnel plan skipped", { episode: ep.id, error: errorMessage(err) });
+    }
+  }
   const tech = await s.technicalQa(final, renderSeconds, {
     minSeconds: 180,
     // The breathers are on top of the narration cap.
@@ -16080,6 +16190,7 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
           stampsAt: stampsFor(script, words).map((x) => x.at),
         }
       : undefined,
+    retentionBoost: process.env.RETENTION_BOOST === "true", loopSeam: process.env.LOOP_SEAM === "true",
   };
   const footageSeconds = (assets.clips ?? []).reduce(
     (n, c) => n + c.durationSeconds,

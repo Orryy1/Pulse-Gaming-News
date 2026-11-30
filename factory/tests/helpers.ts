@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { after } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import type { Db } from "../src/db.ts";
 import { migrate } from "../src/db.ts";
@@ -18,9 +19,48 @@ import { packagingSettings } from "../src/packaging/settings.ts";
 import type { FeedItem } from "../src/discovery/rss.ts";
 import type { Script } from "../src/editorial/schema.ts";
 
+// Pre-migrated PGlite template snapshot cached once per worker process:
+// avoids re-running all SQL migrations from scratch on every single testDb() call.
+// Registered at module top-level so node:test closes every unclosed testDb() when the file finishes.
+let migratedTemplatePromise: Promise<Blob> | undefined;
+const openPgs = new Set<PGlite>();
+
+if (process.env.NODE_TEST_CONTEXT) {
+  after(async () => {
+    const list = [...openPgs];
+    openPgs.clear();
+    await Promise.all(list.map((pg) => pg.close().catch(() => undefined)));
+  });
+}
+
+async function getMigratedTemplate(): Promise<Blob> {
+  if (!migratedTemplatePromise) {
+    migratedTemplatePromise = (async () => {
+      const pg = new PGlite();
+      const db: Db = {
+        async query<T>(sql: string, params: unknown[] = []) {
+          const r = await pg.query(sql, params);
+          return r.rows as T[];
+        },
+        async exec(sql: string) {
+          await pg.exec(sql);
+        },
+        close: () => pg.close(),
+      };
+      await migrate(db);
+      const dump = await pg.dumpDataDir("none");
+      await pg.close();
+      return dump;
+    })();
+  }
+  return migratedTemplatePromise;
+}
+
 export async function testDb(): Promise<Db> {
-  const pg = new PGlite();
-  const db: Db = {
+  const loadDataDir = await getMigratedTemplate();
+  const pg = await PGlite.create({ loadDataDir });
+  openPgs.add(pg);
+  return {
     async query<T>(sql: string, params: unknown[] = []) {
       const r = await pg.query(sql, params);
       return r.rows as T[];
@@ -28,10 +68,11 @@ export async function testDb(): Promise<Db> {
     async exec(sql: string) {
       await pg.exec(sql);
     },
-    close: () => pg.close(),
+    close: async () => {
+      openPgs.delete(pg);
+      await pg.close();
+    },
   };
-  await migrate(db);
-  return db;
 }
 
 export async function tmpDir(): Promise<string> {

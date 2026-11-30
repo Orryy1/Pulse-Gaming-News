@@ -1,0 +1,183 @@
+// Zero-cost local Ollama structured-JSON Llm fallback (text + vision).
+// Used strictly as an emergency resilience tier when both Claude and Codex have
+// hit usage limits (or for Codex-only vision/review steps during a Codex hold),
+// preventing mechanical/triage/review steps from deadlocking the channel.
+
+import { z } from "zod";
+import { fetchWithTimeout, log } from "../lib/util.ts";
+import {
+  dropNulls,
+  extractJson,
+  imagesOf,
+  siteListed,
+  siteOf,
+  strictJsonSchema,
+  textOf,
+} from "./codex.ts";
+import { jobOf, recordUsage, type Llm, type StructuredOptions } from "./llm.ts";
+
+/** Mechanical, classification and review sites safe to serve via local Ollama when cloud providers are exhausted. */
+export const DEFAULT_LOCAL_FALLBACK_SITES = [
+  "releasegate",
+  "vision",
+  "gameplay",
+  "scenematch",
+  "footagelook",
+  "spoiler.reveal",
+  "streamasks.extract",
+  "comment",
+  "reply",
+  "classify",
+  "selection",
+];
+
+export interface LocalLlmOptions {
+  /** Ollama base URL, e.g. http://127.0.0.1:11434 */
+  baseUrl?: string;
+  /** Text model tag in Ollama (default qwen3:8b, or LOCAL_LLM_MODEL). */
+  textModel?: string;
+  /** Vision model tag in Ollama (default qwen3-vl:8b, or LOCAL_VISION_MODEL). */
+  visionModel?: string;
+  /** Sites allowed to fall back to local inference; "*" allows all. */
+  allowedSites?: string[];
+  /** Per-request timeout in milliseconds (default 120s). */
+  timeoutMs?: number;
+  /** Optional custom fetch for unit tests. */
+  fetchFn?: typeof fetch;
+}
+
+/** Strips <think>...</think> reasoning blocks emitted by local reasoning models before JSON parsing (pure). */
+export function stripThinking(raw: string): string {
+  return raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+}
+
+/**
+ * Creates a free local Ollama Llm that validates structured JSON responses against Zod schemas.
+ * Supports both text-only calls and base64-image vision calls (using visionModel).
+ */
+export function createLocalLlm(opts: LocalLlmOptions = {}): Llm {
+  const baseUrl = (
+    opts.baseUrl ||
+    process.env.LOCAL_VISION_URL ||
+    "http://127.0.0.1:11434"
+  ).replace(/\/+$/, "");
+  const textModel =
+    opts.textModel || process.env.LOCAL_LLM_MODEL || process.env.LOCAL_VISION_MODEL || "qwen3-vl:8b";
+  const visionModel =
+    opts.visionModel || process.env.LOCAL_VISION_MODEL || "qwen3-vl:8b";
+  const allowed = opts.allowedSites ?? DEFAULT_LOCAL_FALLBACK_SITES;
+  const timeoutMs = opts.timeoutMs ?? 120_000;
+  const doFetch =
+    opts.fetchFn ??
+    ((url: string | URL | Request, init?: RequestInit) =>
+      fetchWithTimeout(String(url), init, timeoutMs));
+
+  return {
+    async structured<S extends z.ZodType>(
+      o: StructuredOptions<S>,
+    ): Promise<z.infer<S>> {
+      const site = siteOf(o.site);
+      if (allowed.length > 0 && !siteListed(site, allowed)) {
+        throw new Error(
+          `local fallback refused for "${site}" (not in allowed local fallback sites)`,
+        );
+      }
+      const images = imagesOf(o.content);
+      const model = images.length > 0 ? visionModel : textModel;
+      const jsonSchema = strictJsonSchema(
+        z.toJSONSchema(o.schema, { unrepresentable: "any" }),
+      );
+      const userText = textOf(o.content);
+      const started = Date.now();
+      let lastError = "";
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const promptText =
+          attempt === 0
+            ? `${userText}\n\nReply with one valid JSON object matching the schema only.`
+            : `${userText}\n\nYour previous reply failed schema validation: ${lastError}\nReply with one valid JSON object matching the schema only.`;
+        const body = {
+          model,
+          stream: false,
+          format: jsonSchema,
+          options: {
+            temperature: 0.1,
+            num_predict: Math.min(o.maxTokens ?? 4096, 4096),
+          },
+          messages: [
+            { role: "system", content: o.system },
+            {
+              role: "user",
+              content: promptText,
+              ...(images.length > 0
+                ? { images: images.map((img) => img.data) }
+                : {}),
+            },
+          ],
+        };
+
+        const res = await doFetch(`${baseUrl}/api/chat`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (!res.ok) {
+          throw new Error(
+            `local Ollama ${model} HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}`,
+          );
+        }
+        const payload = (await res.json()) as {
+          message?: { content?: string; thinking?: string };
+          prompt_eval_count?: number;
+          eval_count?: number;
+        };
+        const rawText = stripThinking(
+          payload.message?.content?.trim() ||
+            payload.message?.thinking?.trim() ||
+            "",
+        );
+        let parsed: unknown;
+        try {
+          parsed = dropNulls(JSON.parse(extractJson(rawText)));
+        } catch (err) {
+          lastError = `invalid JSON (${(err as Error).message.slice(0, 120)})`;
+          continue;
+        }
+        const checked = o.schema.safeParse(parsed);
+        if (checked.success) {
+          const ms = Date.now() - started;
+          recordUsage(
+            {
+              t: new Date().toISOString(),
+              model: `local:${model}`,
+              job: jobOf(o.system),
+              in: payload.prompt_eval_count ?? 0,
+              out: payload.eval_count ?? 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              provider: "local",
+              site,
+              ms,
+            },
+            o.system,
+          );
+          log("info", "local Ollama fallback answered", {
+            site,
+            model,
+            ms,
+            attempt,
+            images: images.length,
+          });
+          return checked.data as z.infer<S>;
+        }
+        lastError = checked.error.issues
+          .slice(0, 6)
+          .map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`)
+          .join("; ");
+      }
+      throw new Error(
+        `local Ollama (${model}) answer did not match schema for "${site}": ${lastError}`,
+      );
+    },
+  };
+}

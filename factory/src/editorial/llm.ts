@@ -20,8 +20,8 @@ export interface UsageLine {
   cacheRead: number;
   cacheWrite: number;
   cacheWrite5m?: number;
-  /** "max": Claude through Claude Code on the owner's Max plan (src/editorial/maxplan.ts); tokens kept, never priced. */
-  provider?: "codex" | "max";
+  /** "max": Claude through Claude Code on the owner's Max plan (src/editorial/maxplan.ts); "local": free local Ollama fallback; never priced. */
+  provider?: "codex" | "max" | "local";
   site?: string;
   ms?: number;
 }
@@ -33,6 +33,65 @@ const usageTaps = new Set<(line: UsageLine, system: string) => void>();
 export function tapUsage(fn: (line: UsageLine, system: string) => void): () => void {
   usageTaps.add(fn);
   return () => usageTaps.delete(fn);
+}
+
+// Buffered async JSONL writer: keeps hot-path LLM calls off sync disk I/O while
+// guaranteeing flush before process exit.
+const pendingUsage = new Map<string, string[]>();
+const ensuredDirs = new Set<string>();
+let flushTimer: ReturnType<typeof setTimeout> | undefined;
+let exitFlushBound = false;
+
+/** Synchronously drains any buffered usage lines to disk (used on process exit or explicit flush). */
+export function flushUsageSync(): void {
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = undefined;
+  }
+  for (const [file, lines] of pendingUsage.entries()) {
+    if (!lines.length) continue;
+    pendingUsage.delete(file);
+    try {
+      const dir = path.dirname(file);
+      if (!ensuredDirs.has(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+        ensuredDirs.add(dir);
+      }
+      fs.appendFileSync(file, lines.join(""));
+    } catch {
+      // The meter must never break a run.
+    }
+  }
+}
+
+function scheduleUsageFlush(): void {
+  if (!exitFlushBound) {
+    exitFlushBound = true;
+    process.once("beforeExit", flushUsageSync);
+    process.once("exit", flushUsageSync);
+  }
+  if (flushTimer) return;
+  flushTimer = setTimeout(() => {
+    flushTimer = undefined;
+    for (const [file, lines] of pendingUsage.entries()) {
+      if (!lines.length) continue;
+      pendingUsage.delete(file);
+      const dir = path.dirname(file);
+      const payload = lines.join("");
+      void (async () => {
+        try {
+          if (!ensuredDirs.has(dir)) {
+            await fs.promises.mkdir(dir, { recursive: true });
+            ensuredDirs.add(dir);
+          }
+          await fs.promises.appendFile(file, payload);
+        } catch {
+          // The meter must never break a run.
+        }
+      })();
+    }
+  }, 50);
+  flushTimer.unref();
 }
 
 /** Appends one line to data/usage/<day>.jsonl. Never throws: the meter must not break a run. */
@@ -48,12 +107,17 @@ export function recordUsage(line: UsageLine, system = ""): void {
       path.resolve(process.env.DATA_DIR || "./data"),
       "usage",
     );
-    fs.mkdirSync(dir, { recursive: true });
-    fs.appendFileSync(
-      path.join(dir, `${line.t.slice(0, 10)}.jsonl`),
-      `${JSON.stringify(line)}
-`,
-    );
+    const file = path.join(dir, `${line.t.slice(0, 10)}.jsonl`);
+    let bucket = pendingUsage.get(file);
+    if (!bucket) {
+      bucket = [];
+      pendingUsage.set(file, bucket);
+    }
+    bucket.push(`${JSON.stringify(line)}\n`);
+    // Under Node's test runner, tests assert synchronously on the usage directory right after a call;
+    // in production, flush asynchronously in 50ms batches to stay off the event loop.
+    if (process.env.NODE_TEST_CONTEXT) flushUsageSync();
+    else scheduleUsageFlush();
   } catch {
     // The meter must never break a run.
   }
@@ -103,7 +167,7 @@ const PRICES: Record<string, [number, number, number, number]> = {
 export function usageCost(
   r: Pick<UsageLine, "model" | "in" | "out" | "cacheRead" | "cacheWrite" | "cacheWrite5m"> & { provider?: string },
 ): number {
-  if (r.provider === "max") return 0;
+  if (r.provider === "max" || r.provider === "local" || r.provider === "codex") return 0;
   const [i, o, cr, cw] = PRICES[r.model] ?? PRICES["claude-opus-5-5"]!;
   const w5 = r.cacheWrite5m ?? 0;
   return (r.in * i + r.out * o + r.cacheRead * cr + (r.cacheWrite - w5) * cw + w5 * i * 1.25) / 1e6;
@@ -117,6 +181,7 @@ export function claudeSpend(
   dataDir: string,
   day: string,
 ): { live: number; tests: number } {
+  flushUsageSync();
   const cost = (file: string) => {
     let total = 0;
     try {

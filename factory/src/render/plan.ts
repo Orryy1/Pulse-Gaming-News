@@ -11,6 +11,8 @@ import type { Word } from "../voice/elevenlabs.ts";
 import type { Segment } from "./timeline.ts";
 import { FRAMES, movePreset, type MovePreset } from "./motion.ts";
 import { applyCodeScenes, type PlannedScene, type SceneContext } from "./codescene.ts";
+import { applyRetentionBoost } from "./retentionBoost.ts";
+import { applyLoopSeamAndOverlayTake } from "./loopSeam.ts";
 
 export const PLAN_FPS = 30;
 export const STING_FRAMES = 12; // frames 0-11: brand sting over the hero still
@@ -117,6 +119,10 @@ export interface PlanInput {
    * another plan comes from the same media under the same rules. Absent or 0, the plan is as it always was.
    */
   rotate?: number;
+  /** RETENTION_BOOST: caps static take holds (<=3s) and long still runs using unused clip remainders. */
+  retentionBoost?: boolean;
+  /** LOOP_SEAM: trims 1s dead tail to 2 frames (0.067s) and promotes take shots to full-bleed gameplay overlays. */
+  loopSeam?: boolean;
 }
 
 export type PlanMedia = {
@@ -1379,9 +1385,15 @@ export function buildPlan(input: PlanInput): RenderPlan {
     sfx: planSfx(input.segments, totalFrames),
     shelf: planShelf(input, input.segments, totalFrames),
   };
-  return input.codeScenes
+  const withScenes = input.codeScenes
     ? applyCodeScenes(plan, input.segments, input.words, input.codeScenes.ctx, input.codeScenes.stampsAt, input.images)
     : plan;
+  const boosted = input.retentionBoost
+    ? applyRetentionBoost(withScenes, input.segments, input.clips, input.images).plan
+    : withScenes;
+  return input.loopSeam
+    ? applyLoopSeamAndOverlayTake(boosted, input.segments, input.clips).plan
+    : boosted;
 }
 
 /** The shot on screen at a frame. */

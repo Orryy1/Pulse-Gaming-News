@@ -15,6 +15,12 @@ import path from "node:path";
 import { z } from "zod";
 import { log } from "../lib/util.ts";
 import {
+  isCodexUsageLimit,
+  ProviderCircuitBreaker,
+  QuotaShedError,
+  type QuotaGovernor,
+} from "./governor.ts";
+import {
   isGrammarTooLarge,
   jobOf,
   recordUsage,
@@ -118,6 +124,14 @@ export interface CodexOptions {
   grammarFallback?: boolean;
   /** A call went to Codex because its format was too big for Claude: say which step, for fixing its schema. */
   onGrammarRouted?: (site: string) => void;
+  /** Optional Codex rate-limit circuit breaker; created per router by default to prevent retry storms. */
+  codexBreaker?: ProviderCircuitBreaker;
+  /** Base hold window when Codex refuses on its usage limit (default 60 min). */
+  codexLimitHoldMs?: number;
+  /** Optional third-tier zero-cost fallback (e.g. local Ollama) when both Claude and Codex are exhausted. */
+  emergencyFallback?: Llm;
+  /** Optional priority-tiered weekly budget governor (sheds experimental sites before core slots starve). */
+  governor?: QuotaGovernor;
 }
 
 /**
@@ -395,6 +409,30 @@ export function createCodexLlm(fallback: Llm, opts: CodexOptions): Llm {
       runCodex(req, { python, runnerDir, tmpDir: tmp() }));
   let limitUntil = 0;
   const claudeOut = () => Date.now() < limitUntil;
+  const codexBreaker =
+    opts.codexBreaker ??
+    new ProviderCircuitBreaker("codex", {
+      baseHoldMs: opts.codexLimitHoldMs ?? LIMIT_HOLD_MS,
+    });
+  const tryEmergency = async <S extends z.ZodType>(
+    o: StructuredOptions<S>,
+    site: string,
+    primaryErr: unknown,
+  ): Promise<z.infer<S>> => {
+    if (!opts.emergencyFallback) throw primaryErr;
+    try {
+      log("warn", "Claude and Codex unavailable; trying emergency fallback", {
+        site,
+      });
+      return await opts.emergencyFallback.structured({ ...o, site });
+    } catch (emErr) {
+      log("warn", "emergency fallback unavailable", {
+        site,
+        error: (emErr as Error)?.message?.slice(0, 200) ?? String(emErr),
+      });
+      throw primaryErr;
+    }
+  };
   // Claude first; a text call goes to Codex when Claude refuses on its limit. This is the API key's own limit,
   // not the subscription's weekly one, so it is not recorded in the orchestrator's claude_budget for others.
   const claude = async <S extends z.ZodType>(
@@ -407,27 +445,41 @@ export function createCodexLlm(fallback: Llm, opts: CodexOptions): Llm {
       return await fallback.structured(o);
     } catch (err) {
       // A format too big for Claude: Codex takes the call (never back here again after Codex itself failed).
-      if (opts.grammarFallback && !afterCodex && isGrammarTooLarge(err) && (!hasImages || opts.vision)) {
+      if (
+        opts.grammarFallback &&
+        !afterCodex &&
+        !codexBreaker.isOpen() &&
+        isGrammarTooLarge(err) &&
+        (!hasImages || opts.vision)
+      ) {
         log("warn", "answer format too big for Claude, Codex answers", { site });
         opts.onGrammarRouted?.(site);
         return viaCodex(o, site, imagesOf(o.content), true);
       }
       if (!isUsageLimit(err)) throw err;
       limitUntil = Date.now() + LIMIT_HOLD_MS;
-      // Codex already failed this call: asking it again would only repeat the wait, so the step fails and retries.
-      // A picture call with CODEX_VISION off has nowhere to go either.
+      opts.governor?.claude.trip((err as Error)?.message ?? "Claude usage limit");
+      // Codex already failed this call or its circuit breaker is open: avoid retry storm, try emergency fallback.
       const stuck = afterCodex
         ? "Codex already failed this call, so the step fails"
-        : hasImages && !opts.vision
-          ? "a picture call with CODEX_VISION off, so the step fails"
-          : undefined;
-      log("warn", stuck ? "Claude refused on its usage limit, no Codex retry" : "Claude refused on its usage limit; Codex answers until the hold ends", {
-        site,
-        until: new Date(limitUntil).toISOString(),
-        error: (err as Error)?.message?.slice(0, 300) ?? String(err),
-        ...(stuck ? { why: stuck } : {}),
-      });
-      if (stuck) throw err;
+        : codexBreaker.isOpen()
+          ? "Codex circuit breaker is open (usage limit), skipping Codex retry"
+          : hasImages && !opts.vision
+            ? "a picture call with CODEX_VISION off, so the step fails"
+            : undefined;
+      log(
+        "warn",
+        stuck
+          ? "Claude refused on its usage limit, no Codex retry"
+          : "Claude refused on its usage limit; Codex answers until the hold ends",
+        {
+          site,
+          until: new Date(limitUntil).toISOString(),
+          error: (err as Error)?.message?.slice(0, 300) ?? String(err),
+          ...(stuck ? { why: stuck } : {}),
+        },
+      );
+      if (stuck) return tryEmergency(o, site, err);
       if (!siteListed(site, opts.sites)) opts.onLimitRouted?.(site);
       return viaCodex(o, site, imagesOf(o.content));
     }
@@ -439,6 +491,20 @@ export function createCodexLlm(fallback: Llm, opts: CodexOptions): Llm {
     images: ReturnType<typeof imagesOf>,
     fromClaude = false,
   ): Promise<z.infer<S>> => {
+      if (codexBreaker.isOpen()) {
+        const snap = codexBreaker.snapshot();
+        const holdErr = new Error(
+          `codex circuit open until ${snap.until ?? "reset"} (${snap.lastReason ?? "usage limit"})`,
+        );
+        if (!claudeOut() && !fromClaude) {
+          log("warn", "codex circuit open; routing straight to Claude", {
+            site,
+            until: snap.until,
+          });
+          return claude(o, site, images.length > 0, true);
+        }
+        return tryEmergency(o, site, holdErr);
+      }
       const callTimeout = codexRunTimeout(
         timeoutMs,
         siteListed(site, opts.sites),
@@ -487,6 +553,7 @@ export function createCodexLlm(fallback: Llm, opts: CodexOptions): Llm {
           }
           const r = o.schema.safeParse(parsed);
           if (r.success) {
+            codexBreaker.recordSuccess();
             const ms = Date.now() - started;
             recordUsage({
               t: new Date().toISOString(),
@@ -516,8 +583,10 @@ export function createCodexLlm(fallback: Llm, opts: CodexOptions): Llm {
         }
         throw new Error(`answer did not match the schema: ${lastError}`);
       } catch (err) {
-        // Claude is out of allowance too: fail the step so it retries, rather than asking it again. Claude already
-        // turned this call down as too big: nothing more to ask it. Either way the log says why Claude was skipped.
+        if (isCodexUsageLimit(err)) {
+          codexBreaker.trip((err as Error)?.message ?? String(err));
+        }
+        // Claude is out of allowance too: fail or try emergency fallback rather than asking Claude again.
         const skip = claudeOut()
           ? `Claude is out of allowance until ${new Date(limitUntil).toISOString()}`
           : fromClaude
@@ -531,17 +600,19 @@ export function createCodexLlm(fallback: Llm, opts: CodexOptions): Llm {
           error: (err as Error).message.slice(0, 300),
           ...(skip ? { skipped: skip } : {}),
         });
-        if (skip) throw err;
+        if (skip) return tryEmergency(o, site, err);
         let result: z.infer<S>;
         try {
           result = await claude(o, site, images.length > 0, true);
         } catch (claudeErr) {
-          // Claude refused on its limit just now: the step's failure keeps Codex's reason, which is the one to fix.
-          if (isUsageLimit(claudeErr))
-            throw new Error(
+          // Claude refused on its limit just now: try emergency fallback, else keep Codex's reason.
+          if (isUsageLimit(claudeErr)) {
+            const combined = new Error(
               `${(err as Error).message} (Claude fallback refused: usage limit)`,
               { cause: claudeErr },
             );
+            return tryEmergency(o, site, combined);
+          }
           throw claudeErr;
         }
         log("info", "claude answered after codex", {
@@ -560,10 +631,16 @@ export function createCodexLlm(fallback: Llm, opts: CodexOptions): Llm {
     ): Promise<z.infer<S>> {
       const images = imagesOf(o.content);
       const site = siteOf(o.site);
+      if (opts.governor) {
+        const verdict = await opts.governor.allowSite(site);
+        if (!verdict.allow) {
+          throw new QuotaShedError(site, verdict.tier, verdict.weeklyPercent ?? 100);
+        }
+      }
       const hint = opts.enabled ? routeHint.getStore() : undefined;
       if (hint === "claude" && !claudeOut())
         return claude(o, site, images.length > 0);
-      if (hint === "codex" && (images.length === 0 || opts.vision))
+      if (hint === "codex" && (images.length === 0 || opts.vision) && !codexBreaker.isOpen())
         return viaCodex(o, site, images);
       const routed = routeToCodex(opts, site, images.length > 0, claudeOut());
       const outageRoute =

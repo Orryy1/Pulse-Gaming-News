@@ -1,6 +1,8 @@
-// Multi-Language Auto-Dub Pack Builder (ES + PT-BR) with strict ElevenLabs Character Reserve.
-// Closes the last mile from DubQueueJob detection -> translated cues -> budget-guarded
-// ElevenLabs multilingual v2 voice synthesis (preserving a 50,000-char safety floor for English).
+// Multi-Language Auto-Dub Pack Builder (ES + PT-BR + DE + FR).
+// Prefers $0 local GPU voice synthesis (RTX 4090 VoxCPM 2 via LOCAL_TTS_URL, cloning
+// Martin's exact channel voice cross-lingually at zero ElevenLabs characters), falling
+// back to ElevenLabs eleven_multilingual_v2 ONLY when local TTS is unavailable and
+// remaining ElevenLabs quota stays safely above the 50,000-char English core reserve.
 
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -31,14 +33,10 @@ export interface DubPackManifest {
   language: DubLanguage;
   createdAt: string;
   charCount: number;
+  provider: "local_gpu_voxcpm" | "elevenlabs" | "none";
   status: "ready_for_synth" | "synthesised" | "skipped_budget";
   audioFile?: string;
-  cues: Array<{
-    index: number;
-    startSec: number;
-    endSec: number;
-    translatedText: string;
-  }>;
+  cues: DubCueItem[];
 }
 
 /** Pure budget guard: never lets multi-language dubbing eat into the English core character reserve. */
@@ -82,7 +80,9 @@ export function evaluateDubCharBudget(opts: {
 
 /**
  * Builds a persisted dub pack under data/dubs/<episodeId>/<lang>/dub-pack.json.
- * Optionally synthesises the MP3 via ElevenLabs eleven_multilingual_v2 when enabled & within reserve.
+ * When `synthesise` is true:
+ *  1. Tries $0 local RTX 4090 VoxCPM 2 (`localTtsUrl` + `localVoiceId`) FIRST (zero ElevenLabs spend).
+ *  2. Falls back to ElevenLabs `eleven_multilingual_v2` only if local is unavailable AND balance stays above 50k chars.
  */
 export async function buildDubPack(opts: {
   dataDir: string;
@@ -91,6 +91,8 @@ export async function buildDubPack(opts: {
   language: DubLanguage;
   cues: DubCueItem[];
   remainingElevenLabsChars: number;
+  localTtsUrl?: string;
+  localVoiceId?: string;
   elevenLabsApiKey?: string;
   voiceId?: string;
   synthesise?: boolean;
@@ -100,6 +102,12 @@ export async function buildDubPack(opts: {
   const now = opts.now ?? new Date();
   const dir = path.join(opts.dataDir, "dubs", opts.episodeId, opts.language);
   await fs.mkdir(dir, { recursive: true });
+
+  const fullText = opts.cues
+    .map((c) => c.translatedText.trim())
+    .filter(Boolean)
+    .join(" ");
+  const charCount = fullText.length;
 
   const budget = evaluateDubCharBudget({
     cues: opts.cues,
@@ -111,22 +119,69 @@ export async function buildDubPack(opts: {
     youtubeVideoId: opts.youtubeVideoId,
     language: opts.language,
     createdAt: now.toISOString(),
-    charCount: budget.charsNeeded,
-    status: budget.allow ? "ready_for_synth" : "skipped_budget",
+    charCount,
+    provider: "none",
+    status: opts.localTtsUrl || budget.allow ? "ready_for_synth" : "skipped_budget",
     cues: opts.cues,
   };
 
+  const doFetch =
+    opts.fetchFn ??
+    ((url: string | URL | Request, init?: RequestInit) =>
+      fetchWithTimeout(String(url), init, 180_000));
+
+  // 1. $0 Local GPU VoxCPM 2 synthesis FIRST (zero ElevenLabs characters spent)
+  if (opts.synthesise && charCount > 0 && opts.localTtsUrl && opts.localVoiceId) {
+    try {
+      const base = opts.localTtsUrl.replace(/\/+$/, "");
+      const res = await doFetch(
+        `${base}/v1/text-to-speech/${encodeURIComponent(opts.localVoiceId)}/with-timestamps`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            text: fullText,
+            output_format: "mp3_44100_128",
+          }),
+        },
+      );
+      if (!res.ok) throw new Error(`local VoxCPM HTTP ${res.status}`);
+      const payload = (await res.json()) as { audio_base64?: string };
+      if (!payload.audio_base64) {
+        throw new Error("local VoxCPM returned empty audio_base64");
+      }
+      const audioBuf = Buffer.from(payload.audio_base64, "base64");
+      if (audioBuf.length < 10) {
+        throw new Error("local VoxCPM returned truncated audio");
+      }
+      const audioFile = path.join(dir, `dub_${opts.language}.mp3`);
+      await fs.writeFile(audioFile, audioBuf);
+      manifest.audioFile = audioFile;
+      manifest.provider = "local_gpu_voxcpm";
+      manifest.status = "synthesised";
+      log("info", "multilang dub track synthesised on local GPU VoxCPM ($0)", {
+        episodeId: opts.episodeId,
+        language: opts.language,
+        chars: charCount,
+        bytes: audioBuf.length,
+      });
+    } catch (err) {
+      log("warn", "local GPU VoxCPM dub synthesis failed; checking ElevenLabs reserve", {
+        episodeId: opts.episodeId,
+        language: opts.language,
+        error: (err as Error)?.message?.slice(0, 180) ?? String(err),
+      });
+    }
+  }
+
+  // 2. Fallback to ElevenLabs multilingual v2 only if local did not synthesise AND within 50k reserve
   if (
+    manifest.status !== "synthesised" &&
     budget.allow &&
     opts.synthesise &&
     opts.elevenLabsApiKey &&
     opts.voiceId
   ) {
-    const fullText = opts.cues.map((c) => c.translatedText.trim()).join(" ");
-    const doFetch =
-      opts.fetchFn ??
-      ((url: string | URL | Request, init?: RequestInit) =>
-        fetchWithTimeout(String(url), init, 90_000));
     const res = await doFetch(
       `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(opts.voiceId)}`,
       {
@@ -150,6 +205,7 @@ export async function buildDubPack(opts: {
     const audioFile = path.join(dir, `dub_${opts.language}.mp3`);
     await fs.writeFile(audioFile, audioBuf);
     manifest.audioFile = audioFile;
+    manifest.provider = "elevenlabs";
     manifest.status = "synthesised";
     log("info", "multilang dub track synthesised", {
       episodeId: opts.episodeId,

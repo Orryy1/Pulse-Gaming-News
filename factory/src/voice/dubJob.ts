@@ -15,6 +15,7 @@ import {
   prepareDubPackage,
   type DubLanguage,
 } from "./multilang.ts";
+import { buildDubPack } from "./dubPipeline.ts";
 
 export interface DubQueueItem {
   episodeId: string;
@@ -72,6 +73,8 @@ export async function runDubQueueJob(opts: {
   llm?: Llm;
   prepare?: boolean;
   maxPreparePerRun?: number;
+  localTtsUrl?: string;
+  localVoiceId?: string;
   now?: Date;
 }): Promise<DubQueueSnapshot> {
   const now = opts.now ?? new Date();
@@ -144,20 +147,48 @@ export async function runDubQueueJob(opts: {
       r.narration &&
       elig.missingLanguages[0]
     ) {
-      await prepareDubPackage({
+      const lang = elig.missingLanguages[0];
+      const pkg = await prepareDubPackage({
         llm: opts.llm,
         episodeDir: epDir,
-        language: elig.missingLanguages[0],
+        language: lang,
         title: r.title ?? r.id,
         description: r.description ?? "",
         narration: r.narration,
         durationSeconds: Number(r.duration ?? 30),
-      }).catch((err) =>
+      }).catch((err) => {
         log("warn", "dub package preparation failed", {
           episode: r.id,
           error: (err as Error)?.message ?? String(err),
-        }),
-      );
+        });
+        return undefined;
+      });
+      if (pkg?.narration && opts.localTtsUrl && opts.localVoiceId) {
+        await buildDubPack({
+          dataDir: opts.dataDir,
+          episodeId: r.id,
+          youtubeVideoId: r.youtube_video_id,
+          language: lang,
+          cues: [
+            {
+              index: 0,
+              startSec: 0,
+              endSec: Number(r.duration ?? 30),
+              translatedText: pkg.narration,
+            },
+          ],
+          remainingElevenLabsChars: 0,
+          localTtsUrl: opts.localTtsUrl,
+          localVoiceId: opts.localVoiceId,
+          synthesise: true,
+        }).catch((err) =>
+          log("warn", "local GPU dub audio synthesis skipped", {
+            episode: r.id,
+            language: lang,
+            error: (err as Error)?.message ?? String(err),
+          }),
+        );
+      }
       preparedCount++;
     }
   }

@@ -21,7 +21,7 @@ export interface UsageLine {
   cacheWrite: number;
   cacheWrite5m?: number;
   /** "max": Claude through Claude Code on the owner's Max plan (src/editorial/maxplan.ts); "local": free local Ollama fallback; never priced. */
-  provider?: "codex" | "max" | "local";
+  provider?: "codex" | "max" | "local" | "gemini";
   site?: string;
   ms?: number;
 }

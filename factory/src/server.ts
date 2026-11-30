@@ -14,7 +14,29 @@ import {
 import { currentWarRoomPolicy, setWarRoomOverride } from "./warroom.ts";
 import { JobScheduler } from "./scheduler.ts";
 import { readOutlierSnapshot } from "./discovery/outlierJob.ts";
+import { runTrendOutlierRadar } from "./discovery/trendOutliers.ts";
 import { readDubQueue, runDubQueueJob } from "./voice/dubJob.ts";
+import {
+  readBingeFunnelQueue,
+  runBingeFunnelQueueJob,
+} from "./editorial/bingeFunnelJob.ts";
+import {
+  readTestedLiveQueue,
+  runTestedLivePipeJob,
+} from "./editorial/testedLiveJob.ts";
+import {
+  readPackagingRescueReport,
+  runPackagingRescueJob,
+} from "./packaging/rescueLoop.ts";
+import {
+  readSeriesMomentum,
+  runSeriesMomentumJob,
+} from "./analytics/seriesMomentum.ts";
+import {
+  readCommentDemand,
+  runCommentDemandJob,
+} from "./discovery/commentDemand.ts";
+import { runDiskHygiene } from "./lib/diskHygiene.ts";
 
 /** Module-level quota-aware scheduler populated by main() for /admin/jobs telemetry. */
 let frontierScheduler: JobScheduler | undefined;
@@ -1054,6 +1076,7 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
       if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
       const known = Number(url.searchParams.get("watchHours365d") ?? "");
       const card = await computeNorthStarScorecard(db, {
+        dataDir: cfg.dataDir,
         knownWatchHours365d: Number.isFinite(known) && known > 0 ? known : undefined,
       });
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(card));
@@ -1104,6 +1127,41 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
       if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
       res.writeHead(200, { "content-type": "application/json" }).end(
         JSON.stringify({ ok: true, ...(await readDubQueue(cfg.dataDir)) }),
+      );
+      return;
+    }
+    if (url.pathname === "/admin/binge-funnel" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ ok: true, ...(await readBingeFunnelQueue(cfg.dataDir)) }),
+      );
+      return;
+    }
+    if (url.pathname === "/admin/tested-live" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ ok: true, ...(await readTestedLiveQueue(cfg.dataDir)) }),
+      );
+      return;
+    }
+    if (url.pathname === "/admin/packaging-rescue" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ ok: true, ...(await readPackagingRescueReport(cfg.dataDir)) }),
+      );
+      return;
+    }
+    if (url.pathname === "/admin/series" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ ok: true, ...(await readSeriesMomentum(cfg.dataDir)) }),
+      );
+      return;
+    }
+    if (url.pathname === "/admin/comment-demand" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ ok: true, ...(await readCommentDemand(cfg.dataDir)) }),
       );
       return;
     }
@@ -3001,7 +3059,7 @@ async function main(): Promise<void> {
       if (!key) return;
       await markDigestSent(db, key);
       await services.notify(await weeklyDigest(db, cfg, new Date()));
-      await computeNorthStarScorecard(db)
+      await computeNorthStarScorecard(db, { dataDir: cfg.dataDir })
         .then((card) =>
           services.notify({ level: "info", content: formatNorthStarDiscord(card) }),
         )
@@ -3013,9 +3071,80 @@ async function main(): Promise<void> {
       log("error", "weekly digest failed", { error: errorMessage(err) }),
     );
   }, 5 * 60_000);
-  // Quota-aware Frontier JobScheduler: runs Wave 2 breakout background jobs cleanly with
+  // Quota-aware Frontier JobScheduler: runs Wave 2 + Wave 3 breakout background jobs cleanly with
   // single-flight protection and automatic shedding whenever weekly LLM quota is tight.
   frontierScheduler = new JobScheduler({ governor: services.governor });
+  frontierScheduler.register({
+    name: "disk-hygiene",
+    tier: "core",
+    intervalMs: 6 * 3600_000,
+    initialDelayMs: 2 * 60_000,
+    run: async () => {
+      await runDiskHygiene({
+        dataDir: cfg.dataDir,
+        triggerBelowGb: 50,
+        keepBackups: 10,
+      });
+    },
+  });
+  frontierScheduler.register({
+    name: "trend-outlier-radar",
+    tier: "core",
+    intervalMs: 2 * 3600_000,
+    initialDelayMs: 3 * 60_000,
+    run: async () => {
+      await runTrendOutlierRadar({
+        db,
+        dataDir: cfg.dataDir,
+        notify: async (content) => {
+          await services.notify({ level: "info", content });
+        },
+      });
+    },
+  });
+  frontierScheduler.register({
+    name: "binge-funnel-queue",
+    tier: "core",
+    intervalMs: 2 * 3600_000,
+    initialDelayMs: 4 * 60_000,
+    run: async () => {
+      await runBingeFunnelQueueJob({ db, dataDir: cfg.dataDir });
+    },
+  });
+  frontierScheduler.register({
+    name: "tested-live-pipe",
+    tier: "core",
+    intervalMs: 3 * 3600_000,
+    initialDelayMs: 5 * 60_000,
+    run: async () => {
+      await runTestedLivePipeJob({ dataDir: cfg.dataDir });
+    },
+  });
+  frontierScheduler.register({
+    name: "packaging-rescue",
+    tier: "core",
+    intervalMs: 4 * 3600_000,
+    initialDelayMs: 6 * 60_000,
+    run: async () => {
+      await runPackagingRescueJob({
+        db,
+        dataDir: cfg.dataDir,
+        notify: async (content) => {
+          await services.notify({ level: "info", content });
+        },
+      });
+    },
+  });
+  frontierScheduler.register({
+    name: "series-and-comment-demand",
+    tier: "core",
+    intervalMs: 4 * 3600_000,
+    initialDelayMs: 7 * 60_000,
+    run: async () => {
+      await runSeriesMomentumJob({ db, dataDir: cfg.dataDir });
+      await runCommentDemandJob({ dataDir: cfg.dataDir });
+    },
+  });
   frontierScheduler.register({
     name: "multilang-dub-queue",
     tier: "experimental",

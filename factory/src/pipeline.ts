@@ -16135,7 +16135,7 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
           stampsAt: stampsFor(script, words).map((x) => x.at),
         }
       : undefined,
-    retentionBoost: process.env.RETENTION_BOOST === "true",
+    retentionBoost: process.env.RETENTION_BOOST === "true", loopSeam: process.env.LOOP_SEAM === "true",
   };
   const footageSeconds = (assets.clips ?? []).reduce(
     (n, c) => n + c.durationSeconds,

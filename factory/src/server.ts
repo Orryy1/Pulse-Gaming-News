@@ -7,6 +7,8 @@ import { metaRepliesTick, type MetaPlatform } from "./social/metacomments.ts";
 import * as metaApi from "./social/platforms.ts";
 import { socialProblems } from "./social/scoreboard.ts";
 import { evaluateExperimentConcurrency } from "./experiments/guard.ts";
+import { computeNorthStarScorecard } from "./analytics/northStar.ts";
+import { currentWarRoomPolicy, setWarRoomOverride } from "./warroom.ts";
 import {
   TIKTOK_SAFE_MAX_PER_DAY,
   TIKTOK_SAFE_MIN_GAP_MINUTES,
@@ -1019,6 +1021,7 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
         JSON.stringify({
           ok: true,
           governor: services.governor?.snapshot() ?? null,
+          warRoom: currentWarRoomPolicy(),
           experiments: evaluateExperimentConcurrency(process.env, {
             maxPerScope: Number(process.env.MAX_CONCURRENT_EXPERIMENTS || 2),
           }),
@@ -1030,9 +1033,47 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
           flags: {
             preRenderGate: process.env.PRE_RENDER_GATE === "true",
             retentionBoost: process.env.RETENTION_BOOST === "true",
+            loopSeam: process.env.LOOP_SEAM === "true",
             localLlmFallback: process.env.LOCAL_LLM_FALLBACK !== "false",
           },
         }),
+      );
+      return;
+    }
+    // 5-KPI YPP North Star Command Scorecard (watch hours, long cadence, Shorts AVD, failure rate).
+    if (url.pathname === "/admin/north-star" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      const known = Number(url.searchParams.get("watchHours365d") ?? "");
+      const card = await computeNorthStarScorecard(db, {
+        knownWatchHours365d: Number.isFinite(known) && known > 0 ? known : undefined,
+      });
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(card));
+      return;
+    }
+    // Toggle tentpole Event War Room mode live without restarting (auto-expires after hours).
+    if (url.pathname === "/admin/war-room" && req.method === "POST") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      const enabled = url.searchParams.get("enabled") === "true";
+      if (!enabled) {
+        setWarRoomOverride({ enabled: false, eventName: "", games: [] });
+      } else {
+        const eventName = (url.searchParams.get("event") ?? "Gaming Tentpole").trim();
+        const games = (url.searchParams.get("games") ?? "")
+          .split(/[;|,]/)
+          .map((g) => g.trim())
+          .filter(Boolean);
+        const hours = Math.max(1, Math.min(48, Number(url.searchParams.get("hours") ?? 8) || 8));
+        const now = new Date();
+        setWarRoomOverride({
+          enabled: true,
+          eventName,
+          games,
+          startedAtIso: now.toISOString(),
+          untilIso: new Date(now.getTime() + hours * 3_600_000).toISOString(),
+        });
+      }
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ ok: true, warRoom: currentWarRoomPolicy() }),
       );
       return;
     }

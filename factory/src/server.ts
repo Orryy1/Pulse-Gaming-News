@@ -12,6 +12,12 @@ import {
   formatNorthStarDiscord,
 } from "./analytics/northStar.ts";
 import { currentWarRoomPolicy, setWarRoomOverride } from "./warroom.ts";
+import { JobScheduler } from "./scheduler.ts";
+import { readOutlierSnapshot } from "./discovery/outlierJob.ts";
+import { readDubQueue, runDubQueueJob } from "./voice/dubJob.ts";
+
+/** Module-level quota-aware scheduler populated by main() for /admin/jobs telemetry. */
+let frontierScheduler: JobScheduler | undefined;
 import {
   TIKTOK_SAFE_MAX_PER_DAY,
   TIKTOK_SAFE_MIN_GAP_MINUTES,
@@ -1077,6 +1083,27 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
       }
       res.writeHead(200, { "content-type": "application/json" }).end(
         JSON.stringify({ ok: true, warRoom: currentWarRoomPolicy() }),
+      );
+      return;
+    }
+    if (url.pathname === "/admin/jobs" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ ok: true, jobs: frontierScheduler?.snapshot() ?? [] }),
+      );
+      return;
+    }
+    if (url.pathname === "/admin/outliers" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ ok: true, ...(await readOutlierSnapshot(cfg.dataDir)) }),
+      );
+      return;
+    }
+    if (url.pathname === "/admin/dub-queue" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ ok: true, ...(await readDubQueue(cfg.dataDir)) }),
       );
       return;
     }
@@ -2986,6 +3013,24 @@ async function main(): Promise<void> {
       log("error", "weekly digest failed", { error: errorMessage(err) }),
     );
   }, 5 * 60_000);
+  // Quota-aware Frontier JobScheduler: runs Wave 2 breakout background jobs cleanly with
+  // single-flight protection and automatic shedding whenever weekly LLM quota is tight.
+  frontierScheduler = new JobScheduler({ governor: services.governor });
+  frontierScheduler.register({
+    name: "multilang-dub-queue",
+    tier: "experimental",
+    intervalMs: 6 * 3600_000,
+    initialDelayMs: 12 * 60_000,
+    run: async () => {
+      await runDubQueueJob({
+        db,
+        dataDir: cfg.dataDir,
+        episodeDir: (id) => episodeDir(cfg, id),
+        llm: services.llm,
+        prepare: process.env.MULTILANG_DUB === "true",
+      });
+    },
+  });
   // Monday 09:00 local: the weekly cross-platform analytics loop (ANALYTICS_LOOP, src/analyticsloop.ts). A failed run
   // keeps last week's latest.md and says so once; the PC's pull then shows the report as stale.
   setInterval(() => {

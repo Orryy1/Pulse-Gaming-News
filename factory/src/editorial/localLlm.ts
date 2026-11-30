@@ -29,6 +29,7 @@ export const DEFAULT_LOCAL_FALLBACK_SITES = [
   "reply",
   "classify",
   "selection",
+  "pipeline",
 ];
 
 export interface LocalLlmOptions {
@@ -82,18 +83,34 @@ export function createLocalLlm(opts: LocalLlmOptions = {}): Llm {
           `local fallback refused for "${site}" (not in allowed local fallback sites)`,
         );
       }
-      const images = imagesOf(o.content);
-      const model = images.length > 0 ? visionModel : textModel;
+      const allImages = imagesOf(o.content);
+      const model = allImages.length > 0 ? visionModel : textModel;
       const jsonSchema = strictJsonSchema(
         z.toJSONSchema(o.schema, { unrepresentable: "any" }),
       );
       const userText = textOf(o.content);
+      const numCtx = Math.max(
+        16384,
+        Number(process.env.LOCAL_LLM_NUM_CTX) || 32768,
+      );
       const started = Date.now();
       let lastError = "";
+      let activeImages = allImages;
 
-      for (let attempt = 0; attempt < 2; attempt++) {
+      // Stride-sample images down when a local server has a fixed smaller context window (e.g. 8192 tokens).
+      const sampleDown = <T,>(arr: readonly T[], target: number): T[] => {
+        if (arr.length <= target) return [...arr];
+        const out: T[] = [];
+        for (let i = 0; i < target; i++) {
+          const idx = Math.round((i * (arr.length - 1)) / Math.max(1, target - 1));
+          out.push(arr[idx]!);
+        }
+        return out;
+      };
+
+      for (let attempt = 0; attempt < 3; attempt++) {
         const promptText =
-          attempt === 0
+          lastError === ""
             ? `${userText}\n\nReply with one valid JSON object matching the schema only.`
             : `${userText}\n\nYour previous reply failed schema validation: ${lastError}\nReply with one valid JSON object matching the schema only.`;
         const body = {
@@ -102,6 +119,7 @@ export function createLocalLlm(opts: LocalLlmOptions = {}): Llm {
           format: jsonSchema,
           options: {
             temperature: 0.1,
+            num_ctx: numCtx,
             num_predict: Math.min(o.maxTokens ?? 4096, 4096),
           },
           messages: [
@@ -109,8 +127,8 @@ export function createLocalLlm(opts: LocalLlmOptions = {}): Llm {
             {
               role: "user",
               content: promptText,
-              ...(images.length > 0
-                ? { images: images.map((img) => img.data) }
+              ...(activeImages.length > 0
+                ? { images: activeImages.map((img) => img.data) }
                 : {}),
             },
           ],
@@ -122,9 +140,24 @@ export function createLocalLlm(opts: LocalLlmOptions = {}): Llm {
           body: JSON.stringify(body),
         });
         if (!res.ok) {
-          throw new Error(
-            `local Ollama ${model} HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}`,
-          );
+          const errBody = (await res.text().catch(() => "")).slice(0, 240);
+          if (
+            res.status === 400 &&
+            /exceeds the available context size|context length|too many tokens/i.test(errBody) &&
+            activeImages.length > 2 &&
+            attempt < 2
+          ) {
+            const nextCount = Math.max(2, Math.floor(activeImages.length / 2));
+            log("info", "local Ollama context cap hit; downsampling vision frames", {
+              site,
+              model,
+              fromImages: activeImages.length,
+              toImages: nextCount,
+            });
+            activeImages = sampleDown(activeImages, nextCount);
+            continue;
+          }
+          throw new Error(`local Ollama ${model} HTTP ${res.status}: ${errBody.slice(0, 200)}`);
         }
         const payload = (await res.json()) as {
           message?: { content?: string; thinking?: string };
@@ -166,7 +199,7 @@ export function createLocalLlm(opts: LocalLlmOptions = {}): Llm {
             model,
             ms,
             attempt,
-            images: images.length,
+            images: activeImages.length,
           });
           return checked.data as z.infer<S>;
         }

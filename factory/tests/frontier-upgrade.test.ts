@@ -37,6 +37,7 @@ test("governor: classifies core, standard and experimental sites accurately", ()
   assert.equal(siteBudgetTier("editorial.news"), "core");
   assert.equal(siteBudgetTier("doc.chapter"), "core");
   assert.equal(siteBudgetTier("factcheck"), "core");
+  assert.equal(siteBudgetTier("pipeline"), "core");
   assert.equal(siteBudgetTier("room.critic"), "experimental");
   assert.equal(siteBudgetTier("desk.rewrite"), "experimental");
   assert.equal(siteBudgetTier("clarity.judge"), "experimental");
@@ -215,6 +216,45 @@ test("localLlm: parses structured JSON with think-block stripping, enforces allo
       }),
     /not in allowed local fallback sites/,
   );
+
+  // Automatic stride-downsampling when a local server returns HTTP 400 context-size overflow
+  const seenCounts: number[] = [];
+  const capLocal = createLocalLlm({
+    baseUrl: "http://127.0.0.1:11434",
+    allowedSites: ["gameplay"],
+    fetchFn: (async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      const count = body.messages?.[1]?.images?.length ?? 0;
+      seenCounts.push(count);
+      if (count > 4) {
+        return new Response(
+          JSON.stringify({
+            error: "request (9949 tokens) exceeds the available context size (8192 tokens), try increasing it",
+          }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ message: { content: '{"ok":true,"label":"downsampled"}' } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch,
+  });
+  const eightFrames = [
+    { type: "text" as const, text: "review gameplay" },
+    ...Array.from({ length: 8 }, (_, i) => ({
+      type: "image" as const,
+      source: { type: "base64" as const, media_type: "image/jpeg" as const, data: `IMG${i}` },
+    })),
+  ];
+  const downsampled = await capLocal.structured({
+    system: "review gameplay",
+    content: eightFrames,
+    schema: AnswerSchema,
+    site: "gameplay",
+  });
+  assert.deepEqual(downsampled, { ok: true, label: "downsampled" });
+  assert.deepEqual(seenCounts, [8, 4]);
 });
 
 test("preRenderGate: scores planned source shots and swaps score 0/1 shots before rendering", async () => {

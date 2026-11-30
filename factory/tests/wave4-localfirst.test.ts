@@ -291,3 +291,48 @@ test("wave4b: buildDubPack synthesises ES/PT-BR dubs on local GPU VoxCPM 2 at $0
   assert.equal(pack.provider, "local_gpu_voxcpm");
   assert.match(calledUrl, /10\.77\.0\.1:8766\/v1\/text-to-speech\/OJ8Q3U8s4XUozYoCc8n7\/with-timestamps/);
 });
+
+test("wave5: northStar reports public live stream archives from data/relay/archives.json", async () => {
+  const fs = await import("node:fs/promises");
+  const path = await import("node:path");
+  const { testDb } = await import("./helpers.ts");
+  const { computeNorthStarScorecard, formatNorthStarDiscord } = await import(
+    "../src/analytics/northStar.ts"
+  );
+  const db = await testDb();
+  const dataDir = await tmpDir();
+  await fs.mkdir(path.join(dataDir, "relay"), { recursive: true });
+  await fs.writeFile(
+    path.join(dataDir, "relay", "archives.json"),
+    JSON.stringify([
+      {
+        videoId: "live1",
+        url: "https://youtu.be/live1",
+        title: "GTA 6 Day 1",
+        part: 1,
+        day: 1,
+        game: "GTA 6",
+        date: "2026-11-30",
+        twitchStreamIds: ["1"],
+        startedAt: "2026-11-30T14:00:00Z",
+        eraseSong: "pending",
+      },
+      {
+        videoId: "live2",
+        url: "https://youtu.be/live2",
+        title: "GTA 6 Day 2",
+        part: 1,
+        day: 2,
+        game: "GTA 6",
+        date: "2026-11-30",
+        twitchStreamIds: ["2"],
+        startedAt: "2026-11-30T16:00:00Z",
+        eraseSong: "done",
+      },
+    ]),
+  );
+  const card = await computeNorthStarScorecard(db, { dataDir });
+  assert.equal(card.kpis.publicLiveArchives, 2);
+  assert.equal(card.kpis.pendingEraseSongArchives, 1);
+  assert.match(formatNorthStarDiscord(card), /2 live replays banking YPP hours/);
+});

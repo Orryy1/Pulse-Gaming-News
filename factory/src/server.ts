@@ -1131,6 +1131,26 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
       );
       return;
     }
+    if (url.pathname === "/admin/dub-file" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      const ep = String(url.searchParams.get("episode") ?? "").trim();
+      const lang = String(url.searchParams.get("lang") ?? "").trim();
+      if (!/^[A-Za-z0-9_-]{3,80}$/.test(ep) || !/^(es|pt-BR|de|fr)$/.test(lang)) {
+        res.writeHead(400).end("Invalid episode or lang");
+        return;
+      }
+      const mp3Path = path.join(cfg.dataDir, "dubs", ep, lang, `dub_${lang}.mp3`);
+      if (!fs.existsSync(mp3Path)) {
+        res.writeHead(404).end("Dub MP3 not found");
+        return;
+      }
+      res.writeHead(200, {
+        "content-type": "audio/mpeg",
+        "content-disposition": `attachment; filename="${ep}_${lang}.mp3"`,
+      });
+      fs.createReadStream(mp3Path).pipe(res);
+      return;
+    }
     if (url.pathname === "/admin/binge-funnel" && req.method === "GET") {
       if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
       res.writeHead(200, { "content-type": "application/json" }).end(
@@ -3163,6 +3183,10 @@ async function main(): Promise<void> {
         prepare: process.env.MULTILANG_DUB === "true",
         localTtsUrl: cfg.localTtsUrl || undefined,
         localVoiceId: cfg.localVoiceId || undefined,
+        publicUrl: cfg.publicUrl || undefined,
+        notify: async (content) => {
+          await services.notify({ level: "info", content });
+        },
       });
     },
   });

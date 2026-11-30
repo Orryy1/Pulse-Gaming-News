@@ -68,7 +68,13 @@ export function createLocalLlm(opts: LocalLlmOptions = {}): Llm {
     opts.textModel || process.env.LOCAL_LLM_MODEL || process.env.LOCAL_VISION_MODEL || "qwen3-vl:8b";
   const visionModel =
     opts.visionModel || process.env.LOCAL_VISION_MODEL || "qwen3-vl:8b";
-  const allowed = opts.allowedSites ?? DEFAULT_LOCAL_FALLBACK_SITES;
+  const envSites = process.env.LOCAL_FALLBACK_SITES
+    ?.split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const allowed =
+    opts.allowedSites ??
+    (envSites && envSites.length > 0 ? envSites : DEFAULT_LOCAL_FALLBACK_SITES);
   const timeoutMs = opts.timeoutMs ?? 120_000;
   const doFetch =
     opts.fetchFn ??

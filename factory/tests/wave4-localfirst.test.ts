@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { z } from "zod";
 import { computeWeeklyPace } from "../src/editorial/quotaPacer.ts";
 import { createLocalFirstRouter } from "../src/editorial/localFirstRouter.ts";
+import { createLocalLlm } from "../src/editorial/localLlm.ts";
 import { ProviderCircuitBreaker, QuotaGovernor } from "../src/editorial/governor.ts";
 import {
   cosineSimilarity,
@@ -335,4 +336,30 @@ test("wave5: northStar reports public live stream archives from data/relay/archi
   assert.equal(card.kpis.publicLiveArchives, 2);
   assert.equal(card.kpis.pendingEraseSongArchives, 1);
   assert.match(formatNorthStarDiscord(card), /2 live replays banking YPP hours/);
+});
+
+test("wave4: createLocalLlm honors LOCAL_FALLBACK_SITES=* so longform.plan never stalls on quota outage", async () => {
+  const prev = process.env.LOCAL_FALLBACK_SITES;
+  try {
+    process.env.LOCAL_FALLBACK_SITES = "*";
+    const llm = createLocalLlm({
+      textModel: "qwen3.5:9b",
+      fetchFn: (async () =>
+        new Response(
+          JSON.stringify({ message: { content: JSON.stringify({ ok: true, source: "local-4090" }) } }),
+          { status: 200 },
+        )) as typeof fetch,
+    });
+    const out = await llm.structured({
+      system: "plan",
+      content: "The Witcher",
+      schema: OutSchema,
+      site: "longform.plan",
+    });
+    assert.equal(out.ok, true);
+    assert.equal(out.source, "local-4090");
+  } finally {
+    if (prev === undefined) delete process.env.LOCAL_FALLBACK_SITES;
+    else process.env.LOCAL_FALLBACK_SITES = prev;
+  }
 });

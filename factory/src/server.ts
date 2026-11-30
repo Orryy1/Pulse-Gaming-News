@@ -42,6 +42,14 @@ import {
 } from "./discovery/demandGate.ts";
 import { renderSponsorMediaKitHtml } from "./site/sponsorKit.ts";
 import { runDiskHygiene } from "./lib/diskHygiene.ts";
+import {
+  readAutoLocalizeLedger,
+  runAutoLocalizeJob,
+} from "./youtube/autoLocalize.ts";
+import {
+  readMegaCompilations,
+  runMegaCompilationJob,
+} from "./analytics/megaCompilation.ts";
 
 /** Module-level quota-aware scheduler populated by main() for /admin/jobs telemetry. */
 let frontierScheduler: JobScheduler | undefined;
@@ -1246,6 +1254,20 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
       if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
       res.writeHead(200, { "content-type": "application/json" }).end(
         JSON.stringify({ ok: true, ...(await readCommentDemand(cfg.dataDir)) }),
+      );
+      return;
+    }
+    if (url.pathname === "/admin/auto-localize" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ ok: true, ...(await readAutoLocalizeLedger(cfg.dataDir)) }),
+      );
+      return;
+    }
+    if (url.pathname === "/admin/mega-compilations" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ ok: true, ...(await readMegaCompilations(cfg.dataDir)) }),
       );
       return;
     }
@@ -3251,6 +3273,30 @@ async function main(): Promise<void> {
           await services.notify({ level: "info", content });
         },
       });
+    },
+  });
+  frontierScheduler.register({
+    name: "auto-localize-youtube",
+    tier: "core",
+    intervalMs: 6 * 3600_000,
+    initialDelayMs: 9 * 60_000,
+    run: async () => {
+      await runAutoLocalizeJob({
+        db,
+        dataDir: cfg.dataDir,
+        llm: services.llm,
+        apply: process.env.AUTO_LOCALIZE === "true",
+        getToken: () => accessToken(db, oauthConfig(cfg)),
+      });
+    },
+  });
+  frontierScheduler.register({
+    name: "ypp-mega-compilations",
+    tier: "core",
+    intervalMs: 12 * 3600_000,
+    initialDelayMs: 8 * 60_000,
+    run: async () => {
+      await runMegaCompilationJob({ db, dataDir: cfg.dataDir });
     },
   });
   // Monday 09:00 local: the weekly cross-platform analytics loop (ANALYTICS_LOOP, src/analyticsloop.ts). A failed run

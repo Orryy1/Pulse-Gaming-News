@@ -108,6 +108,22 @@ export function renderSponsorMediaKitHtml(input: SponsorKitInput): string {
       </div>
     </div>
 
+    <h2>Orr Media Network — Multi-Channel Bundles</h2>
+    <div class="pkgs">
+      <div class="card pkg">
+        <h3>Pulse Gaming (Daytime News &amp; Live)</h3>
+        <p>Breaking news Shorts, 15–45m documentaries, 24/7 launch-week live coverage, and global ES/PT-BR/DE/FR localised metadata.</p>
+      </div>
+      <div class="card pkg">
+        <h3>The Lodge Between Quests (Bedtime Lore)</h3>
+        <p>2-hour calm gaming lore documentaries (<a href="https://www.youtube.com/@LodgeBetweenQuests" style="color:#bae6fd">@LodgeBetweenQuests</a>) with ultra-long 35–60 min average session duration.</p>
+      </div>
+      <div class="card pkg">
+        <h3>Orryy Music &amp; Sleepy Empire</h3>
+        <p>High-frequency Scottish Bounce &amp; club music premieres (<a href="https://orryy.com" style="color:#bae6fd">orryy.com</a>) plus multi-niche long-form sleep documentaries.</p>
+      </div>
+    </div>
+
     <div class="cta">
       <div>
         <div class="label">Brand &amp; Agency Enquiries</div>

@@ -1,0 +1,155 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { z } from "zod";
+import {
+  applyYoutubeLocalizations,
+  clampYoutubeTitle,
+  runAutoLocalizeJob,
+} from "../src/youtube/autoLocalize.ts";
+import {
+  buildMegaCompilationBlueprints,
+  detectFranchise,
+  formatTimestamp,
+} from "../src/analytics/megaCompilation.ts";
+import { renderSponsorMediaKitHtml } from "../src/site/sponsorKit.ts";
+import { tmpDir } from "./helpers.ts";
+
+test("wave8: autoLocalize translates es/pt-BR/de/fr and merges without overwriting existing YouTube localizations", async () => {
+  assert.equal(clampYoutubeTitle("A".repeat(120)).length, 100);
+
+  let putBody: Record<string, unknown> | null = null;
+  const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
+    if ((init?.method || "GET") === "GET") {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: "vid12345678",
+              snippet: { title: "GTA 6 Secrets", description: "Desc", categoryId: "20" },
+              localizations: { de: { title: "Custom German", description: "Keep me" } },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    putBody = JSON.parse(String(init?.body || "{}"));
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  }) as typeof fetch;
+
+  const res = await applyYoutubeLocalizations(
+    "vid12345678",
+    {
+      es: { title: "Secretos de GTA 6", description: "Descripcion en espanol" },
+      "pt-BR": { title: "Segredos de GTA 6", description: "Descricao em portugues" },
+      de: { title: "Should not overwrite", description: "No" },
+      fr: { title: "Secrets de GTA 6", description: "Description en francais" },
+    },
+    "tok",
+    fetchFn,
+  );
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.languagesApplied.sort(), ["es", "fr", "pt-BR"]);
+  assert.equal(
+    ((putBody as unknown as { localizations?: Record<string, { title: string }> })?.localizations?.de)?.title,
+    "Custom German",
+  );
+
+  // Full job run writes idempotent ledger
+  const dataDir = await tmpDir();
+  const fakeDb = {
+    async query() {
+      return [
+        {
+          id: "ep_1",
+          youtube_video_id: "vid12345678",
+          title: "GTA 6 Launch Breakdown",
+          description: "Full breakdown of Leonida.",
+        },
+      ];
+    },
+  };
+  const fakeLlm = {
+    async structured<S extends z.ZodType>() {
+      return {
+        es: { title: "Analisis GTA 6", description: "Analisis completo de Leonida." },
+        "pt-BR": { title: "Analise GTA 6", description: "Analise completa de Leonida." },
+        de: { title: "GTA 6 Analyse", description: "Komplette Leonida Analyse." },
+        fr: { title: "Analyse GTA 6", description: "Analyse complete de Leonida." },
+      } as z.infer<S>;
+    },
+  };
+  const out = await runAutoLocalizeJob({
+    db: fakeDb as never,
+    dataDir,
+    llm: fakeLlm,
+    apply: true,
+    getToken: async () => "tok",
+    fetchFn,
+  });
+  assert.equal(out.processed, 1);
+  assert.equal(out.applied, 1);
+  assert.equal(out.ledgerSize, 1);
+});
+
+test("wave8: megaCompilation clusters franchise videos into chaptered YPP watch-hour blueprints", () => {
+  assert.equal(detectFranchise("GTA 6 Vice City Map Secrets"), "GTA 6");
+  assert.equal(detectFranchise("Hollow Knight Silksong Boss Guide"), "Hollow Knight");
+  assert.equal(formatTimestamp(3665), "1:01:05");
+
+  const blueprints = buildMegaCompilationBlueprints([
+    { id: "e1", youtubeVideoId: "a", lane: "longform", title: "GTA 6 Map Secrets", franchise: "GTA 6", durationSeconds: 900, views: 2500, createdAt: "2026-11-28" },
+    { id: "e2", youtubeVideoId: "b", lane: "longform", title: "GTA 6 Physics Tested", franchise: "GTA 6", durationSeconds: 840, views: 1800, createdAt: "2026-11-29" },
+    { id: "e3", youtubeVideoId: "c", lane: "news", title: "GTA 6 Hidden Radio Stations", franchise: "GTA 6", durationSeconds: 600, views: 900, createdAt: "2026-11-30" },
+    { id: "e4", youtubeVideoId: "d", lane: "news", title: "Random Indie Trailer", franchise: "", durationSeconds: 50, views: 100, createdAt: "2026-11-30" },
+  ]);
+  assert.equal(blueprints.length, 1);
+  assert.equal(blueprints[0]!.franchise, "GTA 6");
+  assert.equal(blueprints[0]!.episodeCount, 3);
+  assert.equal(blueprints[0]!.totalMinutes, 39);
+  assert.ok(blueprints[0]!.estimatedYppHoursPer1kViews > 200);
+  assert.match(blueprints[0]!.descriptionChaptersBlock, /^0:00 GTA 6 Map Secrets/m);
+  assert.match(blueprints[0]!.descriptionChaptersBlock, /^15:00 GTA 6 Physics Tested/m);
+});
+
+test("wave8: sponsorKit renders Orr Media Network multi-channel bundles cleanly", () => {
+  const html = renderSponsorMediaKitHtml({
+    northStar: {
+      generatedAt: "2026-11-30T23:00:00Z",
+      yppDeadline: "2027-01-31",
+      daysToYppDeadline: 62,
+      kpis: {
+        longPublished7d: 3,
+        longTarget7d: 2,
+        shortsPublished7d: 25,
+        shortsMedianViews7d: 300,
+        shortsMeanAvdPercent: 95,
+        shortsOver100AvdShare: 0.4,
+        failed7d: 1,
+        published7d: 28,
+        failureRatePercent: 3.4,
+        watchHours365d: 120,
+        watchHours28d: 100,
+        shortsHours365d: 400,
+        subscribers: 75,
+        recentSubs28d: 30,
+        publicLiveArchives: 13,
+        pendingEraseSongArchives: 0,
+        projectedWatchHoursByDeadline: 4200,
+        dailyWatchHoursNeeded: 60,
+      },
+      status: "on_track",
+      priorities: [],
+    },
+    series: {
+      updatedAt: "2026-11-30T23:00:00Z",
+      channelMedianViews21d: 300,
+      franchises: [],
+      topBreakouts: [],
+    },
+    dubs: { updatedAt: "2026-11-30T23:00:00Z", eligibleCount: 6, preparedCount: 2, items: [] },
+  });
+  assert.match(html, /Orr Media Network/);
+  assert.match(html, /@LodgeBetweenQuests/);
+  assert.match(html, /orryy\.com/);
+});

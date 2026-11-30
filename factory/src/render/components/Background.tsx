@@ -114,7 +114,7 @@ export const BrandPlate: React.FC<{ accent: string; title: string }> = ({
   );
 };
 
-const footageFilter = "contrast(1.03) saturate(1.05)";
+const footageFilter = "contrast(1.08) saturate(1.16) brightness(1.02)";
 // Trailer clips are zoomed so the strip where burned-in subtitles and letterbox
 // bars live (the bottom tenth) never shows; the picture keeps its centre.
 const SUBTITLE_CROP = CLIP_ZOOM;

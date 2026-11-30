@@ -240,6 +240,7 @@ export const ProgressRail: React.FC<{
                 width: `${fill * 100}%`,
                 height: "100%",
                 background: accent,
+                boxShadow: fill > 0 ? `0 0 10px ${accent}88` : "none",
               }}
             />
           </div>
@@ -306,7 +307,10 @@ export const HookHeadline: React.FC<{
                 fontSize: size,
                 lineHeight: 1.02,
                 color: hot ? accent : COLOUR.paper,
-                textShadow: "0 8px 40px rgba(0,0,0,0.65)",
+                WebkitTextStroke: "3px rgba(0,0,0,0.88)",
+                paintOrder: "stroke fill",
+                textShadow:
+                  "0 3px 0 rgba(0,0,0,0.92), 0 8px 34px rgba(0,0,0,0.82)",
                 display: "inline-block",
               }}
             >
@@ -1095,7 +1099,9 @@ export const Captions: React.FC<{
                     : "rgba(245,245,242,0.55)",
               WebkitTextStroke: "4px rgba(0,0,0,0.9)",
               paintOrder: "stroke fill",
-              textShadow: "0 6px 24px rgba(0,0,0,0.85)",
+              textShadow: active
+                ? `0 6px 24px rgba(0,0,0,0.9), 0 0 18px ${wordColour}55`
+                : "0 6px 24px rgba(0,0,0,0.85)",
               transform: `translateY(${active ? -4 : 0}px) scale(${activeScale})`,
               display: "inline-block",
               textTransform: "uppercase",

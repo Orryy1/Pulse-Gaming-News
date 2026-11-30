@@ -76,29 +76,35 @@ import { LookContext, PULSE_LOOK, gameLookFor, type GameLook } from "./gamelook.
 import { lookTitleAt } from "./shortupgrades.ts";
 import { musicDipAt } from "./gamebed.ts";
 import { BoardMarks, BoardMode } from "./components/EvidenceStyle.tsx";
+import { LiveProofBadge } from "./components/LiveProofBadge.tsx";
 
 /** Bare names are brand files in public/; anything else is a full URL. */
-/** Frames the new-look motif sting lasts after the hook. */
-const MOTIF_STING = 30;
+/** Frames the new-look motif sting lasts after the hook (0.47s crisp frosted wipe, zero 1s blackout dip). */
+const MOTIF_STING = 14;
 
-/** The motif's 16:9 card shown across the Short's middle for a second, the frame dimmed around it. */
+/** The motif's 16:9 card shown across the Short's middle briefly over a translucent frosted scrim (never an 82% blackout). */
 const MotifSting: React.FC<{ children: React.ReactNode; frames?: number }> = ({ children, frames = MOTIF_STING }) => {
   const frame = useCurrentFrame();
   const o = interpolate(
     frame,
-    [0, 5, frames - 6, frames],
+    [0, 3, Math.max(4, frames - 4), frames],
     [0, 1, 1, 0],
     {
       extrapolateLeft: "clamp",
       extrapolateRight: "clamp",
     },
   );
-  const sc = interpolate(frame, [0, frames], [0.94, 1.0], {
+  const sc = interpolate(frame, [0, Math.max(1, frames)], [0.96, 1.01], {
     extrapolateRight: "clamp",
   });
   return (
     <AbsoluteFill style={{ opacity: o, pointerEvents: "none" }}>
-      <AbsoluteFill style={{ background: "rgba(5,5,7,0.82)" }} />
+      <AbsoluteFill
+        style={{
+          background: "rgba(5,5,7,0.34)",
+          backdropFilter: "blur(5px)",
+        }}
+      />
       <div
         style={{
           position: "absolute",
@@ -1085,6 +1091,7 @@ export const Short: React.FC<ShortProps> = (props) => {
         reserveRight={props.mascot ? 1016 - PIP_SHORT.left + 12 : 0}
         labelOpacity={labelOpacity}
       />
+      {props.ownWork && !props.mascot ? <LiveProofBadge format="short" /> : null}
       {/* Pip the mascot test (props.mascot): in the brand band beside the logo row, clear of the Shorts header
           above, the hero picture, the captions and the right-hand rail. Only at his two or three moments
           (src/render/mascot.ts): the reveal, the joke or twist and the verdict; he never talks. */}

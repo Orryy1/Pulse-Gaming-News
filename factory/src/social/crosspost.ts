@@ -666,14 +666,13 @@ export async function crosspostTick(
     if (!post) continue;
     // The hard limit, checked before anything else so no path (the Instagram hold's fallback included) passes it.
     if (await capReached(d.db, d.cfg, platform, d.now())) continue;
-    // ROI_GUARD TikTok anti-throttle floor: prevents >4/day or <3h spacing dead windows even if env is uncapped.
-    const effectiveGap =
-      platform === "tiktok" && process.env.ROI_GUARD !== "false"
-        ? Math.max(gapMinutes(d.cfg, platform), TIKTOK_SAFE_MIN_GAP_MINUTES)
-        : gapMinutes(d.cfg, platform);
+    // ROI_GUARD=true TikTok anti-throttle floor: prevents >4/day or <3h spacing dead windows even if env is uncapped.
+    const tiktokFloorOn = platform === "tiktok" && process.env.ROI_GUARD === "true";
+    const effectiveGap = tiktokFloorOn
+      ? Math.max(gapMinutes(d.cfg, platform), TIKTOK_SAFE_MIN_GAP_MINUTES)
+      : gapMinutes(d.cfg, platform);
     if (
-      platform === "tiktok" &&
-      process.env.ROI_GUARD !== "false" &&
+      tiktokFloorOn &&
       (await postsLast24h(d.db, "tiktok", d.now())) >= TIKTOK_SAFE_MAX_PER_DAY
     ) {
       continue;

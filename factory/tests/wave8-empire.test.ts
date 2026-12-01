@@ -757,3 +757,22 @@ test("wave16: eleven_v4 uses tighter 1800-char takes to prevent mid-take word dr
   assert.equal(takeCharsForModel("eleven_v3"), LONG_TAKE_CHARS);
   assert.equal(takeCharsForModel("eleven_multilingual_v2"), LONG_TAKE_CHARS);
 });
+
+test("wave17: planMotionSfxCues syncs PressCollage snap+marker, LiveProofBadge pop, camera whoosh and dedupes clashes", async () => {
+  const { planMotionSfxCues, MOTION_SFX } = await import("../src/render/motionSfx.ts");
+  const cues = planMotionSfxCues({
+    fps: 30,
+    durationInFrames: 900,
+    existingCues: [{ frame: 180, file: "sfx/v3/air-1.mp3", volume: 0.2 }],
+    showLiveProofBadge: true,
+    pressCollages: [{ start: 3, seconds: 2.5, outlet: "BLOOMBERG", headline: "GTA VI Confirmed" }],
+    cameraMoveFrames: [182, 320], // 182 clashes with existing 180 -> skipped; 320 kept!
+    statCardFrames: [450],
+  });
+  assert.ok(cues.some((c) => c.frame === 2 && c.file === MOTION_SFX.glassPop));
+  assert.ok(cues.some((c) => c.frame === 90 && c.file === MOTION_SFX.paperSnap));
+  assert.ok(cues.some((c) => c.frame === 100 && c.file === MOTION_SFX.markerSweep));
+  assert.ok(!cues.some((c) => c.frame === 182), "should skip camera whoosh clashing within 14 frames of existing SFX");
+  assert.ok(cues.some((c) => c.frame === 320 && c.file === MOTION_SFX.cameraWhoosh));
+  assert.ok(cues.some((c) => c.frame === 450 && c.file === MOTION_SFX.counterShimmer));
+});

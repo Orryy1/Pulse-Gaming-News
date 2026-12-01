@@ -34,11 +34,26 @@ export const DEFAULT_LOCAL_FALLBACK_SITES = [
   "bigstories",
 ];
 
+/** Creative & planning sites that benefit from a larger local model (e.g. qwen3.6:27b / gemma4:31b) with automatic downgrade to 9B. */
+export const CREATIVE_LOCAL_SITES = [
+  "longform.plan",
+  "longform.script",
+  "doc.chapter",
+  "doc.outline",
+  "short",
+  "script",
+  "titles.long",
+  "packaging.titlefirst",
+  "editorial",
+];
+
 export interface LocalLlmOptions {
   /** Ollama base URL, e.g. http://127.0.0.1:11434 */
   baseUrl?: string;
-  /** Text model tag in Ollama (default qwen3:8b, or LOCAL_LLM_MODEL). */
+  /** Text model tag in Ollama (default qwen3.5:9b, or LOCAL_LLM_MODEL). */
   textModel?: string;
+  /** Optional larger local model for creative/planning sites (e.g. qwen3.6:27b via LOCAL_CREATIVE_MODEL). */
+  creativeModel?: string;
   /** Vision model tag in Ollama (default qwen3-vl:8b, or LOCAL_VISION_MODEL). */
   visionModel?: string;
   /** Sites allowed to fall back to local inference; "*" allows all. */
@@ -66,8 +81,11 @@ export function createLocalLlm(opts: LocalLlmOptions = {}): Llm {
   ).replace(/\/+$/, "");
   const textModel =
     opts.textModel || process.env.LOCAL_LLM_MODEL || process.env.LOCAL_VISION_MODEL || "qwen3-vl:8b";
+  const creativeModel =
+    opts.creativeModel || process.env.LOCAL_CREATIVE_MODEL || "";
   const visionModel =
     opts.visionModel || process.env.LOCAL_VISION_MODEL || "qwen3-vl:8b";
+  const keepAlive = process.env.LOCAL_VISION_KEEP_ALIVE || "30m";
   const envSites = process.env.LOCAL_FALLBACK_SITES
     ?.split(",")
     .map((s) => s.trim())
@@ -92,7 +110,13 @@ export function createLocalLlm(opts: LocalLlmOptions = {}): Llm {
         );
       }
       const allImages = imagesOf(o.content);
-      const model = allImages.length > 0 ? visionModel : textModel;
+      const primaryModel =
+        allImages.length > 0
+          ? visionModel
+          : creativeModel && siteListed(site, CREATIVE_LOCAL_SITES)
+            ? creativeModel
+            : textModel;
+      let model = primaryModel;
       const jsonSchema = strictJsonSchema(
         z.toJSONSchema(o.schema, { unrepresentable: "any" }),
       );
@@ -116,20 +140,23 @@ export function createLocalLlm(opts: LocalLlmOptions = {}): Llm {
         return out;
       };
 
+      const temps = [0.1, 0.25, 0.35];
       for (let attempt = 0; attempt < 3; attempt++) {
         const promptText =
           lastError === ""
             ? `${userText}\n\nReply with one valid JSON object matching the schema only.`
             : `${userText}\n\nYour previous reply failed schema validation: ${lastError}\nReply with one valid JSON object matching the schema only.`;
+        const isQwen3 = model.toLowerCase().startsWith("qwen3");
         const body = {
           model,
           stream: false,
-          think: process.env.LOCAL_LLM_THINK === "true",
+          keep_alive: keepAlive,
+          ...(isQwen3 ? { think: process.env.LOCAL_LLM_THINK === "true" } : {}),
           format: jsonSchema,
           options: {
-            temperature: 0.1,
+            temperature: temps[attempt] ?? 0.25,
             num_ctx: numCtx,
-            num_predict: Math.min(o.maxTokens ?? 4096, 4096),
+            num_predict: Math.min(o.maxTokens ?? 4096, 8192),
           },
           messages: [
             { role: "system", content: o.system },
@@ -143,11 +170,26 @@ export function createLocalLlm(opts: LocalLlmOptions = {}): Llm {
           ],
         };
 
-        const res = await doFetch(`${baseUrl}/api/chat`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-        });
+        let res: Response;
+        try {
+          res = await doFetch(`${baseUrl}/api/chat`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+          });
+        } catch (netErr) {
+          if (model !== textModel && allImages.length === 0 && attempt < 2) {
+            log("warn", "creative local model unreachable/timed out; cascading to fast local model", {
+              site,
+              fromModel: model,
+              toModel: textModel,
+              error: (netErr as Error).message.slice(0, 140),
+            });
+            model = textModel;
+            continue;
+          }
+          throw netErr;
+        }
         if (!res.ok) {
           const errBody = (await res.text().catch(() => "")).slice(0, 240);
           if (
@@ -164,6 +206,16 @@ export function createLocalLlm(opts: LocalLlmOptions = {}): Llm {
               toImages: nextCount,
             });
             activeImages = sampleDown(activeImages, nextCount);
+            continue;
+          }
+          if (model !== textModel && allImages.length === 0 && attempt < 2) {
+            log("warn", "creative local model HTTP error; cascading to fast local model", {
+              site,
+              fromModel: model,
+              toModel: textModel,
+              status: res.status,
+            });
+            model = textModel;
             continue;
           }
           throw new Error(`local Ollama ${model} HTTP ${res.status}: ${errBody.slice(0, 200)}`);

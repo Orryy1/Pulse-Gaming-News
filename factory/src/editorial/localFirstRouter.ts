@@ -33,6 +33,7 @@ export const PERMANENT_LOCAL_SITES = [
   "quote.long",
   "dub.translate",
   "translate.localize",
+  "short.explainers",
   "pipeline",
   "selection",
   "longform.topic",

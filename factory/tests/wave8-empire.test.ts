@@ -12,6 +12,8 @@ import {
   formatTimestamp,
 } from "../src/analytics/megaCompilation.ts";
 import { renderSponsorMediaKitHtml } from "../src/site/sponsorKit.ts";
+import { createLocalLlm } from "../src/editorial/localLlm.ts";
+import { PERMANENT_LOCAL_SITES } from "../src/editorial/localFirstRouter.ts";
 import { tmpDir } from "./helpers.ts";
 
 test("wave8: autoLocalize translates es/pt-BR/de/fr and merges without overwriting existing YouTube localizations", async () => {
@@ -152,4 +154,35 @@ test("wave8: sponsorKit renders Orr Media Network multi-channel bundles cleanly"
   assert.match(html, /Orr Media Network/);
   assert.match(html, /@LodgeBetweenQuests/);
   assert.match(html, /orryy\.com/);
+  assert.match(html, /Brand Safety/);
+  assert.ok(PERMANENT_LOCAL_SITES.includes("short.explainers"));
+});
+
+test("wave9: createLocalLlm routes creative sites to 27B model and cascades cleanly to 9B on HTTP 500", async () => {
+  const modelsTried: string[] = [];
+  const llm = createLocalLlm({
+    textModel: "qwen3.5:9b",
+    creativeModel: "qwen3.6:27b",
+    allowedSites: ["*"],
+    fetchFn: (async (_url, init) => {
+      const body = JSON.parse(String(init?.body || "{}"));
+      modelsTried.push(body.model);
+      if (body.model === "qwen3.6:27b") {
+        return new Response("CUDA OOM", { status: 500 });
+      }
+      return new Response(
+        JSON.stringify({ message: { content: JSON.stringify({ plan: "Witcher Guide" }) } }),
+        { status: 200 },
+      );
+    }) as typeof fetch,
+  });
+
+  const out = await llm.structured({
+    system: "plan long-form",
+    content: "The Witcher",
+    schema: z.object({ plan: z.string() }),
+    site: "longform.plan",
+  });
+  assert.equal(out.plan, "Witcher Guide");
+  assert.deepEqual(modelsTried, ["qwen3.6:27b", "qwen3.5:9b"]);
 });

@@ -629,7 +629,7 @@ async function cutClip(
   seconds: number,
   dest: string,
 ): Promise<void> {
-  await run(FFMPEG, [
+  const baseArgs = [
     "-loglevel",
     "error",
     "-y",
@@ -639,24 +639,38 @@ async function cutClip(
     raw,
     "-t",
     seconds.toFixed(2),
-    // Sound is kept when the source has it (gameplay); trailers are fetched picture-only.
-    "-c:a",
-    "aac",
-    "-b:a",
-    "160k",
-    "-ac",
-    "2",
-    "-ar",
-    "48000",
-    // Sound and picture end together: a sound track longer than the picture made the renderer ask for frames past the end.
-    "-shortest",
+  ];
+  const videoArgs = [
     "-vf",
     "scale=-2:1080,fps=30",
     ...intermediateVideoArgs({ crf: 17, preset: "fast" }),
     "-pix_fmt",
     "yuv420p",
     dest,
-  ]);
+  ];
+  try {
+    await run(FFMPEG, [
+      ...baseArgs,
+      // Sound is kept when the source has it (gameplay); trailers are fetched picture-only.
+      "-c:a",
+      "aac",
+      "-b:a",
+      "160k",
+      "-ac",
+      "2",
+      "-ar",
+      "48000",
+      // Sound and picture end together: a sound track longer than the picture made the renderer ask for frames past the end.
+      "-shortest",
+      ...videoArgs,
+    ]);
+  } catch (err) {
+    // Some gameplay downloads carry corrupted AAC packets; rescue the video track silently (-an)
+    // instead of dropping the clip and starving the long-form plan onto empty slate.
+    const msg = errorMessage(err);
+    if (!/dec:aac|aac|audio|decode error rate/i.test(msg)) throw err;
+    await run(FFMPEG, [...baseArgs, "-an", ...videoArgs]);
+  }
 }
 
 /** The picture stream's length in seconds, or undefined when ffmpeg cannot say. */

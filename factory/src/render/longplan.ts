@@ -958,8 +958,21 @@ export function buildLongPlan(input: LongPlanInput): LongPlan {
       /** stillsOnly: the fill's still fallback, asked when no clip fits the gap: no footage, or the gap goes to the plate. */
       const leastUsed = (stillsOnly = false): LongMedia => {
         if (input.strictMomentVisuals) {
-          const still = entryImages.find((k) => images[k]!.moment === current && !atCap(k));
-          return still === undefined ? { type: "plate", index: 0 } : { type: "image", index: still };
+          const exact = entryImages.find((k) => images[k]!.moment === current && !atCap(k));
+          if (exact !== undefined) return { type: "image", index: exact };
+          // Fall back to this exact entry's verified general game stills (e.g. official screenshots
+          // topped up by pipeline.ts with moment === undefined, never another moment's picture and
+          // never a named character still) instead of dropping onto empty slate.
+          const general = entryImages.filter(
+            (k) => images[k]!.moment === undefined && !images[k]!.named && !atCap(k),
+          );
+          if (general.length) {
+            const pick = [...general].sort(
+              (a, b) => (stillUses[a] ?? 0) - (stillUses[b] ?? 0) || a - b,
+            )[0]!;
+            return { type: "image", index: pick };
+          }
+          return { type: "plate", index: 0 };
         }
         // An entry with no picture of its own never borrows the topic's art: for "Grand Theft Auto" that was
         // GTA V's key art under GTA Advance. It replays its own footage, or shows the branded plate.

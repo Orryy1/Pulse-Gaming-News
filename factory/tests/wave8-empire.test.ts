@@ -492,3 +492,67 @@ test("wave13: liveArchiveOptimizer applies descriptions/comments idempotently, r
   assert.equal(uploads, 1);
   assert.equal(rerun.rendered, null);
 });
+
+test("wave14: siteOf skips localFirstRouter/localLlm wrappers, speakable handles GPS/NPD/FIA/1UP, and strictMomentVisuals uses topped-up entry stills", async () => {
+  const { siteOf } = await import("../src/editorial/codex.ts");
+  const fakeStack = [
+    "Error",
+    "    at siteOf (src/editorial/codex.ts:181:10)",
+    "    at Object.structured (src/editorial/localFirstRouter.ts:210:15)",
+    "    at Object.structured (src/editorial/localLlm.ts:145:11)",
+    "    at rankStills (src/assets/stillrank.ts:88:20)",
+  ].join("\n");
+  assert.equal(siteOf(undefined, fakeStack), "stillrank");
+  assert.ok(PERMANENT_LOCAL_SITES.includes("stillrank"));
+
+  const { SAID_AS_LETTERS, speakable } = await import("../src/voice/speakable.ts");
+  for (const abbr of ["GPS", "LT", "BC", "NPD", "FIA"]) {
+    assert.ok(SAID_AS_LETTERS.has(abbr), `missing ${abbr} in SAID_AS_LETTERS`);
+  }
+  assert.match(speakable("1UP gave it a ten."), /one-up/i);
+
+  const { buildLongPlan } = await import("../src/render/longplan.ts");
+  const plan = buildLongPlan({
+    segments: [
+      { kind: "hook", text: "Intro.", start: 0, end: 2 },
+      {
+        kind: "beat",
+        text: "Sentence one goes on. Sentence two goes on.",
+        start: 2,
+        end: 14,
+        visual: { kind: "chapter", primary: "1", secondary: "Gran Turismo", items: ["1997"] } as never,
+      },
+      { kind: "take", text: "Wrap.", start: 14, end: 16 },
+    ],
+    words: [
+      { text: "Intro.", start: 0, end: 1.5 },
+      { text: "Sentence", start: 2, end: 4 },
+      { text: "one", start: 4, end: 5.5 },
+      { text: "goes", start: 5.5, end: 6.5 },
+      { text: "on.", start: 6.5, end: 7.5 },
+      { text: "Sentence", start: 8, end: 9.5 },
+      { text: "two", start: 9.5, end: 11 },
+      { text: "goes", start: 11, end: 12.5 },
+      { text: "on.", start: 12.5, end: 13.5 },
+      { text: "Wrap.", start: 14, end: 15.5 },
+    ],
+    durationSeconds: 18,
+    images: [
+      // Topped-up official entry screenshot (moment: undefined, not named)
+      { kind: "screenshot", aspect: 16 / 9, beatIndex: 0, file: "gt_topup_0.jpg" },
+    ],
+    clips: [],
+    variant: 0,
+    momentCounts: [2],
+    movingFirst: true,
+    strictMomentVisuals: true,
+  });
+  assert.ok(
+    plan.shots.some((s) => s.media.type === "image" && s.media.index === 0),
+    "strictMomentVisuals should use topped-up entry stills instead of empty slate",
+  );
+  assert.ok(
+    plan.shots.every((s) => s.media.type !== "plate"),
+    "no empty slate plates when topped-up entry stills cover the chapter",
+  );
+});

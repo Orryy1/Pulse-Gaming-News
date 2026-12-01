@@ -21,6 +21,7 @@ import type { WeekReading } from "./maxplan.ts";
 export const PERMANENT_LOCAL_SITES = [
   "scenematch",
   "footagelook",
+  "stillrank",
   "sceneindex.speakers",
   "spoiler.reveal",
   "streamasks.extract",

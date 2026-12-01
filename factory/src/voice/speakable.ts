@@ -381,14 +381,14 @@ export const SAID_AS_LETTERS = new Set(
   // Platforms, hardware and formats.
   (
     "PC PS PSP PSN PSVR NES SNES GBA DS N XB HD SD UHD TV CD DVD USB SSD HDD CPU GPU RTX GTX RX AMD API OS VR AR XR " +
-    "VRR HDR DLSS FSR FOV HUD UI UX FPS RPM HDMI LCD LED " +
+    "VRR HDR DLSS FSR FOV HUD UI UX FPS RPM HDMI LCD LED GPS LT " +
     // Genres and game words.
     "DLC RPG JRPG CRPG ARPG MMO MMORPG RTS NPC PVP PVE QA AI CGI FMV DRM NFT XP HP " +
     // Companies, studios, outlets and bodies said as letters.
     "GTA EA IGN CJ DMA CDPR WB SIE MS AMD NBA NFL NHL UFC WWE MLB GDC CES BAFTA ESRB VGC IWGB SAG STJV KGB FBI CIA " +
-    "MI UN UK US USA EU BBC CNN HBO ABC NBC CBS ESPN DC MC BMG MCM ASC ROG TGG SNK NIS IGDB SEO GOG " +
+    "MI UN UK US USA EU BBC CNN HBO ABC NBC CBS ESPN DC MC BMG MCM ASC ROG TGG SNK NIS IGDB SEO GOG NPD FIA " +
     // Titles and series said as letters.
-    "ODST GTAO DMZ MSX VG IOS MIA FF RE MW BO RDR CEO COO CFO CTO VP PR HR NDA MFA DJ PT TD RC FM AM PM ET PT GMT UTC ID"
+    "ODST GTAO DMZ MSX VG IOS MIA FF RE MW BO RDR CEO COO CFO CTO VP PR HR NDA MFA DJ PT TD RC FM AM PM ET PT GMT UTC ID BC"
   )
     .split(/\s+/)
     .filter(Boolean),
@@ -468,6 +468,7 @@ const SAID_AS_WORDS: Array<[RegExp, Said]> = [
   ...DIGIT_STUDIOS,
   [/\bGOTYs\b/g, "Game of the Year awards"],
   [/\bGOTY\b/g, "Game of the Year"],
+  [/\b1UP\b/g, "one-up"],
   [/\bTGA\b/g, "The Game Awards"],
   [/\bAAA\b/g, "triple-A"],
   [

@@ -247,14 +247,14 @@ const FramedFootage: React.FC<{
       <div
         style={{
           position: "absolute",
-          left: 32,
+          left: 16,
           top: BANDS.hero[0],
-          width: WIDTH - 64,
-          height: 572,
-          borderRadius: 10,
+          width: WIDTH - 32,
+          height: 740,
+          borderRadius: 16,
           overflow: "hidden",
           boxShadow:
-            "0 40px 120px rgba(0,0,0,0.6), inset 0 0 0 2px rgba(255,255,255,0.14)",
+            "0 48px 140px rgba(0,0,0,0.72), inset 0 0 0 2px rgba(255,255,255,0.18)",
           transform: `translateY(${rise}px) scale(${safeScale(pop)})`,
         }}
       >

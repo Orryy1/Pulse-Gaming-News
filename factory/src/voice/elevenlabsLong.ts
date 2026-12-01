@@ -46,12 +46,18 @@ import {
 } from "./takecheck.ts";
 import { hasVoiceTags } from "./tags.ts";
 
-/** Most characters in one take: eleven_v3 takes 5,000 per request; this stays well under it. */
+/** Most characters in one take: eleven_v3 takes 5,000 per request; eleven_v4 drops words less often at 1,800. */
 export const LONG_TAKE_CHARS = 3000;
+export const V4_TAKE_CHARS = 1800;
 /** Above this many characters the narration goes in takes. */
 export const LONG_TEXT_CHARS = LONG_TAKE_CHARS;
 /** How much of each neighbouring take is sent as context. */
 export const CONTEXT_CHARS = 1000;
+
+/** Model-aware take ceiling: keeps eleven_v4 takes tighter (1,800 chars) to prevent mid-take word dropouts. */
+export function takeCharsForModel(modelId: string): number {
+  return modelId.startsWith("eleven_v4") ? V4_TAKE_CHARS : LONG_TAKE_CHARS;
+}
 
 interface Unit {
   text: string;
@@ -189,7 +195,7 @@ export async function synthesiseElevenLabsLong(
   outPath: string,
   opts: LongOptions,
 ): Promise<Narration> {
-  const takes = chunkTakes(text, opts.takeChars ?? LONG_TAKE_CHARS);
+  const takes = chunkTakes(text, opts.takeChars ?? takeCharsForModel(opts.modelId));
   const dir = path.join(path.dirname(outPath), "takes");
   await fs.mkdir(dir, { recursive: true });
   const unsupported = new Set<string>(); // fields the API refused: dropped for the rest of this narration

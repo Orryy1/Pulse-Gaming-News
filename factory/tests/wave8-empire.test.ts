@@ -747,3 +747,13 @@ test("wave15b: commentFlywheel mines viewer episode requests and matches Shorts 
   ]);
   assert.equal(match?.video.youtubeVideoId, "long_gta");
 });
+
+test("wave16: eleven_v4 uses tighter 1800-char takes to prevent mid-take word dropouts while keeping v3 at 3000", async () => {
+  const { takeCharsForModel, LONG_TAKE_CHARS, V4_TAKE_CHARS } = await import(
+    "../src/voice/elevenlabsLong.ts"
+  );
+  assert.equal(takeCharsForModel("eleven_v4"), V4_TAKE_CHARS);
+  assert.equal(takeCharsForModel("eleven_v4_turbo"), V4_TAKE_CHARS);
+  assert.equal(takeCharsForModel("eleven_v3"), LONG_TAKE_CHARS);
+  assert.equal(takeCharsForModel("eleven_multilingual_v2"), LONG_TAKE_CHARS);
+});

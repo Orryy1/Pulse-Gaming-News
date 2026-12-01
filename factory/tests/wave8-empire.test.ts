@@ -10,11 +10,17 @@ import {
   buildMegaCompilationBlueprints,
   detectFranchise,
   formatTimestamp,
+  runMegaCompilationJob,
 } from "../src/analytics/megaCompilation.ts";
 import { renderSponsorMediaKitHtml } from "../src/site/sponsorKit.ts";
 import { createLocalLlm } from "../src/editorial/localLlm.ts";
 import { PERMANENT_LOCAL_SITES } from "../src/editorial/localFirstRouter.ts";
-import { classifyTitlePatterns, computeWinningPatterns } from "../src/analytics/winningPatterns.ts";
+import {
+  classifyTitlePatterns,
+  computeWinningPatterns,
+  runWinningPatternsJob,
+} from "../src/analytics/winningPatterns.ts";
+import { createEmbeddedDb, migrate } from "../src/db.ts";
 import { buildCompilationFfmpegArgs, renderMegaCompilation } from "../src/analytics/megaCompilationRender.ts";
 import { buildLiveArchiveYppPlan } from "../src/youtube/liveArchiveOptimizer.ts";
 import { runWeeklyMegaCompilationJob } from "../src/analytics/megaCompilationJob.ts";
@@ -310,4 +316,42 @@ test("wave12: readBoundedHtml rejects binary content-types and caps runaway stre
   });
   const bounded = await readBoundedHtml(hugeHtml, 2048);
   assert.equal(bounded.length, 2048);
+});
+
+test("wave12b: runWinningPatternsJob & runMegaCompilationJob execute cleanly against real PGlite video_metrics schema", async () => {
+  const dir = await tmpDir();
+  const db = await createEmbeddedDb(`${dir}/db`);
+  try {
+    await migrate(db);
+    for (let i = 1; i <= 3; i++) {
+      const id = `ep_gta_${i}`;
+      await db.query(
+        `INSERT INTO episodes (id, story_hash, status, lane, story_json, script_json, qa_json, youtube_video_id)
+         VALUES ($1, $2, 'published', 'news', '{}'::jsonb, $3::jsonb, $4::jsonb, $5)`,
+        [
+          id,
+          `hash_${i}`,
+          JSON.stringify({ game_title: "GTA 6", youtube: { title: `GTA 6 Secret #${i} Tested` } }),
+          JSON.stringify({ technical: { probe: { durationSeconds: 45 + i * 5 } } }),
+          `yt_vid_${i}`,
+        ],
+      );
+      await db.query(
+        `INSERT INTO video_metrics (episode_id, label, views, likes, comments, raw)
+         VALUES ($1, '24h', $2, $3, 5, $4::jsonb)`,
+        [id, 1000 * i, 50 * i, JSON.stringify({ averageViewPercentage: 95 + i * 2 })],
+      );
+    }
+
+    const dna = await runWinningPatternsJob({ db, dataDir: dir });
+    assert.equal(dna.episodesAnalysed, 3);
+    assert.equal(dna.topGames[0]?.game, "GTA 6");
+
+    const mega = await runMegaCompilationJob({ db, dataDir: dir });
+    assert.equal(mega.candidates.length, 1);
+    assert.equal(mega.candidates[0]?.franchise, "GTA 6");
+    assert.equal(mega.candidates[0]?.episodeCount, 3);
+  } finally {
+    await db.close();
+  }
 });

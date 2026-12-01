@@ -199,9 +199,9 @@ export async function runWinningPatternsJob(opts: {
             COALESCE(e.script_json->'youtube'->>'title', e.script_json->>'headline', '') AS title,
             COALESCE(e.script_json->>'game_title', '') AS game_title,
             COALESCE((e.qa_json->'technical'->'probe'->>'durationSeconds')::numeric, 45) AS duration_s,
-            COALESCE((SELECT max(m.views) FROM metrics m WHERE m.episode_id = e.id), 0) AS views,
-            (SELECT max(m.avg_view_pct) FROM metrics m WHERE m.episode_id = e.id) AS avd_pct,
-            COALESCE((SELECT max(m.likes) FROM metrics m WHERE m.episode_id = e.id), 0) AS likes
+            COALESCE((SELECT max(m.views) FROM video_metrics m WHERE m.episode_id = e.id), 0) AS views,
+            (SELECT max((m.raw->>'averageViewPercentage')::real) FROM video_metrics m WHERE m.episode_id = e.id) AS avd_pct,
+            COALESCE((SELECT max(m.likes) FROM video_metrics m WHERE m.episode_id = e.id), 0) AS likes
        FROM episodes e
       WHERE e.status = 'published'
         AND e.created_at > now() - interval '45 days'

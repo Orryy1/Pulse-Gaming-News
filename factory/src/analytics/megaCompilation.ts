@@ -172,7 +172,7 @@ export async function runMegaCompilationJob(opts: {
             COALESCE(e.script_json->>'game_title', '') AS game_title,
             COALESCE((e.qa_json->'technical'->'probe'->>'durationSeconds')::numeric,
                      CASE WHEN e.lane = 'longform' THEN 780 ELSE 55 END) AS duration_s,
-            COALESCE((SELECT max(m.views) FROM metrics m WHERE m.episode_id = e.id), 0) AS views,
+            COALESCE((SELECT max(m.views) FROM video_metrics m WHERE m.episode_id = e.id), 0) AS views,
             e.created_at::text AS created_at
        FROM episodes e
       WHERE e.status = 'published'

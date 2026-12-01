@@ -16,6 +16,8 @@ import { createLocalLlm } from "../src/editorial/localLlm.ts";
 import { PERMANENT_LOCAL_SITES } from "../src/editorial/localFirstRouter.ts";
 import { classifyTitlePatterns, computeWinningPatterns } from "../src/analytics/winningPatterns.ts";
 import { buildCompilationFfmpegArgs, renderMegaCompilation } from "../src/analytics/megaCompilationRender.ts";
+import { buildLiveArchiveYppPlan } from "../src/youtube/liveArchiveOptimizer.ts";
+import { runWeeklyMegaCompilationJob } from "../src/analytics/megaCompilationJob.ts";
 import { tmpDir } from "./helpers.ts";
 
 test("wave8: autoLocalize translates es/pt-BR/de/fr and merges without overwriting existing YouTube localizations", async () => {
@@ -223,4 +225,73 @@ test("wave10: winningPatterns extracts real Channel DNA and megaCompilationRende
   });
   assert.equal(rendered.chaptersUsed, 3);
   assert.ok(rendered.bytes > 0);
+});
+
+test("wave11: liveArchiveOptimizer prioritises GTA 6 pending-Erase-Song archives and weekly compilation runner stitches cleanly", async () => {
+  const plan = buildLiveArchiveYppPlan([
+    {
+      videoId: "vidA",
+      title: "GTA VI Day 2",
+      game: "Grand Theft Auto VI",
+      day: 2,
+      startedAt: "2026-11-29T10:00:00Z",
+      endedAt: "2026-11-29T14:00:00Z",
+      eraseSong: "pending",
+    },
+    {
+      videoId: "vidB",
+      title: "GTA V Day 1",
+      game: "Grand Theft Auto V",
+      day: 1,
+      startedAt: "2026-11-18T11:00:00Z",
+      endedAt: "2026-11-18T11:10:00Z",
+      eraseSong: "done",
+    },
+  ]);
+  assert.equal(plan.totalArchives, 2);
+  assert.equal(plan.pendingEraseSongCount, 1);
+  assert.equal(plan.recommendations[0]?.videoId, "vidA");
+  assert.match(plan.recommendations[0]?.suggestedDescriptionFooter || "", /@LodgeBetweenQuests/);
+
+  const dataDir = await tmpDir();
+  const fs = await import("node:fs/promises");
+  const path = await import("node:path");
+  for (const id of ["e1", "e2", "e3"]) {
+    const dir = path.join(dataDir, "episodes", id);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, "video.mp4"), Buffer.alloc(12_000, 1));
+  }
+  await fs.writeFile(
+    path.join(dataDir, "mega-compilations.json"),
+    JSON.stringify({
+      updatedAt: "2026-12-01T00:00:00Z",
+      candidates: [
+        {
+          franchise: "GTA 6",
+          suggestedTitle: "GTA 6 Complete Guide",
+          episodeCount: 3,
+          totalDurationSeconds: 1800,
+          totalMinutes: 30,
+          combinedViews: 5000,
+          estimatedYppHoursPer1kViews: 190,
+          chapters: [
+            { index: 1, timestamp: "0:00", episodeId: "e1", title: "Ch1", durationSeconds: 600 },
+            { index: 2, timestamp: "10:00", episodeId: "e2", title: "Ch2", durationSeconds: 600 },
+            { index: 3, timestamp: "20:00", episodeId: "e3", title: "Ch3", durationSeconds: 600 },
+          ],
+          descriptionChaptersBlock: "0:00 Ch1\n10:00 Ch2\n20:00 Ch3",
+        },
+      ],
+    }),
+  );
+  const res = await runWeeklyMegaCompilationJob({
+    dataDir,
+    episodeDir: (id) => path.join(dataDir, "episodes", id),
+    enabled: true,
+    runFfmpeg: async (_bin, args) => {
+      await fs.writeFile(args[args.length - 1]!, Buffer.from("COMPILED_MP4"));
+    },
+  });
+  assert.equal(res.reason, "rendered");
+  assert.equal(res.rendered?.chaptersUsed, 3);
 });

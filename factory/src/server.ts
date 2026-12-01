@@ -54,6 +54,11 @@ import {
   readWinningPatterns,
   runWinningPatternsJob,
 } from "./analytics/winningPatterns.ts";
+import {
+  readLiveArchiveYppPlan,
+  runLiveArchiveYppJob,
+} from "./youtube/liveArchiveOptimizer.ts";
+import { runWeeklyMegaCompilationJob } from "./analytics/megaCompilationJob.ts";
 
 /** Module-level quota-aware scheduler populated by main() for /admin/jobs telemetry. */
 let frontierScheduler: JobScheduler | undefined;
@@ -1315,6 +1320,13 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
       if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
       res.writeHead(200, { "content-type": "application/json" }).end(
         JSON.stringify({ ok: true, ...(await readWinningPatterns(cfg.dataDir)) }),
+      );
+      return;
+    }
+    if (url.pathname === "/admin/live-archives-ypp" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ ok: true, ...(await readLiveArchiveYppPlan(cfg.dataDir)) }),
       );
       return;
     }
@@ -3353,6 +3365,31 @@ async function main(): Promise<void> {
     initialDelayMs: 10 * 60_000,
     run: async () => {
       await runWinningPatternsJob({ db, dataDir: cfg.dataDir });
+    },
+  });
+  frontierScheduler.register({
+    name: "live-archives-ypp-plan",
+    tier: "core",
+    intervalMs: 6 * 3600_000,
+    initialDelayMs: 11 * 60_000,
+    run: async () => {
+      await runLiveArchiveYppJob({ dataDir: cfg.dataDir });
+    },
+  });
+  frontierScheduler.register({
+    name: "weekly-mega-compilation-render",
+    tier: "core",
+    intervalMs: 24 * 3600_000,
+    initialDelayMs: 25 * 60_000,
+    run: async () => {
+      await runWeeklyMegaCompilationJob({
+        dataDir: cfg.dataDir,
+        episodeDir: (id) => episodeDir(cfg, id),
+        enabled: process.env.AUTO_MEGA_COMPILATIONS === "true",
+        notify: async (content) => {
+          await services.notify({ level: "info", content });
+        },
+      });
     },
   });
   // Monday 09:00 local: the weekly cross-platform analytics loop (ANALYTICS_LOOP, src/analyticsloop.ts). A failed run

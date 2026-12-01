@@ -44,6 +44,29 @@ export interface LiveArchiveYppSnapshot {
   recommendations: LiveArchiveYppRecommendation[];
 }
 
+export interface LiveArchiveYouTubeAdapter {
+  rewriteDescriptions(
+    videoId: string,
+    fn: (description: string, language: string) => string,
+  ): Promise<number>;
+  retitle(videoId: string, expected: string, title: string): Promise<void>;
+  listComments(videoId: string): Promise<Array<{ text?: string }>>;
+  insertComment(videoId: string, text: string): Promise<string>;
+}
+
+export interface LiveArchiveAppliedEntry {
+  videoId: string;
+  descriptionUpdatedAt?: string;
+  titleUpdatedAt?: string;
+  commentId?: string;
+  commentPostedAt?: string;
+}
+
+export interface LiveArchiveAppliedLedger {
+  updatedAt: string;
+  entries: Record<string, LiveArchiveAppliedEntry>;
+}
+
 export function archiveDurationMinutes(rec: LiveArchiveRecord): number {
   if (!rec.startedAt || !rec.endedAt) return 0;
   const start = Date.parse(rec.startedAt);
@@ -85,6 +108,7 @@ export function buildLiveArchiveYppPlan(
       `Full unedited ${game} live replay (${dayLabel}) from Pulse Gaming.`,
       "Subscribe for daily gaming news, tested-live myth-busting & 15-45m complete breakdowns.",
       "Winding down after the stream? Drift asleep to 2-hour calm gaming lore on our sister channel The Lodge Between Quests (@LodgeBetweenQuests).",
+      "Partnerships & brand inquiries: https://pulse.orryy.com/sponsors",
     ].join("\n");
 
     recs.push({
@@ -127,8 +151,113 @@ export async function readLiveArchiveYppPlan(dataDir: string): Promise<LiveArchi
   }
 }
 
+async function readAppliedLedger(dataDir: string): Promise<LiveArchiveAppliedLedger> {
+  const file = path.join(dataDir, "live-archives-applied.json");
+  try {
+    return JSON.parse(await fs.readFile(file, "utf8")) as LiveArchiveAppliedLedger;
+  } catch {
+    return { updatedAt: new Date(0).toISOString(), entries: {} };
+  }
+}
+
+async function writeAppliedLedger(dataDir: string, ledger: LiveArchiveAppliedLedger): Promise<void> {
+  const file = path.join(dataDir, "live-archives-applied.json");
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, JSON.stringify(ledger, null, 2), "utf8");
+}
+
+/**
+ * Applies YPP watch-hour packaging improvements to public live archives idempotently:
+ *  - Appends Orr Media Network cross-links (@LodgeBetweenQuests + sponsors kit) once per archive.
+ *  - Posts an interactive timestamp engagement comment once per archive (checking existing comments).
+ *  - Upgrades the search title via CAS retitle() once Erase Song has cleared (eraseSongStatus === "done").
+ */
+export async function applyLiveArchiveOptimizations(opts: {
+  dataDir: string;
+  snapshot: LiveArchiveYppSnapshot;
+  yt: LiveArchiveYouTubeAdapter;
+  maxPerRun?: number;
+}): Promise<{ descriptionsUpdated: number; titlesUpdated: number; commentsPosted: number }> {
+  const maxPerRun = Math.max(1, opts.maxPerRun ?? 3);
+  const ledger = await readAppliedLedger(opts.dataDir);
+  let touched = 0;
+  let descriptionsUpdated = 0;
+  let titlesUpdated = 0;
+  let commentsPosted = 0;
+
+  for (const rec of opts.snapshot.recommendations) {
+    if (touched >= maxPerRun) break;
+    const entry: LiveArchiveAppliedEntry = ledger.entries[rec.videoId] ?? { videoId: rec.videoId };
+    let didWork = false;
+
+    if (!entry.descriptionUpdatedAt) {
+      try {
+        const changed = await opts.yt.rewriteDescriptions(rec.videoId, (desc) => {
+          if (desc.includes("@LodgeBetweenQuests")) return desc;
+          const base = desc.trim();
+          return base ? `${base}\n\n${rec.suggestedDescriptionFooter}` : rec.suggestedDescriptionFooter;
+        });
+        entry.descriptionUpdatedAt = new Date().toISOString();
+        if (changed > 0) descriptionsUpdated++;
+        didWork = true;
+      } catch (err) {
+        log("warn", "live-archive description update skipped", {
+          videoId: rec.videoId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    if (!entry.commentPostedAt) {
+      try {
+        const existing = await opts.yt.listComments(rec.videoId);
+        const already = existing.some((c) =>
+          String(c.text || "").toLowerCase().includes("drop a timestamp below"),
+        );
+        if (!already) {
+          entry.commentId = await opts.yt.insertComment(rec.videoId, rec.suggestedPinnedComment);
+          commentsPosted++;
+        }
+        entry.commentPostedAt = new Date().toISOString();
+        didWork = true;
+      } catch (err) {
+        log("warn", "live-archive comment skipped", {
+          videoId: rec.videoId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    if (!entry.titleUpdatedAt && rec.eraseSongStatus === "done" && rec.currentTitle !== rec.suggestedTitle) {
+      try {
+        await opts.yt.retitle(rec.videoId, rec.currentTitle, rec.suggestedTitle);
+        entry.titleUpdatedAt = new Date().toISOString();
+        titlesUpdated++;
+        didWork = true;
+      } catch (err) {
+        log("warn", "live-archive retitle skipped", {
+          videoId: rec.videoId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    if (didWork) {
+      ledger.entries[rec.videoId] = entry;
+      ledger.updatedAt = new Date().toISOString();
+      await writeAppliedLedger(opts.dataDir, ledger);
+      touched++;
+    }
+  }
+
+  return { descriptionsUpdated, titlesUpdated, commentsPosted };
+}
+
 export async function runLiveArchiveYppJob(opts: {
   dataDir: string;
+  yt?: LiveArchiveYouTubeAdapter;
+  apply?: boolean;
+  maxPerRun?: number;
 }): Promise<LiveArchiveYppSnapshot> {
   const archivesPath = path.join(opts.dataDir, "relay", "archives.json");
   let records: LiveArchiveRecord[] = [];
@@ -143,10 +272,22 @@ export async function runLiveArchiveYppJob(opts: {
   const outPath = path.join(opts.dataDir, "live-archives-ypp.json");
   await fs.mkdir(path.dirname(outPath), { recursive: true });
   await fs.writeFile(outPath, JSON.stringify(snapshot, null, 2), "utf8");
+
+  let applied = { descriptionsUpdated: 0, titlesUpdated: 0, commentsPosted: 0 };
+  if (opts.apply && opts.yt && snapshot.recommendations.length > 0) {
+    applied = await applyLiveArchiveOptimizations({
+      dataDir: opts.dataDir,
+      snapshot,
+      yt: opts.yt,
+      maxPerRun: opts.maxPerRun,
+    });
+  }
+
   log("info", "live-archives YPP optimisation plan refreshed", {
     totalArchives: snapshot.totalArchives,
     pendingEraseSong: snapshot.pendingEraseSongCount,
     totalHoursArchived: snapshot.totalHoursArchived,
+    ...applied,
   });
   return snapshot;
 }

@@ -22,8 +22,14 @@ import {
 } from "../src/analytics/winningPatterns.ts";
 import { createEmbeddedDb, migrate } from "../src/db.ts";
 import { buildCompilationFfmpegArgs, renderMegaCompilation } from "../src/analytics/megaCompilationRender.ts";
-import { buildLiveArchiveYppPlan } from "../src/youtube/liveArchiveOptimizer.ts";
-import { runWeeklyMegaCompilationJob } from "../src/analytics/megaCompilationJob.ts";
+import {
+  applyLiveArchiveOptimizations,
+  buildLiveArchiveYppPlan,
+} from "../src/youtube/liveArchiveOptimizer.ts";
+import {
+  buildCompilationUploadMeta,
+  runWeeklyMegaCompilationJob,
+} from "../src/analytics/megaCompilationJob.ts";
 import { readBoundedHtml } from "../src/discovery/article.ts";
 import { tmpDir } from "./helpers.ts";
 
@@ -354,4 +360,135 @@ test("wave12b: runWinningPatternsJob & runMegaCompilationJob execute cleanly aga
   } finally {
     await db.close();
   }
+});
+
+test("wave13: liveArchiveOptimizer applies descriptions/comments idempotently, retitles post-Erase-Song, and megaCompilationJob auto-uploads with chapters", async () => {
+  const dataDir = await tmpDir();
+  const snapshot = buildLiveArchiveYppPlan([
+    {
+      videoId: "vidPending",
+      title: "GTA 6 Live Day 2",
+      game: "Grand Theft Auto VI",
+      day: 2,
+      startedAt: "2026-11-29T10:00:00Z",
+      endedAt: "2026-11-29T14:00:00Z",
+      eraseSong: "pending",
+    },
+    {
+      videoId: "vidDone",
+      title: "GTA 6 Live Day 1",
+      game: "Grand Theft Auto VI",
+      day: 1,
+      startedAt: "2026-11-28T10:00:00Z",
+      endedAt: "2026-11-28T13:00:00Z",
+      eraseSong: "done",
+    },
+  ]);
+
+  const retitled: string[] = [];
+  const commented: string[] = [];
+  const descUpdated: string[] = [];
+  const fakeYt = {
+    async rewriteDescriptions(videoId: string, fn: (d: string, lang: string) => string) {
+      const next = fn("Original stream description", "en");
+      assert.match(next, /@LodgeBetweenQuests/);
+      assert.match(next, /pulse\.orryy\.com\/sponsors/);
+      descUpdated.push(videoId);
+      return 1;
+    },
+    async retitle(videoId: string, _expected: string, nextTitle: string) {
+      assert.match(nextTitle, /Full Live Gameplay/);
+      retitled.push(videoId);
+    },
+    async listComments() {
+      return [];
+    },
+    async insertComment(videoId: string, text: string) {
+      assert.match(text, /Drop a timestamp below/);
+      commented.push(videoId);
+      return `cmt_${videoId}`;
+    },
+  };
+
+  const first = await applyLiveArchiveOptimizations({ dataDir, snapshot, yt: fakeYt, maxPerRun: 5 });
+  assert.equal(first.descriptionsUpdated, 2);
+  assert.equal(first.commentsPosted, 2);
+  assert.deepEqual(retitled, ["vidDone"]); // only post-Erase-Song retitled!
+
+  // Second run must be 100% idempotent (zero duplicate API writes)
+  const second = await applyLiveArchiveOptimizations({ dataDir, snapshot, yt: fakeYt, maxPerRun: 5 });
+  assert.equal(second.descriptionsUpdated, 0);
+  assert.equal(second.commentsPosted, 0);
+  assert.equal(second.titlesUpdated, 0);
+
+  // Mega-compilation auto-upload with chapters + synthetic media disclosure + marker dedupe
+  const fs = await import("node:fs/promises");
+  const path = await import("node:path");
+  for (const id of ["c1", "c2", "c3"]) {
+    const dir = path.join(dataDir, "episodes", id);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, "video.mp4"), Buffer.alloc(12_000, 2));
+  }
+  const bp = {
+    franchise: "GTA 6",
+    suggestedTitle: "GTA 6: Complete 2026 Breakdown",
+    episodeCount: 3,
+    totalDurationSeconds: 1800,
+    totalMinutes: 30,
+    combinedViews: 6000,
+    estimatedYppHoursPer1kViews: 190,
+    chapters: [
+      { index: 1, timestamp: "0:00", episodeId: "c1", title: "Ch 1", durationSeconds: 600 },
+      { index: 2, timestamp: "10:00", episodeId: "c2", title: "Ch 2", durationSeconds: 600 },
+      { index: 3, timestamp: "20:00", episodeId: "c3", title: "Ch 3", durationSeconds: 600 },
+    ],
+    descriptionChaptersBlock: "0:00 Ch 1\n10:00 Ch 2\n20:00 Ch 3",
+  };
+  const meta = buildCompilationUploadMeta(bp);
+  assert.equal(meta.containsSyntheticMedia, true);
+  assert.equal(meta.privacyStatus, "public");
+  assert.match(meta.description, /0:00 Ch 1/);
+  assert.match(meta.description, /@LodgeBetweenQuests/);
+
+  await fs.writeFile(
+    path.join(dataDir, "mega-compilations.json"),
+    JSON.stringify({ updatedAt: "2026-12-01T00:00:00Z", candidates: [bp] }),
+  );
+  let uploads = 0;
+  const uploadYt = {
+    async findByMarker() {
+      return undefined;
+    },
+    async createSession() {
+      return "https://upload.example/session/1";
+    },
+    async uploadToSession() {
+      uploads++;
+      return "yt_mega_123";
+    },
+  };
+  const res = await runWeeklyMegaCompilationJob({
+    dataDir,
+    episodeDir: (id) => path.join(dataDir, "episodes", id),
+    enabled: true,
+    upload: true,
+    yt: uploadYt,
+    runFfmpeg: async (_bin, args) => {
+      await fs.writeFile(args[args.length - 1]!, Buffer.from("MEGA_MP4"));
+    },
+  });
+  assert.equal(res.reason, "rendered_and_uploaded");
+  assert.equal(res.rendered?.youtubeVideoId, "yt_mega_123");
+  assert.equal(uploads, 1);
+
+  // Re-run must not double-upload
+  const rerun = await runWeeklyMegaCompilationJob({
+    dataDir,
+    episodeDir: (id) => path.join(dataDir, "episodes", id),
+    enabled: true,
+    upload: true,
+    yt: uploadYt,
+  });
+  assert.equal(uploads, 1);
+  assert.equal(rerun.rendered, null);
 });

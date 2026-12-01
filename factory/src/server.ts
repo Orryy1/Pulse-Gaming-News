@@ -3373,7 +3373,11 @@ async function main(): Promise<void> {
     intervalMs: 6 * 3600_000,
     initialDelayMs: 11 * 60_000,
     run: async () => {
-      await runLiveArchiveYppJob({ dataDir: cfg.dataDir });
+      await runLiveArchiveYppJob({
+        dataDir: cfg.dataDir,
+        yt: services.youtube(),
+        apply: process.env.AUTO_OPTIMIZE_LIVE_ARCHIVES === "true",
+      });
     },
   });
   frontierScheduler.register({
@@ -3386,6 +3390,8 @@ async function main(): Promise<void> {
         dataDir: cfg.dataDir,
         episodeDir: (id) => episodeDir(cfg, id),
         enabled: process.env.AUTO_MEGA_COMPILATIONS === "true",
+        upload: process.env.AUTO_UPLOAD_MEGA_COMPILATIONS === "true",
+        yt: services.youtube(),
         notify: async (content) => {
           await services.notify({ level: "info", content });
         },

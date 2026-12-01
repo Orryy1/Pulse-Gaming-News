@@ -18,6 +18,7 @@ import { classifyTitlePatterns, computeWinningPatterns } from "../src/analytics/
 import { buildCompilationFfmpegArgs, renderMegaCompilation } from "../src/analytics/megaCompilationRender.ts";
 import { buildLiveArchiveYppPlan } from "../src/youtube/liveArchiveOptimizer.ts";
 import { runWeeklyMegaCompilationJob } from "../src/analytics/megaCompilationJob.ts";
+import { readBoundedHtml } from "../src/discovery/article.ts";
 import { tmpDir } from "./helpers.ts";
 
 test("wave8: autoLocalize translates es/pt-BR/de/fr and merges without overwriting existing YouTube localizations", async () => {
@@ -294,4 +295,19 @@ test("wave11: liveArchiveOptimizer prioritises GTA 6 pending-Erase-Song archives
   });
   assert.equal(res.reason, "rendered");
   assert.equal(res.rendered?.chaptersUsed, 3);
+});
+
+test("wave12: readBoundedHtml rejects binary content-types and caps runaway streams to prevent Node 4GB OOM", async () => {
+  const pdfRes = new Response(Buffer.alloc(1024, 1), {
+    status: 200,
+    headers: { "content-type": "application/pdf" },
+  });
+  await assert.rejects(() => readBoundedHtml(pdfRes, 1024), /non-HTML content-type/);
+
+  const hugeHtml = new Response("<html>" + "A".repeat(20_000) + "</html>", {
+    status: 200,
+    headers: { "content-type": "text/html; charset=utf-8" },
+  });
+  const bounded = await readBoundedHtml(hugeHtml, 2048);
+  assert.equal(bounded.length, 2048);
 });

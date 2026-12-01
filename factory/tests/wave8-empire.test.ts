@@ -556,3 +556,194 @@ test("wave14: siteOf skips localFirstRouter/localLlm wrappers, speakable handles
     "no empty slate plates when topped-up entry stills cover the chapter",
   );
 });
+
+test("wave15: PressCollage highlight phrase splitter and sweep progress are deterministic", async () => {
+  const { splitHighlightPhrase, highlightSweepProgress } = await import(
+    "../src/render/components/PressCollage.tsx"
+  );
+  const exact = splitHighlightPhrase("Rockstar Delays GTA VI To Autumn 2026", "GTA VI");
+  assert.equal(exact.before, "Rockstar Delays ");
+  assert.equal(exact.match, "GTA VI");
+  assert.equal(exact.after, " To Autumn 2026");
+
+  const fallback = splitHighlightPhrase("PlayStation Reveals Next Console");
+  assert.ok(fallback.match.length > 0);
+  assert.equal(highlightSweepProgress(0, 10, 14), 0);
+  assert.equal(highlightSweepProgress(24, 10, 14), 1);
+  const mid = highlightSweepProgress(17, 10, 14);
+  assert.ok(mid > 0.3 && mid < 0.95);
+});
+
+test("wave15: upscale helper builds Real-ESRGAN and FFmpeg Lanczos args and skips >=1080p stills", async () => {
+  const { buildRealEsrganArgs, buildFfmpegUpscaleArgs, upscaleStillIfSmall } = await import(
+    "../src/assets/localUpscale.ts"
+  );
+  const esrArgs = buildRealEsrganArgs("in.png", "out.png", { scale: 4, modelName: "realesrgan-x4plus" });
+  assert.deepEqual(esrArgs, ["-i", "in.png", "-o", "out.png", "-s", "4", "-n", "realesrgan-x4plus"]);
+
+  const ffArgs = buildFfmpegUpscaleArgs("in.png", "out.png", { targetWidth: 1920, targetHeight: 1080 });
+  assert.ok(ffArgs.includes("-vf"));
+  assert.ok(ffArgs.some((a) => a.includes("lanczos") && a.includes("unsharp")));
+
+  const skipped = await upscaleStillIfSmall("hd.png", "out.png", { width: 1920, height: 1080 });
+  assert.equal(skipped.upscaled, false);
+  assert.equal(skipped.outputPath, "hd.png");
+});
+
+test("wave15b: packagingRescue generates 3 angles, flags <65% velocity at T+5h, and applies safe title swap", async () => {
+  const {
+    generateTitleVariants,
+    evaluateVelocityForRescue,
+    applyYoutubeTitleSwap,
+    runPackagingRescueJob,
+  } = await import("../src/analytics/packagingRescue.ts");
+
+  const variants = generateTitleVariants("Starfield Expansion Slip", "Starfield");
+  assert.equal(variants.length, 3);
+  assert.deepEqual(
+    variants.map((v) => v.angle),
+    ["curiosity_gap", "urgent_proof", "mythic_scale"],
+  );
+  assert.ok(variants.every((v) => v.title.length <= 100));
+
+  const nowMs = Date.parse("2026-12-01T18:00:00Z");
+  const decision = evaluateVelocityForRescue(
+    {
+      episodeId: "ep_slow",
+      youtubeVideoId: "vidSlow123",
+      title: "Starfield Expansion Slip",
+      gameTitle: "Starfield",
+      views: 15,
+      publishedAt: "2026-12-01T12:00:00Z", // 6h old -> 2.5 vph vs target 13+ vph
+      lane: "news",
+    },
+    25,
+    0,
+    nowMs,
+  );
+  assert.equal(decision.shouldRescue, true);
+  assert.equal(decision.nextVariant?.angle, "curiosity_gap");
+
+  // Too early (2h old) must wait
+  const early = evaluateVelocityForRescue(
+    {
+      episodeId: "ep_new",
+      youtubeVideoId: "vidNew123",
+      title: "Fresh Drop",
+      gameTitle: "GTA VI",
+      views: 5,
+      publishedAt: "2026-12-01T16:00:00Z",
+      lane: "news",
+    },
+    25,
+    0,
+    nowMs,
+  );
+  assert.equal(early.shouldRescue, false);
+  assert.equal(early.reason, "too_early_wait_4h");
+
+  let swappedTitle = "";
+  const mockFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    if ((init?.method || "GET") === "GET") {
+      return new Response(
+        JSON.stringify({
+          items: [{ id: "vidSlow123", snippet: { title: "Old", description: "Keep", categoryId: "20" } }],
+        }),
+        { status: 200 },
+      );
+    }
+    const parsed = JSON.parse(String(init?.body || "{}")) as { snippet?: { title?: string } };
+    swappedTitle = parsed.snippet?.title ?? "";
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  }) as typeof fetch;
+
+  const swap = await applyYoutubeTitleSwap("vidSlow123", "New Rescue Title", "tok", mockFetch);
+  assert.equal(swap.ok, true);
+  assert.equal(swappedTitle, "New Rescue Title");
+
+  const dataDir = await tmpDir();
+  const fakeDb = {
+    async query() {
+      return [
+        {
+          episode_id: "ep_slow",
+          youtube_video_id: "vidSlow123",
+          title: "Starfield Expansion Slip",
+          game_title: "Starfield",
+          views: 12,
+          published_at: "2026-12-01T12:00:00Z",
+          lane: "news",
+        },
+      ];
+    },
+  };
+  const job = await runPackagingRescueJob({
+    db: fakeDb as never,
+    dataDir,
+    apply: true,
+    getToken: async () => "tok",
+    fetchFn: mockFetch,
+    nowMs,
+  });
+  assert.equal(job.checked, 1);
+  assert.equal(job.rescued, 1);
+});
+
+test("wave15b: breakingWave spots GTA VI & Witcher tsunamis and routes cross-network triggers", async () => {
+  const { scoreBreakingTsunami, saveBreakingWaveReport } = await import("../src/editorial/breakingWave.ts");
+  const nowMs = Date.parse("2026-12-01T14:00:00Z");
+
+  const gta = scoreBreakingTsunami(
+    {
+      id: "s1",
+      headline: "Rockstar Officially Releases GTA VI Trailer 3 With Release Date Confirmed",
+      source: "Rockstar Newswire",
+      publishedAt: "2026-12-01T13:30:00Z",
+    },
+    nowMs,
+  );
+  assert.equal(gta.tier, "TSUNAMI");
+  assert.equal(gta.triggers.pulseFastTrackShort, true);
+  assert.equal(gta.triggers.pulseDeepBreakdownLong, true);
+  assert.equal(gta.triggers.leonidaIntelCrossPost, true);
+
+  const witcher = scoreBreakingTsunami(
+    {
+      id: "s2",
+      headline: "CD Projekt Reveals Official Witcher 4 Gameplay Trailer",
+      source: "IGN",
+      publishedAt: "2026-12-01T13:15:00Z",
+    },
+    nowMs,
+  );
+  assert.equal(witcher.tier, "TSUNAMI");
+  assert.equal(witcher.triggers.lodgeLoreQueueBoost, "The Witcher");
+
+  const dataDir = await tmpDir();
+  const saved = await saveBreakingWaveReport(dataDir, [
+    { id: "s1", headline: gta.headline, source: gta.source, publishedAt: "2026-12-01T13:30:00Z" },
+  ], nowMs);
+  assert.equal(saved.tsunamis.length, 1);
+});
+
+test("wave15b: commentFlywheel mines viewer episode requests and matches Shorts to Longs for YPP", async () => {
+  const { extractViewerEpisodeRequests, matchShortToRelatedLong } = await import(
+    "../src/analytics/commentFlywheel.ts"
+  );
+
+  const leads = extractViewerEpisodeRequests([
+    { id: "c1", handle: "HighlandGamer", text: "Can you cover the hidden GTA VI map locations next?", likes: 48 },
+    { id: "c2", handle: "spammer", text: "Check my channel https://scam.example free crypto", likes: 99 },
+    { id: "c3", handle: "short", text: "nice!", likes: 1 },
+  ]);
+  assert.equal(leads.length, 1);
+  assert.equal(leads[0]!.handle, "@HighlandGamer");
+  assert.equal(leads[0]!.franchise, "GTA 6");
+  assert.equal(leads[0]!.replyCard.handle, "@HighlandGamer");
+
+  const match = matchShortToRelatedLong("GTA 6 Vice City Hidden Weather Physics", [
+    { youtubeVideoId: "long_other", title: "Indie Showcase Roundup", durationSeconds: 600, views: 500 },
+    { youtubeVideoId: "long_gta", title: "GTA 6 Complete Leonida Map & Physics Breakdown", durationSeconds: 1800, views: 4200 },
+  ]);
+  assert.equal(match?.video.youtubeVideoId, "long_gta");
+});

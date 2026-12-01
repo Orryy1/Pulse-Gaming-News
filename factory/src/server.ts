@@ -59,6 +59,7 @@ import {
   runLiveArchiveYppJob,
 } from "./youtube/liveArchiveOptimizer.ts";
 import { runWeeklyMegaCompilationJob } from "./analytics/megaCompilationJob.ts";
+import { runPackagingRescueJob as runVelocityPackagingRescueJob } from "./analytics/packagingRescue.ts";
 
 /** Module-level quota-aware scheduler populated by main() for /admin/jobs telemetry. */
 let frontierScheduler: JobScheduler | undefined;
@@ -3395,6 +3396,20 @@ async function main(): Promise<void> {
         notify: async (content) => {
           await services.notify({ level: "info", content });
         },
+      });
+    },
+  });
+  frontierScheduler.register({
+    name: "packaging-rescue-4h",
+    tier: "core",
+    intervalMs: 4 * 3600_000,
+    initialDelayMs: 14 * 60_000,
+    run: async () => {
+      await runVelocityPackagingRescueJob({
+        db,
+        dataDir: cfg.dataDir,
+        apply: process.env.AUTO_PACKAGING_RESCUE === "true",
+        getToken: () => accessToken(db, oauthConfig(cfg)),
       });
     },
   });

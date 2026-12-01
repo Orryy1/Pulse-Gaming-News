@@ -14,6 +14,8 @@ import {
 import { renderSponsorMediaKitHtml } from "../src/site/sponsorKit.ts";
 import { createLocalLlm } from "../src/editorial/localLlm.ts";
 import { PERMANENT_LOCAL_SITES } from "../src/editorial/localFirstRouter.ts";
+import { classifyTitlePatterns, computeWinningPatterns } from "../src/analytics/winningPatterns.ts";
+import { buildCompilationFfmpegArgs, renderMegaCompilation } from "../src/analytics/megaCompilationRender.ts";
 import { tmpDir } from "./helpers.ts";
 
 test("wave8: autoLocalize translates es/pt-BR/de/fr and merges without overwriting existing YouTube localizations", async () => {
@@ -185,4 +187,40 @@ test("wave9: createLocalLlm routes creative sites to 27B model and cascades clea
   });
   assert.equal(out.plan, "Witcher Guide");
   assert.deepEqual(modelsTried, ["qwen3.6:27b", "qwen3.5:9b"]);
+});
+
+test("wave10: winningPatterns extracts real Channel DNA and megaCompilationRender builds broadcast-safe ffmpeg pipeline", async () => {
+  assert.ok(classifyTitlePatterns("GTA 6: 7 Hidden Secrets Tested Live?").includes("hidden_truth"));
+  assert.ok(classifyTitlePatterns("GTA 6: 7 Hidden Secrets Tested Live?").includes("proof_or_verdict"));
+
+  const dna = computeWinningPatterns([
+    { id: "1", lane: "news", title: "GTA 6: 5 Hidden Secrets Tested", gameTitle: "GTA 6", durationSeconds: 36, views: 2400, avdPercent: 104, likes: 120 },
+    { id: "2", lane: "news", title: "GTA 6: Real Reason Map Leaks Matter", gameTitle: "GTA 6", durationSeconds: 42, views: 1900, avdPercent: 98, likes: 90 },
+    { id: "3", lane: "news", title: "Patch Notes Summary", gameTitle: "Halo", durationSeconds: 58, views: 180, avdPercent: 60, likes: 8 },
+    { id: "4", lane: "longform", title: "Every Elden Ring Boss Ranked", gameTitle: "Elden Ring", durationSeconds: 920, views: 3200, avdPercent: 52, likes: 180 },
+  ]);
+  assert.equal(dna.episodesAnalysed, 4);
+  assert.equal(dna.topGames[0]?.game, "Elden Ring");
+  assert.match(dna.promptDNA, /LIVE CHANNEL DNA/);
+
+  const args = buildCompilationFfmpegArgs(["a.mp4", "b.mp4"], "out.mp4");
+  assert.ok(args.includes("loudnorm=I=-14:TP=-1.5:LRA=11") || args.some((a) => a.includes("loudnorm=I=-14")));
+
+  const bp = buildMegaCompilationBlueprints([
+    { id: "e1", youtubeVideoId: "a", lane: "longform", title: "GTA 6 Part 1", franchise: "GTA 6", durationSeconds: 700, views: 1500, createdAt: "2026-11-28" },
+    { id: "e2", youtubeVideoId: "b", lane: "longform", title: "GTA 6 Part 2", franchise: "GTA 6", durationSeconds: 650, views: 1200, createdAt: "2026-11-29" },
+    { id: "e3", youtubeVideoId: "c", lane: "news", title: "GTA 6 Part 3", franchise: "GTA 6", durationSeconds: 500, views: 900, createdAt: "2026-11-30" },
+  ])[0]!;
+  const outDir = await tmpDir();
+  const rendered = await renderMegaCompilation({
+    blueprint: bp,
+    outDir,
+    resolveVideoPath: async (id) => `${outDir}/${id}.mp4`,
+    runFfmpeg: async (_bin, fArgs) => {
+      const target = fArgs[fArgs.length - 1]!;
+      await import("node:fs/promises").then((fs) => fs.writeFile(target, Buffer.from("MP4_BYTES")));
+    },
+  });
+  assert.equal(rendered.chaptersUsed, 3);
+  assert.ok(rendered.bytes > 0);
 });

@@ -50,6 +50,10 @@ import {
   readMegaCompilations,
   runMegaCompilationJob,
 } from "./analytics/megaCompilation.ts";
+import {
+  readWinningPatterns,
+  runWinningPatternsJob,
+} from "./analytics/winningPatterns.ts";
 
 /** Module-level quota-aware scheduler populated by main() for /admin/jobs telemetry. */
 let frontierScheduler: JobScheduler | undefined;
@@ -1162,6 +1166,42 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
         .end(renderSponsorMediaKitHtml({ northStar, series, dubs }));
       return;
     }
+    if (url.pathname === "/sponsors.json" && req.method === "GET") {
+      const [northStar, series, dubs, compilations] = await Promise.all([
+        computeNorthStarScorecard(db, { dataDir: cfg.dataDir }),
+        readSeriesMomentum(cfg.dataDir),
+        readDubQueue(cfg.dataDir),
+        readMegaCompilations(cfg.dataDir),
+      ]);
+      res
+        .writeHead(200, {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "public, max-age=300",
+        })
+        .end(
+          JSON.stringify({
+            network: "Orr Media Network",
+            updatedAt: northStar.generatedAt,
+            channels: [
+              { name: "Pulse Gaming", niche: "Gaming News, Docs & 24/7 Live", languages: ["en", "es", "pt-BR", "de", "fr"] },
+              { name: "The Lodge Between Quests", handle: "@LodgeBetweenQuests", niche: "2-Hour Bedtime Gaming Lore" },
+              { name: "Orryy", url: "https://orryy.com", niche: "Scottish Bounce & Club Music" },
+              { name: "Sleepy Empire & Sounds of Scotland", niche: "Long-Form Sleep & Ambient" },
+            ],
+            pulseGaming: {
+              longPublished7d: northStar.kpis.longPublished7d,
+              shortsPublished7d: northStar.kpis.shortsPublished7d,
+              watchHours365d: northStar.kpis.watchHours365d,
+              shortsHours365d: northStar.kpis.shortsHours365d,
+              publicLiveArchives: northStar.kpis.publicLiveArchives,
+              activeDubs: dubs.eligibleCount,
+              topFranchises: series.franchises.slice(0, 6).map((f) => ({ franchise: f.franchise, momentumRatio: f.momentumRatio })),
+              megaCompilationBlueprints: compilations.candidates.length,
+            },
+          }),
+        );
+      return;
+    }
     if (url.pathname === "/admin/demand-gate" && req.method === "GET") {
       if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
       const topic = url.searchParams.get("topic")?.trim();
@@ -1268,6 +1308,13 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
       if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
       res.writeHead(200, { "content-type": "application/json" }).end(
         JSON.stringify({ ok: true, ...(await readMegaCompilations(cfg.dataDir)) }),
+      );
+      return;
+    }
+    if (url.pathname === "/admin/winning-patterns" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ ok: true, ...(await readWinningPatterns(cfg.dataDir)) }),
       );
       return;
     }
@@ -3297,6 +3344,15 @@ async function main(): Promise<void> {
     initialDelayMs: 8 * 60_000,
     run: async () => {
       await runMegaCompilationJob({ db, dataDir: cfg.dataDir });
+    },
+  });
+  frontierScheduler.register({
+    name: "winning-patterns-dna",
+    tier: "core",
+    intervalMs: 12 * 3600_000,
+    initialDelayMs: 10 * 60_000,
+    run: async () => {
+      await runWinningPatternsJob({ db, dataDir: cfg.dataDir });
     },
   });
   // Monday 09:00 local: the weekly cross-platform analytics loop (ANALYTICS_LOOP, src/analyticsloop.ts). A failed run

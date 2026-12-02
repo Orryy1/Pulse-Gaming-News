@@ -42,8 +42,30 @@ import { loadShotVectors, targetScorer, vectorFile } from "./shots.ts";
 
 const exec = promisify(execFile);
 
-/** Recordings of a game searched per fetch, newest first. */
-export const MAX_RECORDINGS = 10;
+/** Recordings of a game searched per fetch, the owner's channel first, newest first. */
+export const MAX_RECORDINGS = 18;
+/** Of those, the places other permitted channels keep however many the owner has. */
+const OTHER_PLACES = 6;
+/** A recording shorter than this gives up its place to a longer one. */
+const STUB_SECONDS = 300;
+
+/**
+ * The recordings searched, in the order given (pure). Since 2 Dec 2026 recordings on the archive drive are listed too:
+ * without places of their own, the owner's many would push every other channel's out.
+ */
+export function pickRecordings<T extends Pick<VodIndex, "channel" | "duration">>(
+  vods: readonly T[],
+  isOwn: (v: T) => boolean,
+  max = MAX_RECORDINGS,
+): T[] {
+  if (vods.length <= max) return [...vods];
+  const long = vods.filter((v) => v.duration >= STUB_SECONDS);
+  const others = long.filter((v) => !isOwn(v)).slice(0, Math.min(OTHER_PLACES, max));
+  const picked = new Set<T>([...long.filter(isOwn).slice(0, max - others.length), ...others]);
+  // Places left over: any long recording first, a stub last.
+  for (const v of [...long, ...vods]) if (picked.size < max) picked.add(v);
+  return vods.filter((v) => picked.has(v));
+}
 
 export type Scorer = (
   t: FootageTarget,
@@ -207,12 +229,11 @@ export async function ownStreamClips(
   const s = cfg.semantic;
   if (!s?.vodTags || !o.targets.length) return [];
   const sources = deps.sources ?? vodSources(process.env);
-  // The ten newest recordings of the game at most: older moments are rarely what a line wants, and each costs a read.
-  const vods = recordingsOf(
-    await (deps.list ?? listVodIndexes)(cfg.dataDir).catch(() => []),
-    o.gameTitle,
-    sources,
-  ).slice(0, MAX_RECORDINGS);
+  // The newest recordings of the game: older moments are rarely what a line wants, and each costs a read.
+  const vods = pickRecordings(
+    recordingsOf(await (deps.list ?? listVodIndexes)(cfg.dataDir).catch(() => []), o.gameTitle, sources),
+    (v) => sourceByChannel(v.channel, sources)?.own ?? !v.channel,
+  );
   // One drive test per folder per fetch: recordings side by side share a drive.
   const readable = new Map<string, Promise<boolean>>();
   const canRead = (file: string) => {

@@ -150,3 +150,6 @@ export function renderSponsorMediaKitHtml(input: SponsorKitInput): string {
 </body>
 </html>`;
 }
+
+/** The sponsor pages answer only with SPONSOR_PAGES=true: off since 2 Dec 2026. */
+export const sponsorPagesOn = (env: NodeJS.ProcessEnv = process.env): boolean => env.SPONSOR_PAGES === "true";

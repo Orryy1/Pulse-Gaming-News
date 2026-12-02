@@ -108,7 +108,6 @@ export function buildLiveArchiveYppPlan(
       `Full unedited ${game} live replay (${dayLabel}) from Pulse Gaming.`,
       "Subscribe for daily gaming news, tested-live myth-busting & 15-45m complete breakdowns.",
       "Winding down after the stream? Drift asleep to 2-hour calm gaming lore on our sister channel The Lodge Between Quests (@LodgeBetweenQuests).",
-      "Partnerships & brand inquiries: https://pulse.orryy.com/sponsors",
     ].join("\n");
 
     recs.push({
@@ -168,7 +167,7 @@ async function writeAppliedLedger(dataDir: string, ledger: LiveArchiveAppliedLed
 
 /**
  * Applies YPP watch-hour packaging improvements to public live archives idempotently:
- *  - Appends Orr Media Network cross-links (@LodgeBetweenQuests + sponsors kit) once per archive.
+ *  - Appends Orr Media Network cross-links (@LodgeBetweenQuests) once per archive.
  *  - Posts an interactive timestamp engagement comment once per archive (checking existing comments).
  *  - Upgrades the search title via CAS retitle() once Erase Song has cleared (eraseSongStatus === "done").
  */

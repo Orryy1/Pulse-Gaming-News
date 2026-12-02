@@ -9,6 +9,7 @@ import {
   PAUSED_ALERT,
   GUARD_ALERT,
   GUARD_LONG_ALERT,
+  GUARD_STUCK_ALERT,
   BACK_ALERT as BACK_ALERT_G,
   VisionPausedError,
   createVisionRelay,
@@ -483,9 +484,32 @@ test("relay refusals with the PC up are announced as the render guard, and only 
   t += 120_000;
   assert.equal(await relay.down(), true);
   await new Promise((r) => setImmediate(r));
+  // 2 Dec 2026: past three hours with the PC's guard still on (a long Orryy render) is still expected.
+  const tick = async () => {
+    await relay.down();
+    await new Promise((r) => setImmediate(r));
+  };
   t += 3 * 3_600_000 + 1;
-  await relay.down();
+  await tick();
+  assert.deepEqual(alerts, [GUARD_ALERT, GUARD_ALERT]);
+  t += 5 * 3_600_000;
+  await tick();
+  assert.deepEqual(alerts, [GUARD_ALERT, GUARD_ALERT]);
+  // The guard goes off: a grace period first (the relay is often seen back a few minutes later).
+  pc = false;
+  t += 60_000;
+  await tick();
+  t += 10 * 60_000;
+  await tick();
+  assert.deepEqual(alerts, [GUARD_ALERT, GUARD_ALERT]);
+  // Still refusing 15 minutes after the guard went off: an outage, said once.
+  t += 6 * 60_000;
+  await tick();
   assert.deepEqual(alerts, [GUARD_ALERT, GUARD_ALERT, GUARD_LONG_ALERT]);
+  t += 60_000;
+  await tick();
+  assert.deepEqual(alerts, [GUARD_ALERT, GUARD_ALERT, GUARD_LONG_ALERT]);
+  pc = true;
   answering = true;
   t += 120_000;
   assert.equal(await relay.down(), false);
@@ -512,4 +536,69 @@ test("the PC's /vision-guard view says guard on only for a fresh reading", async
   assert.equal(visionGuardView(JSON.stringify({ guard: true, why: "x", at: now + 600 }), now)?.guard, false);
   assert.equal(visionGuardView(undefined, now), undefined);
   assert.equal(visionGuardView("not json", now), undefined);
+});
+
+test("a long render's end: the guard drops and the relay is back within the grace, so no outage and no 'back' alert", async () => {
+  let t = 0;
+  let answering = false;
+  let pc = true;
+  const alerts: string[] = [];
+  const relay = createVisionRelay({
+    probe: async () => answering,
+    alert: (text) => alerts.push(text),
+    pcUp: async () => pc,
+    now: () => t,
+  });
+  const tick = async () => {
+    const d = await relay.down();
+    await new Promise((r) => setImmediate(r));
+    return d;
+  };
+  await tick();
+  t += 4 * 3_600_000;
+  await tick();
+  pc = false;
+  t += 60_000;
+  await tick();
+  t += 5 * 60_000;
+  answering = true;
+  assert.equal(await tick(), false);
+  assert.deepEqual(alerts, [GUARD_ALERT]);
+});
+
+test("a guard still on after 12 hours is called stuck, once; a pcUp that throws never jams the check", async () => {
+  let t = 0;
+  const alerts: string[] = [];
+  const relay = createVisionRelay({ probe: async () => false, alert: (x) => alerts.push(x), pcUp: async () => true, now: () => t });
+  const tick = async () => {
+    await relay.down();
+    await new Promise((r) => setImmediate(r));
+  };
+  await tick();
+  t += 13 * 3_600_000;
+  await tick();
+  t += 60_000;
+  await tick();
+  assert.deepEqual(alerts, [GUARD_ALERT, GUARD_STUCK_ALERT]);
+  let calls = 0;
+  let t2 = 0;
+  const alerts2: string[] = [];
+  const relay2 = createVisionRelay({
+    probe: async () => false,
+    alert: (x) => alerts2.push(x),
+    pcUp: (() => {
+      calls++;
+      if (calls > 1) throw new Error("sync throw");
+      return Promise.resolve(true);
+    }) as () => Promise<boolean>,
+    now: () => t2,
+  });
+  await relay2.down();
+  await new Promise((r) => setImmediate(r));
+  for (const step of [3 * 3_600_000 + 1, 60_000, 16 * 60_000]) {
+    t2 += step;
+    await relay2.down();
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.deepEqual(alerts2, [GUARD_ALERT, GUARD_LONG_ALERT]);
 });

@@ -17,10 +17,15 @@ export const BACK_ALERT =
 /** The PC is up but its render guard refuses Mac vision during an Orryy render or a big GPU job: expected, not a fault. */
 export const GUARD_ALERT =
   "Picture checks paused by the PC's render guard (expected during Orryy renders or big GPU jobs)";
-/** A guard pause that outlasts any render: the relay itself is probably down after all. Keep "3 hours" in step with
- *  guardMaxMs's default. */
+/** A pause past guardMaxMs that the PC's render guard no longer explains (guard off for guardOffGraceMs and the relay
+ *  still refusing): the relay itself is probably down. Keep "3 hours" in step with guardMaxMs's default.
+ *  2 Dec 2026: an Orryy render ran past 3 hours with the guard still on and this fired as a false outage on elapsed
+ *  time alone, so the PC is asked again before it is said. */
 export const GUARD_LONG_ALERT =
-  "Picture checks paused for over 3 hours: the PC vision relay is down (longer than any render guard)";
+  "Picture checks paused for over 3 hours and the PC's render guard no longer explains it: the PC vision relay is probably down";
+/** The guard has said "on" for longer than guardHardMaxMs: no render runs that long, so the guard may be stuck. */
+export const GUARD_STUCK_ALERT =
+  "Picture checks paused for over 12 hours with the PC's render guard still on: the guard may be stuck";
 
 /** A picture call refused because the relay is down and the paid fallback is off. */
 export class VisionPausedError extends Error {
@@ -81,8 +86,16 @@ export interface RelayOptions {
    * guard on, the pause is announced as GUARD_ALERT, and only a pause past guardMaxMs is called an outage.
    */
   pcUp?: () => Promise<boolean>;
-  /** How long a guard pause may last before it is called an outage (default 3 hours, longer than any render). */
+  /**
+   * How long a guard pause may last before the PC is asked again (default 3 hours). Past it, the pause is an outage
+   * only once the PC's guard has been off for guardOffGraceMs with the relay still refusing: some Orryy renders run
+   * far longer than 3 hours, and when one ends the guard drops minutes before the relay is seen answering again.
+   */
   guardMaxMs?: number;
+  /** How long the guard must be off, with the relay still down, before the outage is said (default 15 minutes). */
+  guardOffGraceMs?: number;
+  /** A guard still on after this long is called stuck (default 12 hours). */
+  guardHardMaxMs?: number;
 }
 
 export function createVisionRelay(opts: RelayOptions): VisionRelay {
@@ -94,15 +107,52 @@ export function createVisionRelay(opts: RelayOptions): VisionRelay {
   let heardAt = 0;
   let probing: Promise<boolean> | undefined;
   const guardMax = opts.guardMaxMs ?? 3 * 3_600_000;
+  const guardGrace = opts.guardOffGraceMs ?? 15 * 60_000;
+  const guardHardMax = opts.guardHardMaxMs ?? 12 * 3_600_000;
   // When this pause began, and whether the owner has been told it is an outage (not just the guard).
   let downSince = 0;
   let outageSaid = false;
+  // Past guardMax: when the PC was last asked about its guard, whether an ask is in flight, and since when it is off.
+  let guardAskedAt = 0;
+  let guardAsking = false;
+  let guardOffSince = 0;
+  let guardLongLogged = false;
   const say = (text: string) => {
     try {
       Promise.resolve(opts.alert(text)).catch(() => undefined);
     } catch {
       // an alert that cannot be sent never stops the work
     }
+  };
+  const askGuard = () => {
+    guardAskedAt = now();
+    guardAsking = true;
+    const since = downSince;
+    // Never awaited: down() sits on the frame path, and pcUp can take up to its own timeout.
+    void Promise.resolve()
+      .then(() => (opts.pcUp ? opts.pcUp() : false))
+      .catch(() => false)
+      .then((guardOn) => {
+        guardAsking = false;
+        if (state !== "down" || downSince !== since || outageSaid) return;
+        if (guardOn) {
+          guardOffSince = 0;
+          if (now() - downSince > guardHardMax) {
+            outageSaid = true;
+            log("warn", "PC render guard on for over 12 hours: calling it stuck");
+            say(GUARD_STUCK_ALERT);
+          } else if (!guardLongLogged) {
+            guardLongLogged = true;
+            log("info", "PC vision relay paused past 3 hours, but the PC's render guard is still on: still expected");
+          }
+          return;
+        }
+        if (!guardOffSince) guardOffSince = now();
+        if (now() - guardOffSince < guardGrace) return;
+        outageSaid = true;
+        log("warn", "PC vision relay still down with the PC's guard off: calling it an outage");
+        say(GUARD_LONG_ALERT);
+      });
   };
   const set = (up: boolean, fromCall: boolean, error?: string) => {
     heardAt = now();
@@ -124,6 +174,10 @@ export function createVisionRelay(opts: RelayOptions): VisionRelay {
     if (state === "down") return;
     state = "down";
     downSince = now();
+    guardAskedAt = 0;
+    guardAsking = false;
+    guardOffSince = 0;
+    guardLongLogged = false;
     log(
       "warn",
       "PC vision relay is down; picture checks paused, nothing goes to the paid API",
@@ -135,8 +189,9 @@ export function createVisionRelay(opts: RelayOptions): VisionRelay {
       return;
     }
     const since = downSince;
-    void opts
-      .pcUp()
+    const pcUp = opts.pcUp;
+    void Promise.resolve()
+      .then(() => pcUp())
       .catch(() => false)
       .then((pc) => {
         if (state !== "down" || downSince !== since) return;
@@ -151,11 +206,14 @@ export function createVisionRelay(opts: RelayOptions): VisionRelay {
   };
   return {
     async down() {
-      if (state === "down" && !outageSaid && now() - downSince > guardMax) {
-        outageSaid = true;
-        log("warn", "PC vision relay paused past the guard's longest render: calling it an outage");
-        say(GUARD_LONG_ALERT);
-      }
+      if (
+        state === "down" &&
+        !outageSaid &&
+        now() - downSince > guardMax &&
+        !guardAsking &&
+        now() - guardAskedAt >= every
+      )
+        askGuard();
       if (state !== "unknown" && now() - heardAt < every)
         return state === "down";
       if (state === "down" && sticky) {

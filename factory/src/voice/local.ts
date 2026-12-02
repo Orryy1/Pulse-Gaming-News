@@ -8,6 +8,8 @@ import { spawn } from "node:child_process";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import fs from "node:fs/promises";
+import http from "node:http";
+import https from "node:https";
 import path from "node:path";
 import { FFMPEG } from "../lib/bin.ts";
 import { fetchWithTimeout, FatalError, log } from "../lib/util.ts";
@@ -169,16 +171,64 @@ export async function ensureLocalVoice(
   );
 }
 
+/**
+ * POSTs JSON and waits up to timeoutMs for the whole answer. Node's fetch drops any request whose response headers
+ * take over 5 minutes (undici's headersTimeout, "UND_ERR_HEADERS_TIMEOUT"), whatever its AbortController allows. The
+ * PC's Liam loads VoxCPM inside its first request, and on 2 Dec 2026, with the GPU shared, the load took 8 minutes
+ * and the first take 11 more, so every long video failed its voice step at the 5-minute mark. node:http has no such
+ * limit; this timer is the only one.
+ */
+export function postJsonLong(
+  url: string,
+  body: string,
+  timeoutMs: number,
+): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const req = (u.protocol === "https:" ? https : http).request(
+      u,
+      {
+        method: "POST",
+        // A fresh connection per take: a kept-alive socket reused just as uvicorn closes it (5 s idle) would reset
+        // mid-narration and throw away every take made so far.
+        agent: false,
+        headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => {
+          clearTimeout(timer);
+          resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") });
+        });
+        res.on("error", (e) => {
+          clearTimeout(timer);
+          reject(e);
+        });
+      },
+    );
+    const timer = setTimeout(
+      () => req.destroy(new Error(`local voice timed out: no answer within ${Math.round(timeoutMs / 60_000)} minutes`)),
+      timeoutMs,
+    );
+    req.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    req.end(body);
+  });
+}
+
+/** A cold engine load plus the first take, on a shared GPU, has taken 19 minutes; later takes are much quicker. */
+export const TAKE_TIMEOUT_MS = 30 * 60_000;
+
 async function synthTake(
   text: string,
   opts: LocalVoiceOptions,
 ): Promise<{ audio: Buffer; alignment: Alignment }> {
-  const res = await fetchWithTimeout(
+  const res = await postJsonLong(
     `${opts.baseUrl}/v1/text-to-speech/${encodeURIComponent(opts.voiceId)}/with-timestamps`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
+    JSON.stringify({
         text,
         voice_settings: {
           stability: 0.5,
@@ -188,19 +238,16 @@ async function synthTake(
         },
         output_format: "mp3_44100_128",
         alignment_mode: "forced",
-      }),
-    },
-    10 * 60_000,
+    }),
+    TAKE_TIMEOUT_MS,
   );
   if (res.status === 404)
     throw new FatalError(
       `local voice "${opts.voiceId}" is not registered in tts_server/voices.json`,
     );
-  if (!res.ok)
-    throw new Error(
-      `local voice HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`,
-    );
-  const body = (await res.json()) as {
+  if (res.status < 200 || res.status >= 300)
+    throw new Error(`local voice HTTP ${res.status}: ${res.text.slice(0, 300)}`);
+  const body = JSON.parse(res.text) as {
     audio_base64: string;
     alignment: Alignment;
   };

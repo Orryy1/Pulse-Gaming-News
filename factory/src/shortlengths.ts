@@ -34,6 +34,17 @@ export const SHORT_WORDS_PER_SECOND = 2.6;
 /** The narration cap every Short had before the lanes: under a minute with the end card. */
 export const SHORT_NARRATION_CAP_SECONDS = 58;
 
+/**
+ * The longest finished Short the render check passes: the narration cap plus the end card and a little padding, and
+ * never under the old 59 s. A lane allowed past the minute (WHY_TARGET_SECONDS 45-60 lets The Why narrate up to 65 s) must
+ * be judged by its own cap: on 2 Dec 2026 a 60.1 s Why (ep_20261202_5f3f4377) passed the voice step, then failed the
+ * fixed 59 s render check three times on the same voice and missed its 12:00 slot.
+ */
+export function shortQaMaxSeconds(capSeconds: number | undefined): number {
+  // The end card (TAIL_SECONDS, 1 s) plus half a second for frame rounding and audio padding in the probed length.
+  return Math.max(59, (capSeconds ?? SHORT_NARRATION_CAP_SECONDS) + 1.5);
+}
+
 /** One band, "45-60" (WHY_TARGET_SECONDS); undefined when it is not a usable band. */
 export function parseBand(raw: string): LengthBand | undefined {
   const m = raw.trim().match(/^(\d+)\s*-\s*(\d+)$/);

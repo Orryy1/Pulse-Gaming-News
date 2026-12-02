@@ -52,6 +52,9 @@ export function renderSponsorMediaKitHtml(input: SponsorKitInput): string {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta property="og:title" content="${esc(name)} &amp; Orr Media Network — Live Sponsor Media Kit" />
+  <meta property="og:description" content="Real-time multi-channel gaming, bedtime lore &amp; music audience telemetry across YouTube, Shorts, TikTok, Reels &amp; 24/7 Twitch Live." />
+  <meta property="og:type" content="website" />
   <title>${esc(name)} — Live Sponsor Media Kit</title>
   <style>
     :root { --bg:#090b10; --card:#121622; --accent:#ff3b5c; --accent2:#38bdf8; --text:#f3f4f6; --muted:#9ca3af; }
@@ -106,6 +109,30 @@ export function renderSponsorMediaKitHtml(input: SponsorKitInput): string {
         <h3>3. Multi-Platform Launch Week Blitz</h3>
         <p>Coordinated coverage across YouTube Shorts, TikTok, Instagram Reels, and Live Stream overlays during major game launches &amp; hardware drops.</p>
       </div>
+    </div>
+
+    <h2>Orr Media Network — Multi-Channel Bundles</h2>
+    <div class="pkgs">
+      <div class="card pkg">
+        <h3>Pulse Gaming (Daytime News &amp; Live)</h3>
+        <p>Breaking news Shorts, 15–45m documentaries, 24/7 launch-week live coverage, and global ES/PT-BR/DE/FR localised metadata.</p>
+      </div>
+      <div class="card pkg">
+        <h3>The Lodge Between Quests (Bedtime Lore)</h3>
+        <p>2-hour calm gaming lore documentaries (<a href="https://www.youtube.com/@LodgeBetweenQuests" style="color:#bae6fd">@LodgeBetweenQuests</a>) with ultra-long 35–60 min average session duration.</p>
+      </div>
+      <div class="card pkg">
+        <h3>Orryy Music &amp; Sleepy Empire</h3>
+        <p>High-frequency Scottish Bounce &amp; club music premieres (<a href="https://orryy.com" style="color:#bae6fd">orryy.com</a>) plus multi-niche long-form sleep documentaries.</p>
+      </div>
+    </div>
+
+    <h2>Brand Safety &amp; Production Standards</h2>
+    <div class="badges">
+      <span class="badge">100% Verified Sources &amp; Real Gameplay Proof</span>
+      <span class="badge">Multi-Pass Automated Visual &amp; Audio QA</span>
+      <span class="badge">OLED Cinema Grade · Apple Smart Crop</span>
+      <span class="badge">5-Language Global Discovery (EN/ES/PT-BR/DE/FR)</span>
     </div>
 
     <div class="cta">

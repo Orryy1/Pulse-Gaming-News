@@ -328,6 +328,53 @@ export function thinSourceProblem(
     : undefined;
 }
 
+const MAX_ARTICLE_HTML_BYTES = 1_500_000;
+
+/** Reads an HTML/text response with a strict byte ceiling so rogue PDFs/videos/streams can never OOM Node. */
+export async function readBoundedHtml(
+  res: Response,
+  maxBytes = MAX_ARTICLE_HTML_BYTES,
+): Promise<string> {
+  const ct = (res.headers.get("content-type") || "").toLowerCase();
+  if (
+    ct &&
+    !/text\/|html|xml|xhtml|json/i.test(ct) &&
+    /application\/|video\/|audio\/|image\//i.test(ct)
+  ) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error(`non-HTML content-type (${ct.slice(0, 60)})`);
+  }
+  const lenHeader = Number(res.headers.get("content-length") || 0);
+  if (Number.isFinite(lenHeader) && lenHeader > maxBytes) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error(`response too large (${lenHeader} bytes > ${maxBytes})`);
+  }
+  if (!res.body) {
+    return (await res.text()).slice(0, maxBytes);
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      if (total + value.byteLength > maxBytes) {
+        const remain = maxBytes - total;
+        if (remain > 0) chunks.push(value.subarray(0, remain));
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 export async function fetchArticle(
   url: string,
 ): Promise<ArticleText | undefined> {
@@ -348,7 +395,7 @@ export async function fetchArticle(
       15_000,
     );
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const html = await res.text();
+    const html = await readBoundedHtml(res);
     const art = extractArticle(html, url);
     return art.text.length > 200 ? art : undefined;
   } catch (err) {

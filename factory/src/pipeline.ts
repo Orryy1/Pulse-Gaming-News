@@ -614,6 +614,7 @@ import {
   lengthArm,
   lengthFormatOf,
   SHORT_NARRATION_CAP_SECONDS,
+  shortQaMaxSeconds,
   shortTarget,
   withLengthArm,
   withWhyTarget,
@@ -17117,7 +17118,13 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
     duration,
     ep.lane === "evergreen"
       ? { minSeconds: EVERGREEN_MIN_SECONDS, maxSeconds: 179 }
-      : undefined,
+      : // The lane's own narration cap, as the voice step used it (src/shortlengths.ts shortQaMaxSeconds).
+        {
+          minSeconds: 12,
+          maxSeconds: shortQaMaxSeconds(
+            shortTarget(lengthsFor(s.cfg, lengthArmFor(s.cfg, ep)), lengthFormatOf(ep))?.capSeconds,
+          ),
+        },
   );
   let vision: VisionQa | undefined;
   let times: number[] = [];

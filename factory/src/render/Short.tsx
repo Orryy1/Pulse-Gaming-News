@@ -77,6 +77,8 @@ import { lookTitleAt } from "./shortupgrades.ts";
 import { musicDipAt } from "./gamebed.ts";
 import { BoardMarks, BoardMode } from "./components/EvidenceStyle.tsx";
 import { LiveProofBadge } from "./components/LiveProofBadge.tsx";
+import { PressCollage } from "./components/PressCollage.tsx";
+import { planMotionSfxCues } from "./motionSfx.ts";
 
 /** Bare names are brand files in public/; anything else is a full URL. */
 /** Frames the new-look motif sting lasts after the hook (0.47s crisp frosted wipe, zero 1s blackout dip). */
@@ -1053,6 +1055,25 @@ export const Short: React.FC<ShortProps> = (props) => {
       })}
       {/* EVIDENCE_STYLE: the date cards, the case card and the red stamps, on their words (absent: nothing). */}
       {props.board ? <BoardMarks plan={props.board} musicSrc={props.musicSrc} /> : null}
+      {/* WAVE15 PRESS_COLLAGE: Vox-style animated press-clipping B-roll timed to citations. */}
+      {(props.pressCollages ?? []).map((pc, i) => {
+        const from = Math.max(0, Math.round(pc.start * fps));
+        const len = Math.max(15, Math.round(pc.seconds * fps));
+        return (
+          <Sequence key={`press${i}`} from={from} durationInFrames={len} layout="none">
+            <PressCollage
+              outlet={pc.outlet}
+              headline={pc.headline}
+              highlight={pc.highlight}
+              dateline={pc.dateline}
+              excerpt={pc.excerpt}
+              accent={accent}
+              layout="short"
+              frames={len}
+            />
+          </Sequence>
+        );
+      })}
       {(props.stamps ?? []).map((st, i) => (up.depthTypes ?? []).some((d) => d.stamp === i) ? null : (
         <Sequence
           key={`stamp${i}`}
@@ -1145,8 +1166,21 @@ export const Short: React.FC<ShortProps> = (props) => {
         </Sequence>
       ) : null}
 
-      {/* The soundscape (src/render/soundscape.ts): each sound plays out in full, a quarter lower under the voice. */}
-      {plan.sfx.map((cue, i) => (
+      {/* The soundscape (src/render/soundscape.ts) + Wave 17 motion-synced v4 SFX (src/render/motionSfx.ts). */}
+      {[
+        ...plan.sfx,
+        ...planMotionSfxCues({
+          fps,
+          durationInFrames,
+          existingCues: plan.sfx,
+          pressCollages: props.pressCollages,
+          showLiveProofBadge: Boolean(props.ownWork && !props.mascot),
+          cameraMoveFrames: (plan.craft?.moves ?? []).map((m) => Math.round(m.at * fps)),
+          statCardFrames: props.segments
+            .filter((s) => s.visual && ["stat", "score", "price", "compare", "bar"].includes(s.visual.kind))
+            .map((s) => Math.round(s.start * fps)),
+        }),
+      ].map((cue, i) => (
         <Sequence
           key={`sfx${i}`}
           from={cue.frame}

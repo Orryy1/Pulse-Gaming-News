@@ -42,6 +42,24 @@ import {
 } from "./discovery/demandGate.ts";
 import { renderSponsorMediaKitHtml } from "./site/sponsorKit.ts";
 import { runDiskHygiene } from "./lib/diskHygiene.ts";
+import {
+  readAutoLocalizeLedger,
+  runAutoLocalizeJob,
+} from "./youtube/autoLocalize.ts";
+import {
+  readMegaCompilations,
+  runMegaCompilationJob,
+} from "./analytics/megaCompilation.ts";
+import {
+  readWinningPatterns,
+  runWinningPatternsJob,
+} from "./analytics/winningPatterns.ts";
+import {
+  readLiveArchiveYppPlan,
+  runLiveArchiveYppJob,
+} from "./youtube/liveArchiveOptimizer.ts";
+import { runWeeklyMegaCompilationJob } from "./analytics/megaCompilationJob.ts";
+import { runPackagingRescueJob as runVelocityPackagingRescueJob } from "./analytics/packagingRescue.ts";
 
 /** Module-level quota-aware scheduler populated by main() for /admin/jobs telemetry. */
 let frontierScheduler: JobScheduler | undefined;
@@ -1154,6 +1172,42 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
         .end(renderSponsorMediaKitHtml({ northStar, series, dubs }));
       return;
     }
+    if (url.pathname === "/sponsors.json" && req.method === "GET") {
+      const [northStar, series, dubs, compilations] = await Promise.all([
+        computeNorthStarScorecard(db, { dataDir: cfg.dataDir }),
+        readSeriesMomentum(cfg.dataDir),
+        readDubQueue(cfg.dataDir),
+        readMegaCompilations(cfg.dataDir),
+      ]);
+      res
+        .writeHead(200, {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "public, max-age=300",
+        })
+        .end(
+          JSON.stringify({
+            network: "Orr Media Network",
+            updatedAt: northStar.generatedAt,
+            channels: [
+              { name: "Pulse Gaming", niche: "Gaming News, Docs & 24/7 Live", languages: ["en", "es", "pt-BR", "de", "fr"] },
+              { name: "The Lodge Between Quests", handle: "@LodgeBetweenQuests", niche: "2-Hour Bedtime Gaming Lore" },
+              { name: "Orryy", url: "https://orryy.com", niche: "Scottish Bounce & Club Music" },
+              { name: "Sleepy Empire & Sounds of Scotland", niche: "Long-Form Sleep & Ambient" },
+            ],
+            pulseGaming: {
+              longPublished7d: northStar.kpis.longPublished7d,
+              shortsPublished7d: northStar.kpis.shortsPublished7d,
+              watchHours365d: northStar.kpis.watchHours365d,
+              shortsHours365d: northStar.kpis.shortsHours365d,
+              publicLiveArchives: northStar.kpis.publicLiveArchives,
+              activeDubs: dubs.eligibleCount,
+              topFranchises: series.franchises.slice(0, 6).map((f) => ({ franchise: f.franchise, momentumRatio: f.momentumRatio })),
+              megaCompilationBlueprints: compilations.candidates.length,
+            },
+          }),
+        );
+      return;
+    }
     if (url.pathname === "/admin/demand-gate" && req.method === "GET") {
       if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
       const topic = url.searchParams.get("topic")?.trim();
@@ -1246,6 +1300,34 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
       if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
       res.writeHead(200, { "content-type": "application/json" }).end(
         JSON.stringify({ ok: true, ...(await readCommentDemand(cfg.dataDir)) }),
+      );
+      return;
+    }
+    if (url.pathname === "/admin/auto-localize" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ ok: true, ...(await readAutoLocalizeLedger(cfg.dataDir)) }),
+      );
+      return;
+    }
+    if (url.pathname === "/admin/mega-compilations" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ ok: true, ...(await readMegaCompilations(cfg.dataDir)) }),
+      );
+      return;
+    }
+    if (url.pathname === "/admin/winning-patterns" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ ok: true, ...(await readWinningPatterns(cfg.dataDir)) }),
+      );
+      return;
+    }
+    if (url.pathname === "/admin/live-archives-ypp" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ ok: true, ...(await readLiveArchiveYppPlan(cfg.dataDir)) }),
       );
       return;
     }
@@ -3250,6 +3332,84 @@ async function main(): Promise<void> {
         notify: async (content) => {
           await services.notify({ level: "info", content });
         },
+      });
+    },
+  });
+  frontierScheduler.register({
+    name: "auto-localize-youtube",
+    tier: "core",
+    intervalMs: 6 * 3600_000,
+    initialDelayMs: 9 * 60_000,
+    run: async () => {
+      await runAutoLocalizeJob({
+        db,
+        dataDir: cfg.dataDir,
+        llm: services.llm,
+        apply: process.env.AUTO_LOCALIZE === "true",
+        getToken: () => accessToken(db, oauthConfig(cfg)),
+      });
+    },
+  });
+  frontierScheduler.register({
+    name: "ypp-mega-compilations",
+    tier: "core",
+    intervalMs: 12 * 3600_000,
+    initialDelayMs: 8 * 60_000,
+    run: async () => {
+      await runMegaCompilationJob({ db, dataDir: cfg.dataDir });
+    },
+  });
+  frontierScheduler.register({
+    name: "winning-patterns-dna",
+    tier: "core",
+    intervalMs: 12 * 3600_000,
+    initialDelayMs: 10 * 60_000,
+    run: async () => {
+      await runWinningPatternsJob({ db, dataDir: cfg.dataDir });
+    },
+  });
+  frontierScheduler.register({
+    name: "live-archives-ypp-plan",
+    tier: "core",
+    intervalMs: 6 * 3600_000,
+    initialDelayMs: 11 * 60_000,
+    run: async () => {
+      await runLiveArchiveYppJob({
+        dataDir: cfg.dataDir,
+        yt: services.youtube(),
+        apply: process.env.AUTO_OPTIMIZE_LIVE_ARCHIVES === "true",
+      });
+    },
+  });
+  frontierScheduler.register({
+    name: "weekly-mega-compilation-render",
+    tier: "core",
+    intervalMs: 24 * 3600_000,
+    initialDelayMs: 25 * 60_000,
+    run: async () => {
+      await runWeeklyMegaCompilationJob({
+        dataDir: cfg.dataDir,
+        episodeDir: (id) => episodeDir(cfg, id),
+        enabled: process.env.AUTO_MEGA_COMPILATIONS === "true",
+        upload: process.env.AUTO_UPLOAD_MEGA_COMPILATIONS === "true",
+        yt: services.youtube(),
+        notify: async (content) => {
+          await services.notify({ level: "info", content });
+        },
+      });
+    },
+  });
+  frontierScheduler.register({
+    name: "packaging-rescue-4h",
+    tier: "core",
+    intervalMs: 4 * 3600_000,
+    initialDelayMs: 14 * 60_000,
+    run: async () => {
+      await runVelocityPackagingRescueJob({
+        db,
+        dataDir: cfg.dataDir,
+        apply: process.env.AUTO_PACKAGING_RESCUE === "true",
+        getToken: () => accessToken(db, oauthConfig(cfg)),
       });
     },
   });

@@ -1,0 +1,13 @@
+{
+  "source": "procedural-numpy-dsp",
+  "license": "CC0 / Orr Media Network original synthesis",
+  "sample_rate": 48000,
+  "files": [
+    "paper-snap.mp3",
+    "marker-sweep.mp3",
+    "glass-pop.mp3",
+    "camera-whoosh.mp3",
+    "sub-drop.mp3",
+    "counter-shimmer.mp3"
+  ]
+}

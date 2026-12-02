@@ -185,8 +185,17 @@ export function siteOf(
     const m = line.match(/([\w.-]+)\.(?:ts|mts|js|mjs|tsx):\d+:\d+/);
     if (!m) continue;
     const name = m[1]!;
-    // maxplan sits between a caller and this router when CLAUDE_VIA_MAX is on: the caller is the site, not it.
-    if (name === "codex" || name === "llm" || name === "codex.test" || name === "maxplan") continue;
+    // maxplan, localFirstRouter, localLlm and voicetags sit between a caller and this router: the caller is the site, not them.
+    if (
+      name === "codex" ||
+      name === "llm" ||
+      name === "codex.test" ||
+      name === "maxplan" ||
+      name === "localFirstRouter" ||
+      name === "localLlm" ||
+      name === "voicetags"
+    )
+      continue;
     return name;
   }
   return "unknown";

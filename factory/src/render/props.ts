@@ -100,7 +100,20 @@ export type ShortProps = {
   upgrades?: import("./shortupgrades.ts").ShortUpgrades;
   /** EVIDENCE_STYLE (src/evidencestyle.ts): the evidence board's cards, stamps and board windows. Absent: as before. */
   board?: import("./evidenceboard.ts").EvidenceBoardPlan;
+  /** WAVE15 PRESS_COLLAGE: optional Vox-style animated press-clipping B-roll overlays timed to citations. */
+  pressCollages?: ShortPressCollage[];
 };
+
+/** A timed Vox-style animated press-clipping card on the Short's timeline (src/render/components/PressCollage.tsx). */
+export interface ShortPressCollage {
+  start: number;
+  seconds: number;
+  outlet: string;
+  headline: string;
+  highlight?: string;
+  dateline?: string;
+  excerpt?: string;
+}
 
 /** A character quote's clip on the Short's timeline (src/render/components/QuoteMoment.tsx). */
 export interface ShortQuote {

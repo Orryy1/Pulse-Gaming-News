@@ -43,11 +43,15 @@ export const LiveProofBadge: React.FC<LiveProofBadgeProps> = ({
         display: "inline-flex",
         alignItems: "center",
         gap: 10,
-        padding: format === "short" ? "8px 16px" : "8px 18px",
+        padding: format === "short" ? "9px 18px" : "9px 20px",
         borderRadius: 999,
-        background: "rgba(12, 14, 20, 0.82)",
-        border: "1.5px solid rgba(255, 59, 92, 0.65)",
-        boxShadow: "0 4px 18px rgba(0, 0, 0, 0.55), 0 0 14px rgba(255, 59, 92, 0.22)",
+        background:
+          "linear-gradient(135deg, rgba(16, 20, 30, 0.74) 0%, rgba(10, 12, 18, 0.62) 100%)",
+        backdropFilter: "blur(12px)",
+        WebkitBackdropFilter: "blur(12px)",
+        border: "1.5px solid rgba(255, 59, 92, 0.72)",
+        boxShadow:
+          "0 6px 24px rgba(0, 0, 0, 0.52), 0 0 18px rgba(255, 59, 92, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.16)",
         pointerEvents: "none",
       }}
     >

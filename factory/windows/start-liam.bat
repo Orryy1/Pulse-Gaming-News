@@ -17,4 +17,4 @@ if not exist venv\Scripts\activate.bat (
 )
 call venv\Scripts\activate.bat
 if not exist logs mkdir logs
-python -m uvicorn server:app --host 127.0.0.1 --port %PORT% --log-level info >> "logs\server_%PORT%.log" 2>&1
+python -m uvicorn server:app --host 0.0.0.0 --port %PORT% --log-level info >> "logs\server_%PORT%.log" 2>&1

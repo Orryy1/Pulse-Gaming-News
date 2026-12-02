@@ -32,7 +32,7 @@ import {
   type ShortLayout,
   type Span,
 } from "../render/cleanframe.ts";
-import { cardWindow } from "../render/shortcraft.ts";
+import { cardWindow, refitCards } from "../render/shortcraft.ts";
 import { isEntryCard } from "../render/rankcard.ts";
 import { keyTime } from "../render/longplan.ts";
 import { wrapText } from "../render/components/packs/fit.ts";
@@ -143,6 +143,8 @@ export interface ShortGfxInput {
     "fps" | "totalFrames" | "tailFrames" | "shelf" | "craft"
   >;
   stamps: Array<{ at: number; text: string; sub?: string }>;
+  /** The year the Short is made, as the renderer reads it (renderDate). */
+  madeYear?: number;
   /** The script's stamp text as written, before the 14-letter cut (for the fit check). */
   stampWritten?: string;
   clean: boolean;
@@ -1122,7 +1124,8 @@ function trimmed(v: Visual, wordsAllowed: number): Visual | undefined {
   if (n() <= wordsAllowed) return out;
   if (
     out.secondary &&
-    !["versus", "compare", "price", "score"].includes(out.kind)
+    // A report keeps its outlet and a quote its speaker: without them a claim reads as plain fact.
+    !["versus", "compare", "price", "score", "report", "quote"].includes(out.kind)
   )
     out.secondary = "";
   // A list or comparison needs two rows to be one; any other card can stand on its figure or name alone.
@@ -1354,6 +1357,12 @@ export function fixShortGraphics(input: ShortGfxInput): GfxFixResult {
         );
     }
   }
+  // A look chosen for the full words may not draw the cut ones: that card goes back to the house card.
+  if (craft)
+    craft = {
+      ...craft,
+      cards: refitCards(segs, craft.cards, input.madeYear ?? 2026),
+    };
   // 3. Shelf strips nobody can read in the stretch they are left go.
   const mid = auditShortGraphics({
     ...input,

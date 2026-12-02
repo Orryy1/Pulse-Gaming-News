@@ -16817,6 +16817,7 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
     people: people.map((p) => ({ name: p.name, src: p.file, credit: p.credit, at: p.at })),
     tracklist,
     mentions,
+    madeYear: s.now().getUTCFullYear(),
   });
   const gated = await graphicsGateShort(s, ep.id, gfxIn(), assets.gfxMuted ?? []);
   if (gated) {

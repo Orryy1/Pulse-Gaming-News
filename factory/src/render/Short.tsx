@@ -57,7 +57,7 @@ import { V_STYLES, V_STYLES_CORE } from "./components/vertical/index.ts";
 import { VBOX, type VStyle } from "./components/vertical/types.ts";
 import { storyYearOf } from "./components/vertical/pulse/map.ts";
 import { VFiller, VFreezeLabel } from "./components/vertical/craft.tsx";
-import { HOUSE, SHORT_TRACK_FRAMES, spanWindow } from "./shortcraft.ts";
+import { HOUSE, SHORT_TRACK_FRAMES, cardData, spanWindow } from "./shortcraft.ts";
 import { arbitrate, keptSpan, OPENING_LABEL_FRAMES, overlaySpans, shortLayout, yieldingSpans } from "./cleanframe.ts";
 import { lowerLineSize, silenceDipAt } from "./untemplate.ts";
 import { peopleGroups } from "./people.ts";
@@ -932,7 +932,7 @@ export const Short: React.FC<ShortProps> = (props) => {
                   .filter((w) => w.start >= cardAt(i)!.from / fps - 0.05 && w.start < (cardAt(i)!.from + cardAt(i)!.len) / fps)
                   .map((w) => ({ text: w.text, start: w.start - cardAt(i)!.from / fps, end: w.end - cardAt(i)!.from / fps }))}
               />
-            ) : vstyleOf.get(i) ? (
+            ) : vstyleOf.get(i) && cardData(s) ? (
               <div
                 style={
                   vstyleOf.get(i)!.frame === "full"
@@ -947,14 +947,8 @@ export const Short: React.FC<ShortProps> = (props) => {
                 }
               >
                 {React.createElement(vstyleOf.get(i)!.component, {
-                  v: {
-                    kind: s.visual!.kind,
-                    primary: s.visual!.primary,
-                    secondary: s.visual!.secondary,
-                    items: s.visual!.items ?? [],
-                    date_to: s.visual!.date_to,
-                    region: s.visual!.region,
-                  },
+                  // The same data the look was fitted on: a dated timeline's rows are made from its dates.
+                  v: cardData(s)!,
                   storyYear: storyYearOf(
                     { kind: s.visual!.kind, primary: s.visual!.primary, secondary: s.visual!.secondary, items: [] },
                     madeYear,

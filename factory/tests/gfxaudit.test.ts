@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { countUp } from "../src/render/countup.ts";
 import { buildSegments, type SegmentInput } from "../src/render/timeline.ts";
-import { cardWindow } from "../src/render/shortcraft.ts";
+import { HOUSE, cardData, cardWindow, fittingCards, refitCards } from "../src/render/shortcraft.ts";
 import {
   arbitrate,
   overlaySpans,
@@ -200,6 +201,69 @@ test("a word moment that adds something keeps its place; the card is held or tri
     );
   for (const f of fixed.fixes.filter((x) => x.key === "card1"))
     assert.ok(["hold", "move", "trim", "drop"].includes(f.action));
+});
+
+test("a card whose look needs the words the audit cut goes back to the house card, never an empty frame", () => {
+  // 2 Dec: the Monster Hunter Short (6D-OZwwzNLg) drew an empty black ILLUSTRATION panel for 2 s.
+  const inputs: SegmentInput[] = [
+    HOOK,
+    {
+      kind: "beat",
+      text: "Walking away put Japan at risk, where each game could count on three to four million sales there each time out.",
+      visual: {
+        kind: "stat",
+        primary: "3-4 million",
+        secondary: "Sales Capcom could count on in Japan",
+      },
+    },
+    {
+      kind: "beat",
+      text: "So Capcom went where Western players already were, with one worldwide launch.",
+      visual: { kind: "title", primary: "One worldwide launch", secondary: "" },
+    },
+    LOOP,
+  ];
+  const base = shortOf(inputs);
+  const look = "Pulse/StoreSales";
+  const y = 2026;
+  const fits = (s: ShortGfxInput["segments"][number]) =>
+    fittingCards(cardData(s)!, y).includes(look);
+  assert.ok(fits(base.segments[1]!), "the look fits the full words");
+  const input: ShortGfxInput = {
+    ...base,
+    madeYear: y,
+    plan: {
+      ...base.plan,
+      craft: {
+        version: 1,
+        cards: [{ segment: 1, look }],
+        photos: [],
+        fillers: [],
+        moves: [],
+      },
+    },
+  };
+  const fixed = fixShortGraphics(input);
+  const card = fixed.craft!.cards[0]!;
+  assert.ok(
+    fixed.fixes.some((x) => x.key === "card1" && x.action === "trim"),
+    `the case is the trimmed one: ${JSON.stringify(fixed.fixes)}`,
+  );
+  assert.equal(fits(fixed.segments[1]!), false, "the cut words no longer fit");
+  assert.equal(card.look, HOUSE);
+  assert.equal(input.plan.craft!.cards[0]!.look, look, "the input is untouched");
+  // A card that still fits keeps its look; one whose card was dropped or muted loses it.
+  const cards = input.plan.craft!.cards;
+  assert.equal(refitCards(base.segments, cards, y)[0]!.look, look);
+  const gone = base.segments.map((s, i) => (i === 1 ? { ...s, visual: undefined } : s));
+  assert.equal(refitCards(gone, cards, y)[0]!.look, HOUSE);
+  // Every look a beat is offered still fits it afterwards, a dated timeline's included (its rows come from its dates).
+  const dated = {
+    ...base.segments[1]!,
+    visual: { kind: "timeline", primary: "Delayed", secondary: "", date_from: "2025-11-19", date_to: "2026-11-19" } as never,
+  };
+  for (const l of fittingCards(cardData(dated)!, y))
+    assert.equal(refitCards([dated], [{ segment: 0, look: l }], y)[0]!.look, l);
 });
 
 test("the renderer draws a card exactly where the audit put it", () => {
@@ -497,4 +561,11 @@ test("a card the frame check faulted is not drawn again, its line's explainer in
   const unmuted = await graphicsGateShort({ db, cfg }, "ep_n", input, []);
   assert.ok(unmuted!.segments[1]!.explainer, "nothing faulted: the explainer stays");
   await db.close();
+});
+
+test("a range or a pair never counts up through false figures", () => {
+  for (const whole of ["3-4 million", "3–4 MILLION", "2 to 3 hours", "10/10", "$20-$30"]) assert.equal(countUp(whole, 0.3), whole);
+  assert.equal(countUp("1,000 players", 0.5), "500 players");
+  assert.equal(countUp("$80", 0.5), "$40");
+  assert.equal(countUp("2026", 0.5), "2026");
 });

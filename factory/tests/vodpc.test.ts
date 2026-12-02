@@ -5,7 +5,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { FFMPEG } from "../src/lib/bin.ts";
 import { tmpDir } from "./helpers.ts";
+import { archivedPlaces, cutCommand, driveFailed, sshArchivedClips, sshToFile } from "../src/vodindex/archiveclips.ts";
 import {
   STREAM_CAPTURE,
   sourceByChannel,
@@ -44,6 +48,7 @@ import {
 } from "../src/vodindex/remote.ts";
 import {
   ownStreamClips,
+  pickRecordings,
   permittedStreamProvenance,
   recordingsOf,
 } from "../src/semantic/hook.ts";
@@ -314,7 +319,7 @@ test("serve and remote: the Mac lists, copies and scores the PC's ready recordin
     JSON.stringify(tagsOf([tag(0, 20)])),
   );
   const ctx: VodServeContext = {
-    ...vodServeContext({}, { model: "m" }),
+    ...vodServeContext({ VOD_ROOT: dir }, { model: "m" }),
     dataDir: dir,
     clipDir: path.join(dir, "clips"),
     sources: vodSources({}),
@@ -705,7 +710,7 @@ test("serve: no new clip is cut when the drive is at its floor; the Mac is told 
   await fs.writeFile(rec, "x");
   await saveVodIndex(dir, vod(rec));
   const ctx: VodServeContext = {
-    ...vodServeContext({}, { model: "m" }),
+    ...vodServeContext({ VOD_ROOT: dir }, { model: "m" }),
     dataDir: dir,
     clipDir: path.join(dir, "clips"),
     sources: vodSources({}),
@@ -744,4 +749,149 @@ test("review fixes: a PC copy in use stays for the next run; stretch-mode indexe
   wordsFromTags(v, t);
   assert.equal(vodReady(v, t), true);
   assert.equal(vodIndexReady(v), true);
+});
+
+// 2 Dec 2026: recordings moved to the Mac's USB drive stay usable (src/vodindex/archiveclips.ts).
+test("archived recordings: where they went is read from the log, never outside the drive", () => {
+  const line = (file: string, action: string, remote?: string) => JSON.stringify({ file, action, ...(remote ? { remote } : {}) });
+  const places = archivedPlaces(
+    [
+      line("D:\\v\\a [v1].mp4", "kept"),
+      line("D:\\v\\a [v1].mp4", "archived", "/Volumes/Storage/T/a [v1].mp4"),
+      line("D:\\v\\b [v2].mp4", "already", "/Volumes/Storage/T/b [v2].mp4"),
+      line("D:\\v\\c [v3].mp4", "archived", "/etc/passwd"),
+      line("D:\\v\\d [v4].mp4", "archived", "/Volumes/Storage/../x"),
+      "not json",
+    ].join("\n"),
+    "/Volumes/Storage",
+  );
+  assert.deepEqual([...places], [["a [v1].mp4", "/Volumes/Storage/T/a [v1].mp4"], ["b [v2].mp4", "/Volumes/Storage/T/b [v2].mp4"]]);
+  assert.ok(driveFailed("ssh exit 255: closed") && driveFailed("ssh exit 1: Input/output error"));
+  assert.ok(!driveFailed("ssh exit 1: No such file or directory"));
+  assert.ok(!driveFailed("ssh exit 1: /Volumes/Storage/T/spawn camping.mp4: No such file or directory"));
+  const cmd = cutCommand("/opt/homebrew/bin/ffmpeg", "/Volumes/Storage/T/it's $(x) [v1].mp4", 600, 608);
+  assert.ok(cmd.startsWith("test -d '/Volumes/Storage' && [ "));
+  assert.match(cmd, /-ss 600\.00 -i '\/Volumes\/Storage\/T\/it'"'"'s \$\(x\) \[v1\]\.mp4' -t 8\.00 -an /);
+});
+
+test("archived recordings: listed and cut on the Mac; after a failed cut the drive rests for ten minutes", async () => {
+  const dir = await tmpDir();
+  const gone = path.join(dir, "gone [v1].mp4");
+  await saveVodIndex(dir, vod(gone));
+  await fs.writeFile(path.join(vodIndexDir(dir, "v1"), "tags.json"), JSON.stringify(tagsOf([tag(0, 20), tag(30, 50)])));
+  await fs.writeFile(
+    path.join(dir, "archive.log"),
+    JSON.stringify({ file: gone, action: "archived", remote: "/Volumes/Storage/T/gone [v1].mp4" }) + "\n",
+  );
+  let clock = 0;
+  let fail = false;
+  const ran: string[] = [];
+  const env = { VOD_ROOT: dir };
+  const ctx: VodServeContext = {
+    ...vodServeContext({ VOD_ROOT: dir }, { model: "m" }),
+    dataDir: dir,
+    clipDir: path.join(dir, "clips"),
+    sources: vodSources({}),
+    room: async () => ({ ok: true }),
+    archived: sshArchivedClips(env, {
+      now: () => clock,
+      run: async (_host, command, dest) => {
+        ran.push(command);
+        if (fail) throw new Error("the Mac's archive drive did not answer in time");
+        // A real short video, as the Mac would send.
+        await promisify(execFile)(FFMPEG, ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=d=3:s=320x180:r=60", "-c:v", "libx264", "-t", "3", "-f", "nut", dest]);
+      },
+    }),
+  };
+  const srv = await serveVods(ctx);
+  const ids = async () => ((await (await fetch(`${srv.base}/vod/list`)).json()) as Array<{ vodId: string }>).map((l) => l.vodId);
+  try {
+    assert.deepEqual(await ids(), ["v1"]);
+    const res = await fetch(`${srv.base}/vod/clip?vod=v1&from=2&to=5`);
+    assert.equal(res.status, 200);
+    const buf = Buffer.from(await res.arrayBuffer());
+    assert.equal(buf.subarray(4, 8).toString(), "ftyp");
+    assert.match(ran[0]!, /-ss 2\.00 .*gone \[v1\]\.mp4' -t 3\.00/);
+    // The cached clip needs no second cut, and no work file is left.
+    assert.equal((await fetch(`${srv.base}/vod/clip?vod=v1&from=2&to=5`)).status, 200);
+    assert.equal(ran.length, 1);
+    assert.equal((await fs.readdir(ctx.clipDir)).length, 1);
+    fail = true;
+    assert.equal((await fetch(`${srv.base}/vod/clip?vod=v1&from=6&to=9`)).status, 503);
+    assert.deepEqual(await ids(), ["v1"]);
+    // Resting: refused without another call to the Mac.
+    assert.equal((await fetch(`${srv.base}/vod/clip?vod=v1&from=6&to=9`)).status, 503);
+    assert.equal(ran.length, 2);
+    fail = false;
+    clock = 11 * 60_000;
+    assert.equal((await fetch(`${srv.base}/vod/clip?vod=v1&from=6&to=9`)).status, 200);
+    assert.equal((await fs.readdir(ctx.clipDir)).length, 2);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("a short clip from the archive drive is refused, not kept", async () => {
+  const dir = await tmpDir();
+  const gone = path.join(dir, "gone [v1].mp4");
+  await saveVodIndex(dir, vod(gone));
+  await fs.writeFile(path.join(dir, "archive.log"), JSON.stringify({ file: gone, action: "already", remote: "/Volumes/Storage/T/gone [v1].mp4" }));
+  let seconds = "1";
+  let ran = 0;
+  const ctx: VodServeContext = {
+    ...vodServeContext({ VOD_ROOT: dir }, { model: "m" }),
+    dataDir: dir,
+    clipDir: path.join(dir, "clips"),
+    room: async () => ({ ok: true }),
+    archived: sshArchivedClips({ VOD_ROOT: dir }, {
+      run: async (_h, _c, dest) => {
+        ran++;
+        if (ran === 3) throw new Error("ssh exit 1: No such file or directory");
+        await promisify(execFile)(FFMPEG, ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=d=9:s=320x180", "-c:v", "libx264", "-t", seconds, "-f", "nut", dest]);
+      },
+    }),
+  };
+  const srv = await serveVods(ctx);
+  const get = async (q: string) => (await fetch(`${srv.base}/vod/clip?vod=v1&${q}`)).status;
+  try {
+    assert.equal(await get("from=0&to=4"), 503);
+    assert.deepEqual(await fs.readdir(ctx.clipDir), []);
+    // The drive itself is fine: the next ask is made.
+    seconds = "4";
+    assert.equal(await get("from=0&to=4"), 200);
+    // A recording missing from the drive rests by itself.
+    assert.equal(await get("from=5&to=9"), 503);
+    assert.equal(await get("from=10&to=14"), 503);
+    assert.equal(ran, 3);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("the ssh copy: whole output, a failing command and a hung one", async () => {
+  const dir = await tmpDir();
+  const run = (js: string, timeoutMs = 10_000) =>
+    sshToFile("h", "c", path.join(dir, "out"), { bin: process.execPath, args: ["-e", js], timeoutMs });
+  await run("process.stdout.write(Buffer.alloc(3e6, 7))");
+  assert.equal((await fs.stat(path.join(dir, "out"))).size, 3e6);
+  await assert.rejects(run("process.stdout.write('part');console.error('Input/output error');process.exitCode=1"), /ssh exit 1: Input\/output error/);
+  await assert.rejects(run("process.stdout.write('part');setTimeout(()=>{},60000)", 1500), /did not answer in time/);
+  await assert.rejects(sshToFile("h", "c", path.join(dir, "out"), { bin: path.join(dir, "no-ssh"), args: [] }), /ENOENT/);
+});
+
+test("the recordings searched: other channels keep places and stubs give theirs up", () => {
+  const rec = (channel: string, duration: number, id: number) => ({ channel, duration, id });
+  const isOwn = (v: { channel?: string }) => v.channel === "tinotv";
+  const own = Array.from({ length: 20 }, (_, i) => rec("tinotv", i < 2 ? 60 : 7200, i));
+  const others = Array.from({ length: 9 }, (_, i) => rec("spencey96", 3600, 100 + i));
+  const picked = pickRecordings([...own, ...others], isOwn);
+  assert.equal(picked.length, 18);
+  assert.deepEqual(picked.filter((v) => !isOwn(v)).map((v) => v.id), [100, 101, 102, 103, 104, 105]);
+  assert.deepEqual(picked.filter(isOwn).map((v) => v.id), [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+  // Eight long and four stubs of the owner's, nine of another's: every long one in, one stub with the last place.
+  const real = [...Array.from({ length: 12 }, (_, i) => rec("tinotv", i < 8 ? 7200 : 60, i)), ...others];
+  assert.deepEqual(pickRecordings(real, isOwn).map((v) => v.id), [0, 1, 2, 3, 4, 5, 6, 7, 8, ...others.map((v) => v.id)]);
+  // Few of the owner's: the others fill the rest. Under the cap: all, in order.
+  assert.equal(pickRecordings([...own.slice(0, 3), ...others, ...others.map((v) => ({ ...v }))], isOwn).filter((v) => !isOwn(v)).length, 17);
+  assert.deepEqual(pickRecordings([...own.slice(0, 3), ...others], isOwn).length, 12);
 });

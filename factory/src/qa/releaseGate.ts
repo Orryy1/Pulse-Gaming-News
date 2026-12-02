@@ -277,6 +277,9 @@ export const GateBatchSchema = z.object({
   ),
 });
 
+/** The most unscored shots asked about a second time: two batches, or a quarter of a long video's shots. */
+const retryCap = (shots: number) => Math.max(2 * GATE_BATCH, Math.floor(shots / 4));
+
 /** The text the model reads for one shot. */
 export function shotLine(n: number, s: GateShot): string {
   return `Frame ${n}: ${mmss(s.start)} to ${mmss(s.end)}${s.chapter ? `, chapter "${s.chapter}"` : ""}. Narration: "${s.words}"`;
@@ -285,6 +288,9 @@ export function shotLine(n: number, s: GateShot): string {
 /**
  * Scores the shots in batches of GATE_BATCH on the mid tier. `frame` turns a shot into a JPEG file. A batch
  * whose call fails is left unscored and the run goes on; the caller decides what too many unscored shots mean.
+ * Shots left without a score are asked about once more at the end, stopping at the first call that fails again, so a
+ * model that is down costs at most one more call: on 2 Dec 2026 one call timing out threw away a whole Short's review
+ * and rendered it again, twice.
  */
 export async function scoreShots(
   shots: GateShot[],
@@ -298,22 +304,18 @@ export async function scoreShots(
     kind?: string;
   },
 ): Promise<ScoredShot[]> {
-  const out: ScoredShot[] = [];
+  const found = new Map<GateShot, { score: number; reason: string }>();
   // The PC vision relay is down and the paid fallback off: the rest are left unscored without asking again.
   let paused = false;
-  for (let k = 0; k < shots.length; k += GATE_BATCH) {
-    const batch = shots.slice(k, k + GATE_BATCH);
-    if (paused) {
-      for (const s of batch)
-        out.push({ ...s, score: undefined, reason: "not scored" });
-      continue;
-    }
+  const sequenceFor = (s: GateShot) => (needsSequence(s) ? deps.sequence : undefined);
+  const asked = new Set<GateShot>();
+  /** Scores one batch; whether the call answered at all. */
+  const ask = async (batch: GateShot[]): Promise<boolean> => {
+    for (const s of batch) asked.add(s);
     const content: LlmContent = [];
-    const files: string[] = [];
     for (const [i, s] of batch.entries()) {
-      const sequence = deps.sequence && needsSequence(s) ? deps.sequence : undefined;
+      const sequence = sequenceFor(s);
       const file = await (sequence ?? deps.frame)(s);
-      files.push(file);
       content.push({ type: "text", text: `Frame ${i + 1} of ${batch.length}` +
         (sequence ? ". Three samples of this shot in playback order, left to right. Inspect the initial state, action and outcome. Contradicted order or numbers score 0. If the claimed change is not visible, score at most 1. Give one score for the shot." : "") });
       content.push({
@@ -350,15 +352,34 @@ export async function scoreShots(
     );
     for (const [i, s] of batch.entries()) {
       const f = byFrame.get(i + 1);
-      out.push({
-        ...s,
-        evidence: deps.sequence && needsSequence(s) ? "sequence" : "frame",
-        score: f ? Math.max(0, Math.min(3, Math.round(f.score))) : undefined,
-        reason: f ? f.reason.slice(0, 200) : "not scored",
-      });
+      if (f) found.set(s, f);
+    }
+    return Boolean(r);
+  };
+  for (let k = 0; k < shots.length && !paused; k += GATE_BATCH)
+    await ask(shots.slice(k, k + GATE_BATCH));
+  const missing = shots.filter((s) => !found.has(s));
+  // Nothing answered over several calls: the model is down. A single call proves nothing, so that one is asked again.
+  const worthAsking = found.size > 0 || shots.length <= GATE_BATCH;
+  if (missing.length && missing.length <= retryCap(shots.length) && worthAsking && !paused) {
+    log("info", "release gate asking again about unscored shots", { missing: missing.length, shots: shots.length });
+    try {
+      for (let k = 0; k < missing.length && !paused; k += GATE_BATCH)
+        if (!(await ask(missing.slice(k, k + GATE_BATCH)))) break;
+    } catch (err) {
+      // A frame that won't extract again must not lose the scores already in.
+      log("warn", "release gate second ask failed", { error: errorMessage(err) });
     }
   }
-  return out;
+  return shots.map((s) => {
+    const f = found.get(s);
+    return {
+      ...s,
+      ...(asked.has(s) ? { evidence: sequenceFor(s) ? ("sequence" as const) : ("frame" as const) } : {}),
+      score: f ? Math.max(0, Math.min(3, Math.round(f.score))) : undefined,
+      reason: f ? f.reason.slice(0, 200) : "not scored",
+    };
+  });
 }
 
 export function needsSequence(shot: GateShot): boolean {

@@ -279,6 +279,26 @@ export function fittingCards(v: VGfxProps["v"], storyYear: number): string[] {
   return out;
 }
 
+/**
+ * The cards after the graphics audit cut words off some beats or dropped their cards: a look that can no longer draw
+ * its beat goes back to the house card. Each look was chosen for the uncut words, and a look drawn without the words
+ * it needs is an empty frame (2 Dec: a shop sales card that lost its caption sat black for 2 s in a published Short).
+ */
+export function refitCards(
+  segments: Segment[],
+  cards: CraftCard[],
+  madeYear: number,
+): CraftCard[] {
+  return cards.map((c) => {
+    if (c.look === HOUSE) return c;
+    const s = segments[c.segment];
+    const v = s && cardData(s);
+    return v && fittingCards(v, storyYearOf(v, madeYear)).includes(c.look)
+      ? c
+      : { ...c, look: HOUSE };
+  });
+}
+
 export const isFull = (look: string) => V_STYLES[look]?.frame === "full";
 
 /**

@@ -10,6 +10,7 @@ import { leadFrames, LEVEL, SFX, sfxFile } from "./soundscape.ts";
 import type { Word } from "../voice/elevenlabs.ts";
 import type { Segment } from "./timeline.ts";
 import { FRAMES, movePreset, type MovePreset } from "./motion.ts";
+import { chipLabel } from "./sourcechip.ts";
 import { applyCodeScenes, type PlannedScene, type SceneContext } from "./codescene.ts";
 import { applyRetentionBoost } from "./retentionBoost.ts";
 import { applyLoopSeamAndOverlayTake } from "./loopSeam.ts";
@@ -1237,17 +1238,11 @@ export function planShelf(
   const items: ShelfItem[] = [];
   const steam = input.steam ?? undefined;
   const hasCapsule = input.images.some((i) => i.kind === "capsule");
-  const source = (input.attribution || "").replace(/^source:\s*/i, "").trim();
-  // "A / B / C / D" reads as "A / B +2": the chip stays one line.
-  const names = source.split(/\s*\/\s*/).filter(Boolean);
-  const shortSource =
-    names.length > 2
-      ? `${names.slice(0, 2).join(" / ")} +${names.length - 2}`
-      : source;
+  const source = (input.attribution || "").replace(/^(sources?|fuentes?):\s*/i, "").trim();
   const sourceLabel = input.isRumour
     ? "RUMOR · UNCONFIRMED"
-    : shortSource
-      ? `${input.sourceTag ?? "CONFIRMED"} · ${shortSource.toUpperCase()}`
+    : source
+      ? chipLabel(input.sourceTag ?? "CONFIRMED", source)
       : "PULSE GAMING NEWS";
   const live =
     steam?.currentPlayers && steam.currentPlayers >= 1000

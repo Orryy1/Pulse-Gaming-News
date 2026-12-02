@@ -1,3 +1,4 @@
+import { countUp } from "../countup.ts";
 import { safeScale } from "../safetransform.ts";
 import React from "react";
 import {
@@ -325,17 +326,6 @@ export const HookHeadline: React.FC<{
 
 /** The card starts 6 frames before its word: the figure is true 2 frames after the word begins. */
 const QUICK_COUNT_FRAMES = 8;
-
-function countUp(primary: string, p: number): string {
-  const m = primary.match(/^([^\d]*)([\d,.]+)(.*)$/);
-  if (!m) return primary;
-  const raw = m[2]!.replace(/,/g, "");
-  const target = Number(raw);
-  if (!Number.isFinite(target) || raw.includes(".")) return primary;
-  if (/^(19|20)\d\d$/.test(raw)) return primary; // years don't count up
-  const v = Math.round(target * p);
-  return `${m[1]}${m[2]!.includes(",") ? v.toLocaleString("en-US") : String(v)}${m[3]}`;
-}
 
 /** Fact card for a beat or the take: an accent rule draws, the content follows, and it exits before the next one. */
 export const FactCard: React.FC<{

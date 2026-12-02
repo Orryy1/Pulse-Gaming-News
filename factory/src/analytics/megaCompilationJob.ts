@@ -39,7 +39,6 @@ export function buildCompilationUploadMeta(bp: MegaCompilationBlueprint): VideoM
     "",
     "Subscribe to Pulse Gaming for daily gaming news, myth-busting & deep-dive documentaries.",
     "Winding down for sleep? Listen to 2-hour calm gaming lore on our sister channel The Lodge Between Quests: https://www.youtube.com/@LodgeBetweenQuests",
-    "Brand & sponsorship inquiries (Orr Media Network): https://pulse.orryy.com/sponsors",
   ].join("\n");
   return {
     title: bp.suggestedTitle,

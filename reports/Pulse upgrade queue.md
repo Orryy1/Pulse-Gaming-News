@@ -788,3 +788,30 @@ Canonical source still generates a testing/live-testing claim using only a title
 Fresh RSS 11:07 UTC has no new IDs, title edits or publication-time changes since 06:43 UTC. Monster Hunter Why 42 views, Metal Gear ranking 577, Resident Evil 4 Why 650 and Bloons 1,096 are lifetime counts, not experiment results. Current health, four-hour alerts, retention, subscriber data, missed-story records and viewer comments remain unverified. The public health fallback returned 404, which does not establish worker health. Instagram e2 is due today but lacks current readings; do not start Pip on a calendar date alone. Other overdue verdicts and the core-drop rule still need fresh comparable data. Existing moving-opening, subtitle and service-recovery work keeps its owners. Evidence: C:/Claude/analytics/pulse/engine_20261202_1105/report.md.
 
 - (2 Dec, high) Liam voice reliability for long videos: (1) merge and deploy claude/liam-timeout; (2) lan_relay.py relays Mac vision to the GPU "without a lease" while Liam holds its gpu lease, so both share the 4090 (Liam ran at 2 s per step and once ran out of memory). Vision should wait or give way while Liam is up. lan_relay.py is in C:Claudeorchestrator, so this goes to the Master orchestrator chat; (3) Liam waits only 2 min for a GPU turn and the factory retries every 20 min, so overnight Lore Lodge narration starved every long video. Consider a longer wait, or keeping Liam warm while a long video is voicing.
+## Frontier check 2 Dec 2026
+
+From the weekly frontier check (report: `reports/frontier/Frontier check 2026-12-02.md`). Blind marks, drift-corrected: Pulse 3.1 against 4.5 for the same 10 human breakouts (last week 3.2 against 4.3); 0 of 22 Shorts at 7.5. Each proposal below starts off and is split 50/50.
+
+## 68. One-incident gaming stories in place of GTA 6 news Shorts (frontier check 2 Dec)
+
+**Why:** this week's GTA Shorts have a median of 29 views (10 Shorts); the rest have 630 (11). Since 18 Nov it is 86 (27) against 422 (20), at equal average viewed (54%). GTA Shorts also mark lower (2.4 against 3.7). PatchedOut (15,300 subscribers, a synthetic voice and avatar in the 18 Nov study, so a close match to Pulse) has a median of 739,000 views on its last 30 uploads, 19 to 28 s long, most of them one odd incident ("The Time Gamers Turned On Gabe Newell", "Gabe Newell Hired Them For Their Homework") across Valve, TF2, Halo and GTA. Its titles and lengths come from the Data API; no transcripts this week. This is not item 52 (player's-eye) or 65 (stance): it is choice of story. Item 47's gate only removes non-stories; it does not supply these.
+
+**Build:** `STORY_INCIDENT_SHARE` (off by default; 0.5 by news slot). On arm B, a slot whose pick is GTA 6 news takes instead one true, sourced incident from gaming history or this week: a named person or studio, what they did, the twist, 60 to 75 spoken words, the twist held to the last third, no advice and no purchase verdict. Skip the swap when GTA 6 news is breaking or rests on the owner's own footage. Start only after STORY_PREMISE_GATE is judged (10 Dec or 20 a side), because both change news-slot choice.
+
+**Measure:** median 7-day views at least 2 times arm A, engaged rate no lower; 20 Shorts a side. Report subscribers per 1,000 views.
+
+## 69. A writer floor: Codex fallback scripts do not publish as written (frontier check 2 Dec)
+
+**Why:** 10 of 22 Shorts were written by the Codex fallback (intended writer Claude). Blind: Codex 2.2 overall, 2.5 sounds human, 0 of 10 predicted to finish. Claude 3.7 (5 Shorts). Room-written 4.3, 4.6 human, 2 of 5 finish. Confound: 7 of the 10 Codex Shorts are GTA and none of the room's are, so part of the gap is the story. The room led last week too (4.65 against 2.87). `SCRIPT_ROOM=off` and `SCRIPT_DESK=off` on the Mac mini since 30 Nov at the latest, so the room test stopped short of 20 a side. Claude's week reset at 11:00 on 2 Dec.
+
+**Build:** `WRITER_FLOOR_SHARE` (off by default; 0.5 by episode). On arm B, when Claude refuses, a non-urgent Short waits for Claude up to its slot. If it must be written by Codex it gets one edit and then one judging by the existing desk judge; under 4 overall it is dropped and the next candidate takes the slot (one judging per version, no re-rolls). Breaking stories are exempt. Finishing the room test needs no build: the Pulse chat decides whether SCRIPT_ROOM=on at 0.5 can resume now the week has reset. Do not run both at once.
+
+**Measure:** blind overall at least 1.0 higher in arm B at a frontier sitting, average viewed no lower and Shorts published a day no more than 10% lower; 20 Shorts a side, compared within GTA and non-GTA.
+
+## 70. Long-video thumbnails and titles must say what you get (frontier check 2 Dec)
+
+**Why:** blind click test: the Metal Gear ranking came 5th of 6 and the GTA 6 guide 6th of 6, behind all five GameSight entries. "NO SPOILERS" alone says nothing about the content; "TOO SHORT TO MATTER?" does not say ranking. The GTA guide read 7 views at 6% average viewed. GameSight names one action or a number, with the logo and an arrow. Item 58 holds the pattern; this is the gate.
+
+**Build:** `LONG_THUMB_CLAIM` (off by default; 0.5 by long video), reusing the existing packaging panel record rather than adding a panel. On arm B the thumbnail's 2 to 4 words must name the thing, number or action in the title, with one large subject or the game logo, from the owner's stream frames or official art. The panel ranks it blind against five recent rivals on the topic (GameSight included for GTA). Outside the top 3 it gets one rebuild, judged once as a new version, and the better-ranked one publishes.
+
+**Measure:** blind rank 3rd or better on 70% of arm B and 7-day views 1.5 times arm A; at least 8 long videos a side (20 would take months).

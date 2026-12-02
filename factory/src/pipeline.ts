@@ -375,6 +375,7 @@ import type { Deal } from "./discovery/deals.ts";
 import { trendingBlock } from "./discovery/demand.ts";
 import { screenFrames } from "./assets/localvision.ts";
 import { isVisionPaused, whenVisionPaused } from "./assets/visionrelay.ts";
+import { REVIEWER_SLOT_MARGIN_MINUTES, lacksReviewer, reviewerRetryAt, reviewerWaitingSince } from "./reviewerwait.ts";
 import { NARRATOR_RETRY_MINUTES, NARRATOR_WAIT_HOURS, documentaryWaiting, lacksNarrator, waitingSince } from "./narratorwait.ts";
 import { readRequests, requestsBlock } from "./social/requests.ts";
 import {
@@ -19290,6 +19291,29 @@ async function waitForNarrator(s: Services, ep: Episode, msg: string): Promise<b
   return true;
 }
 
+/** A Short that only lacks a writer waits with its tries unspent (src/reviewerwait.ts); true when it does. */
+async function waitForReviewer(s: Services, ep: Episode, msg: string): Promise<boolean> {
+  const hours = s.cfg.reviewerWaitHours;
+  if (!hours || isLongEpisode(ep) || ep.lane === "news_breaking" || !lacksReviewer(ep.status, msg)) return false;
+  const since = await reviewerWaitingSince(s.db, ep.id);
+  const now = s.now();
+  if (since && now.getTime() - since.getTime() >= hours * 3_600_000) return false;
+  const retryAt = reviewerRetryAt(msg, now);
+  if (ep.slot_at && retryAt.getTime() > new Date(ep.slot_at).getTime() - REVIEWER_SLOT_MARGIN_MINUTES * 60_000) return false;
+  await s.db.query(
+    `UPDATE episodes SET next_attempt_at = $2, last_error = $3, updated_at = now() WHERE id = $1 AND status = $4`,
+    [ep.id, retryAt, msg.slice(0, 2000), ep.status],
+  );
+  log("info", "Short waits for a writer", { id: ep.id, status: ep.status, error: msg.slice(0, 200) });
+  // The event's time is the clock's start, so it is written with the factory's own clock.
+  if (!since)
+    await s.db.query(
+      `INSERT INTO events (episode_id, kind, detail, created_at) VALUES ($1, 'reviewer_wait', $2, $3)`,
+      [ep.id, JSON.stringify({ status: ep.status, why: msg.slice(0, 300) }), now],
+    );
+  return true;
+}
+
 /** On failure records it and backs off, alerting once it gives up. */
 async function advanceStep(s: Services, ep: Episode): Promise<boolean> {
   const step = STEPS[ep.status];
@@ -19302,6 +19326,7 @@ async function advanceStep(s: Services, ep: Episode): Promise<boolean> {
     const msg = errorMessage(err);
     const fatal = err instanceof FatalError;
     if (!fatal && (await waitForNarrator(s, ep, msg))) return false;
+    if (!fatal && (await waitForReviewer(s, ep, msg))) return false;
     // An upload is tried again UPLOAD_RETRY_MINUTES apart (launch plan section 4: three tries, ten minutes apart).
     const attempts = await recordFailure(
       s.db,

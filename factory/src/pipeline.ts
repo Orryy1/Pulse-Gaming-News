@@ -375,7 +375,7 @@ import type { Deal } from "./discovery/deals.ts";
 import { trendingBlock } from "./discovery/demand.ts";
 import { screenFrames } from "./assets/localvision.ts";
 import { isVisionPaused, whenVisionPaused } from "./assets/visionrelay.ts";
-import { lacksReviewer, reviewerRetryAt, reviewerWaitingSince } from "./reviewerwait.ts";
+import { REVIEWER_SLOT_MARGIN_MINUTES, lacksReviewer, reviewerRetryAt, reviewerWaitingSince } from "./reviewerwait.ts";
 import { NARRATOR_RETRY_MINUTES, NARRATOR_WAIT_HOURS, documentaryWaiting, lacksNarrator, waitingSince } from "./narratorwait.ts";
 import { readRequests, requestsBlock } from "./social/requests.ts";
 import {
@@ -19291,18 +19291,20 @@ async function waitForNarrator(s: Services, ep: Episode, msg: string): Promise<b
   return true;
 }
 
-/** A Short that only lacks a writer or reviewer waits with its tries unspent (src/reviewerwait.ts); true when it does. */
+/** A Short that only lacks a writer waits with its tries unspent (src/reviewerwait.ts); true when it does. */
 async function waitForReviewer(s: Services, ep: Episode, msg: string): Promise<boolean> {
   const hours = s.cfg.reviewerWaitHours;
   if (!hours || isLongEpisode(ep) || !lacksReviewer(ep.status, msg)) return false;
   const since = await reviewerWaitingSince(s.db, ep.id);
   const now = s.now();
   if (since && now.getTime() - since.getTime() >= hours * 3_600_000) return false;
+  const retryAt = reviewerRetryAt(msg, now);
+  if (ep.slot_at && retryAt.getTime() > new Date(ep.slot_at).getTime() - REVIEWER_SLOT_MARGIN_MINUTES * 60_000) return false;
   await s.db.query(
     `UPDATE episodes SET next_attempt_at = $2, last_error = $3, updated_at = now() WHERE id = $1 AND status = $4`,
-    [ep.id, reviewerRetryAt(msg, now), msg.slice(0, 2000), ep.status],
+    [ep.id, retryAt, msg.slice(0, 2000), ep.status],
   );
-  log("info", "Short waits for a reviewer", { id: ep.id, status: ep.status, error: msg.slice(0, 200) });
+  log("info", "Short waits for a writer", { id: ep.id, status: ep.status, error: msg.slice(0, 200) });
   // The event's time is the clock's start, so it is written with the factory's own clock.
   if (!since)
     await s.db.query(

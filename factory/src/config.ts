@@ -547,7 +547,7 @@ export interface Config {
   runSpareMinutes: number;
   /** UPLOAD_RETRY_MINUTES: a failed upload (YouTube or a cross-post) is tried again this long after, up to three tries. */
   uploadRetryMinutes: number;
-  /** REVIEWER_WAIT_HOURS: a Short with no writer or reviewer waits this long with its tries unspent; 0 = off. */
+  /** REVIEWER_WAIT_HOURS: a Short with no writer waits this long with its tries unspent; 0 = off. */
   reviewerWaitHours: number;
   /** UPLOAD_MOVES: after three failed tries an upload moves to that platform's next free slot this many times, then gives up. */
   uploadMoves: number;

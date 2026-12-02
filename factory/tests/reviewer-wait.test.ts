@@ -5,19 +5,17 @@ import type { Services } from "../src/pipeline.ts";
 import { lacksReviewer, reviewerRetryAt } from "../src/reviewerwait.ts";
 import { goodScript, testDb, testConfig, tmpDir } from "./helpers.ts";
 
-// The messages are the ones in the Mac's logs of 30 Nov to 2 Dec 2026.
+// The message is the one in the Mac's log of 30 Nov 2026.
 const CIRCUIT = "codex circuit open until 2026-11-30T22:11:58.533Z (codex runner exit 1: RuntimeError: usage limit)";
 
-test("only an absent writer or reviewer counts as waiting", () => {
+test("only an absent writer counts as waiting", () => {
   assert.equal(lacksReviewer("selected", CIRCUIT), true);
-  assert.equal(lacksReviewer("voiced", "Incomplete ChatGPT shot review"), true);
-  assert.equal(lacksReviewer("voiced", "fetch failed (EPIPE)"), true);
-  assert.equal(lacksReviewer("voiced", "fetch failed (ECONNRESET)"), true);
-  // An upload or a writing step that drops, and a genuine QA fault, keep their three tries.
+  assert.equal(lacksReviewer("scripted", CIRCUIT), true);
+  // The render step and uploads keep their three tries, as does any other fault.
+  assert.equal(lacksReviewer("voiced", CIRCUIT), false);
+  assert.equal(lacksReviewer("voiced", "Incomplete ChatGPT shot review"), false);
   assert.equal(lacksReviewer("uploading", CIRCUIT), false);
-  assert.equal(lacksReviewer("uploading", "fetch failed (ECONNRESET)"), false);
   assert.equal(lacksReviewer("selected", "fetch failed (ECONNRESET)"), false);
-  assert.equal(lacksReviewer("voiced", "QA failed: shot 3 shows the wrong game"), false);
 });
 
 test("the next try follows the circuit, within five and thirty minutes", () => {
@@ -27,7 +25,7 @@ test("the next try follows the circuit, within five and thirty minutes", () => {
   assert.equal(at("2026-11-30T22:11:00.000Z"), "2026-11-30T22:16:00.000Z");
 });
 
-async function run(reviewerWaitHours: number, tries: number) {
+async function run(reviewerWaitHours: number, tries: number, slotAt: string | null = null) {
   const { advance } = await import("../src/pipeline.ts");
   const db = await testDb();
   let clock = new Date("2026-11-30T20:00:00Z");
@@ -42,9 +40,9 @@ async function run(reviewerWaitHours: number, tries: number) {
     },
   } as unknown as Services;
   await db.query(
-    `INSERT INTO episodes (id, story_hash, status, story_json, script_json, lane)
-     VALUES ('ep_w', 'h_w', 'scripted', '{"headline":"A Short","items":[]}', $1, 'news')`,
-    [JSON.stringify(goodScript())],
+    `INSERT INTO episodes (id, story_hash, status, story_json, script_json, lane, slot_at)
+     VALUES ('ep_w', 'h_w', 'scripted', '{"headline":"A Short","items":[]}', $1, 'news', $2)`,
+    [JSON.stringify(goodScript()), slotAt],
   );
   for (let i = 0; i < tries; i++) {
     await advance(s, (await getEpisode(db, "ep_w"))!);
@@ -55,7 +53,7 @@ async function run(reviewerWaitHours: number, tries: number) {
   return ep;
 }
 
-test("a Short with no reviewer keeps its tries while it waits", async () => {
+test("a Short with no writer keeps its tries while it waits", async () => {
   const ep = await run(8, 6);
   assert.equal(ep.last_error, CIRCUIT);
   assert.equal(ep.status, "scripted");
@@ -68,4 +66,9 @@ test("past the wait it fails after its three tries, as before", async () => {
 
 test("with the setting off the tries are spent at once", async () => {
   assert.equal((await run(0, 3)).status, "failed");
+});
+
+test("close to its slot a Short stops waiting, so the slot can be refilled", async () => {
+  assert.equal((await run(8, 3, "2026-11-30T21:00:00Z")).status, "failed");
+  assert.equal((await run(8, 3, "2026-12-01T09:00:00Z")).attempts, 0);
 });

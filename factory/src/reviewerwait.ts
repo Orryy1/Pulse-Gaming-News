@@ -1,20 +1,19 @@
-// A Short waits for a writer or reviewer instead of spending its tries (2 Dec 2026). With Codex over its limit and the
-// PC's vision relay refused, eight stories failed at "selected" on 30 Nov and Shorts failed at "voiced" on 1-2 Dec, all
-// three tries gone in under an hour on an outage that had nothing to do with the video. REVIEWER_WAIT_HOURS (0 = off).
-// The review itself is never skipped: the same step runs again later and must pass.
+// A Short waits for a writer instead of spending its tries (2 Dec 2026). With Codex over its limit and Claude out too,
+// eight stories failed at "selected" on 30 Nov, all three tries gone within the hour on an outage that had nothing to do
+// with the story. REVIEWER_WAIT_HOURS (0 = off). Writing steps only: at "voiced" every try renders again, and an
+// unscored shot or a dropped fetch there can be the video's own fault.
 import type { Db } from "./db.ts";
 
 export const REVIEWER_RETRY_MINUTES = 30;
 
 const CIRCUIT = /^codex circuit open until (\S+) \(/;
-// Taken only from the render step, where the picture checks are the network calls that drop.
-const DROPPED = /^fetch failed \((?:ECONNRESET|EPIPE|ECONNREFUSED)\)$/;
-const UNSCORED = "Incomplete ChatGPT shot review";
 
-/** Whether a Short's failed step is only the lack of a writer or reviewer (pure). */
+/** A Short with a slot stops waiting this long before it, so its three tries and a spare still fit. */
+export const REVIEWER_SLOT_MARGIN_MINUTES = 90;
+
+/** Whether a Short's failed step is only the lack of a writer (pure). */
 export function lacksReviewer(status: string, message: string): boolean {
-  if (CIRCUIT.test(message)) return status === "selected" || status === "scripted" || status === "voiced";
-  return status === "voiced" && (message === UNSCORED || DROPPED.test(message));
+  return (status === "selected" || status === "scripted") && CIRCUIT.test(message);
 }
 
 /** When to try again (pure): as the circuit closes if that is sooner than the usual gap, never within five minutes. */

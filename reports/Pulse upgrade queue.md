@@ -821,3 +821,11 @@ From the weekly frontier check (report: `reports/frontier/Frontier check 2026-12
 **Why:** on 2 Dec thousands of tracked files vanished (deletions only) from both scratchpad stage worktrees, so the gate refused every branch from 12:29 (claude/doc-dateline-opener stuck at "merging"). The default stage (scratchpad\stage) is on claude/subtitle-wide, not claude/stage. Separately, "Wave 14-17" commits went straight onto claude/epic-pasteur-7s143q, leaving claude/stage behind live until a gate merge brought them in (7b1fa933d), and Wave 15 broke tests/safetransform.test.ts (fixed in claude/why-length-qa).
 
 **Build:** move the gate's default stage to a non-temp path (for example D:\pulse-data\stage, claude/stage, node_modules junction), or have the gate restore deleted-only files itself when the worktree is otherwise clean. Until then run the gate with MERGE_GATE_STAGE set to scratchpad\stage-engine (restored and clean on 2 Dec). Find what deleted the files (scratchpad clean-up or a half-failed `git worktree remove --force`: the gate's own throwaway worktree was left half-deleted by "Permission denied" on 2 Dec). Add a check to the hourly watch: claude/stage must contain the live branch's HEAD.
+
+## 72. Merge gate: cap parallel tests by default (Master orchestrator, 2 Dec 2026)
+
+**Why:** 7c103ce26 (30 Nov) took the gate's test cap off ("restore full test parallelism"), so a gate run on 2 Dec 14:28 used about 15 workers and 4 GB beside an Orryy p100 render, with 0.3 to 1.3 GB of RAM free. Until it is fixed, every session sets `MERGE_GATE_CONCURRENCY=4` (or lower) on a gate run and starts no gate during an Orryy render unless it fixes a live fault.
+
+**Build:** in src/tools/merge-gate.ts default `--test-concurrency` to 4 (env still overrides). Decide with the Master orchestrator how the gate takes a turn: wrapped at p20 it can wait behind a render for most of a day, which would hold live fixes. GitHub CI has been shut down mid-test on every opened run since 30 Nov, always around the gameplay clip tests: try a lower concurrency in `npm test` there too (memory is the suspect, not proven).
+
+**Measure:** a gate run's test workers stay at 4 or fewer and one CI run completes.

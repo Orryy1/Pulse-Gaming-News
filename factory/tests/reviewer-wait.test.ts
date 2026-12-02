@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { getEpisode } from "../src/episodes.ts";
+import type { Services } from "../src/pipeline.ts";
+import { lacksReviewer, reviewerRetryAt } from "../src/reviewerwait.ts";
+import { goodScript, testDb, testConfig, tmpDir } from "./helpers.ts";
+
+// The messages are the ones in the Mac's logs of 30 Nov to 2 Dec 2026.
+const CIRCUIT = "codex circuit open until 2026-11-30T22:11:58.533Z (codex runner exit 1: RuntimeError: usage limit)";
+
+test("only an absent writer or reviewer counts as waiting", () => {
+  assert.equal(lacksReviewer("selected", CIRCUIT), true);
+  assert.equal(lacksReviewer("voiced", "Incomplete ChatGPT shot review"), true);
+  assert.equal(lacksReviewer("voiced", "fetch failed (EPIPE)"), true);
+  assert.equal(lacksReviewer("voiced", "fetch failed (ECONNRESET)"), true);
+  // An upload or a writing step that drops, and a genuine QA fault, keep their three tries.
+  assert.equal(lacksReviewer("uploading", CIRCUIT), false);
+  assert.equal(lacksReviewer("uploading", "fetch failed (ECONNRESET)"), false);
+  assert.equal(lacksReviewer("selected", "fetch failed (ECONNRESET)"), false);
+  assert.equal(lacksReviewer("voiced", "QA failed: shot 3 shows the wrong game"), false);
+});
+
+test("the next try follows the circuit, within five and thirty minutes", () => {
+  const at = (iso: string) => reviewerRetryAt(CIRCUIT, new Date(iso)).toISOString();
+  assert.equal(at("2026-11-30T20:00:00.000Z"), "2026-11-30T20:30:00.000Z");
+  assert.equal(at("2026-11-30T22:00:00.000Z"), "2026-11-30T22:12:58.533Z");
+  assert.equal(at("2026-11-30T22:11:00.000Z"), "2026-11-30T22:16:00.000Z");
+});
+
+async function run(reviewerWaitHours: number, tries: number) {
+  const { advance } = await import("../src/pipeline.ts");
+  const db = await testDb();
+  let clock = new Date("2026-11-30T20:00:00Z");
+  const s = {
+    db,
+    cfg: testConfig(await tmpDir(), { reviewerWaitHours }),
+    now: () => clock,
+    notify: async () => true,
+    // The step's first outside call fails the way it did on 30 Nov.
+    synthesise: async () => {
+      throw new Error(CIRCUIT);
+    },
+  } as unknown as Services;
+  await db.query(
+    `INSERT INTO episodes (id, story_hash, status, story_json, script_json, lane)
+     VALUES ('ep_w', 'h_w', 'scripted', '{"headline":"A Short","items":[]}', $1, 'news')`,
+    [JSON.stringify(goodScript())],
+  );
+  for (let i = 0; i < tries; i++) {
+    await advance(s, (await getEpisode(db, "ep_w"))!);
+    clock = new Date(clock.getTime() + 31 * 60_000);
+  }
+  const ep = (await getEpisode(db, "ep_w"))!;
+  await db.close();
+  return ep;
+}
+
+test("a Short with no reviewer keeps its tries while it waits", async () => {
+  const ep = await run(8, 6);
+  assert.equal(ep.last_error, CIRCUIT);
+  assert.equal(ep.status, "scripted");
+  assert.equal(ep.attempts, 0);
+});
+
+test("past the wait it fails after its three tries, as before", async () => {
+  assert.equal((await run(1, 8)).status, "failed");
+});
+
+test("with the setting off the tries are spent at once", async () => {
+  assert.equal((await run(0, 3)).status, "failed");
+});

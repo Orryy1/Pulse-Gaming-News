@@ -547,6 +547,8 @@ export interface Config {
   runSpareMinutes: number;
   /** UPLOAD_RETRY_MINUTES: a failed upload (YouTube or a cross-post) is tried again this long after, up to three tries. */
   uploadRetryMinutes: number;
+  /** REVIEWER_WAIT_HOURS: a Short with no writer or reviewer waits this long with its tries unspent; 0 = off. */
+  reviewerWaitHours: number;
   /** UPLOAD_MOVES: after three failed tries an upload moves to that platform's next free slot this many times, then gives up. */
   uploadMoves: number;
   /** BREAKING_BUMP_SCORE: an overnight breaking Short this big moves the morning's first planned Short to the next open slot; 0 = off. */
@@ -2262,6 +2264,7 @@ export function loadConfig(): Config {
       .filter(Boolean),
     runSpareMinutes: Math.max(16, int("RUN_SPARE_MINUTES", 45)),
     uploadRetryMinutes: Math.max(1, int("UPLOAD_RETRY_MINUTES", 10)),
+    reviewerWaitHours: Math.max(0, int("REVIEWER_WAIT_HOURS", 0)),
     uploadMoves: Math.max(0, int("UPLOAD_MOVES", 1)),
     breakingBumpScore: Math.max(0, int("BREAKING_BUMP_SCORE", int("BREAKING_BIG_SCORE", 95))),
     visionHold: bool("VISION_HOLD", true),

@@ -14,7 +14,7 @@ import fsp from "node:fs/promises";
 import type http from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
-import { FFMPEG } from "../lib/bin.ts";
+import { FFMPEG, FFPROBE } from "../lib/bin.ts";
 import { errorMessage, log } from "../lib/util.ts";
 import { parseFetchTitles } from "../sceneindex/gamefetch.ts";
 import { spoilerWindow, type SpoilerWindow } from "../sceneindex/spoilers.ts";
@@ -27,6 +27,7 @@ import {
 } from "../semantic/shots.ts";
 import { sourceByChannel, vodSources, type VodSource } from "./sources.ts";
 import { floorFor, roomFor } from "./archive.ts";
+import { sshArchivedClips, type ArchivedClips } from "./archiveclips.ts";
 import {
   listVodIndexes,
   loadVodIndex,
@@ -54,6 +55,8 @@ export interface VodServeContext {
   now?: () => Date;
   /** The disk-floor check before a clip is written (src/vodindex/archive.ts roomFor); tests replace it. */
   room?: (dir: string) => Promise<{ ok: boolean; why?: string }>;
+  /** Recordings moved to the Mac mini's USB drive: clips cut there (src/vodindex/archiveclips.ts). */
+  archived?: ArchivedClips;
 }
 
 /** The serve settings from the environment (pure but for the path defaults). */
@@ -88,6 +91,7 @@ export function vodServeContext(
     ...(o.embedder ? { embedder: o.embedder } : {}),
     windows: () => windows,
     sources: vodSources(env),
+    archived: sshArchivedClips(env),
   };
 }
 
@@ -150,7 +154,7 @@ const fileThere = (f: string) =>
     .then((s) => s.isFile() && s.size > 0)
     .catch(() => false);
 
-/** The recordings ready to serve, the owner's channel first, each still on the disk. */
+/** The recordings ready to serve, the owner's channel first, each still on the disk or on the archive drive. */
 export async function readyRecordings(
   ctx: VodServeContext,
   game?: string,
@@ -158,7 +162,7 @@ export async function readyRecordings(
   const all = await listVodIndexes(ctx.dataDir).catch(() => [] as VodIndex[]);
   const out: VodIndex[] = [];
   for (const v of game ? recordingsOf(all, game, ctx.sources) : all) {
-    if (!(await fileThere(v.file))) continue;
+    if (!(await fileThere(v.file)) && !(await ctx.archived?.place(v.file))) continue;
     if (vodReady(v, await loadVodTags(ctx.dataDir, v.vodId))) out.push(v);
   }
   return out;
@@ -184,6 +188,48 @@ async function oneOfTwo<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/** One cut at a time from the archive drive, in its own line, so a slow drive never holds up the PC's own cuts. */
+let archiveLine: Promise<unknown> = Promise.resolve();
+let archiveWaiting = 0;
+async function cutArchived(
+  ctx: VodServeContext,
+  v: VodIndex,
+  moved: string,
+  from: number,
+  to: number,
+  file: string,
+): Promise<string> {
+  if (archiveWaiting >= MAX_WAITING) throw new BusyError("the archive drive is busy cutting clips");
+  archiveWaiting++;
+  const turn = archiveLine.then(async () => {
+    if (await fileThere(file)) return file;
+    const tmp = `${file}.${process.pid}.${Date.now()}.tmp.mp4`;
+    const part = `${tmp}.nut`;
+    const o = { timeout: 60_000, windowsHide: true, killSignal: "SIGKILL" as const, maxBuffer: 1024 * 1024 };
+    try {
+      await ctx.archived!.cut(moved, from, to, part);
+      await exec(FFMPEG, ["-loglevel", "error", "-y", "-i", part, "-c", "copy", "-movflags", "+faststart", tmp], o);
+      const { stdout } = await exec(
+        FFPROBE,
+        ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", tmp],
+        o,
+      );
+      // The recording's end may be a moment before its stated length.
+      const wanted = Math.min(to, v.duration) - from;
+      if (!(Number(stdout.trim()) >= wanted - 0.5)) throw new Error(`a short clip: ${stdout.trim()} of ${wanted.toFixed(2)} s`);
+      await fsp.rename(tmp, file);
+      return file;
+    } catch (err) {
+      log("warn", "stream recordings: the archive drive gave no clip", { vod: v.vodId, error: errorMessage(err) });
+      throw new BusyError("the archive drive gave no clip");
+    } finally {
+      for (const f of [tmp, part]) await fsp.rm(f, { force: true }).catch(() => undefined);
+    }
+  });
+  archiveLine = turn.catch(() => undefined).finally(() => archiveWaiting--);
+  return turn;
+}
+
 /** Cuts [from, to) of a recording, muted, into the cache (once; a second ask is served from the file). */
 export async function cutClip(
   ctx: VodServeContext,
@@ -200,6 +246,8 @@ export async function cutClip(
   // A new clip only while D: keeps its floor (VOD_MIN_FREE_GB, 320 GB): refused as busy, the Mac uses other sources.
   const room = await (ctx.room ?? ((d: string) => roomFor(d, 60e6, floorFor(d, process.env))))(ctx.clipDir);
   if (!room.ok) throw new BusyError(room.why ?? "no room for clips");
+  const moved = (await fileThere(v.file)) ? undefined : await ctx.archived?.place(v.file);
+  if (moved) return cutArchived(ctx, v, moved, from, to, file);
   return oneOfTwo(async () => {
     if (await fileThere(file)) return file;
     const tmp = `${file}.${process.pid}.${Date.now()}.tmp.mp4`;
@@ -401,7 +449,7 @@ export async function handleVod(
         ctx.dataDir,
         url.searchParams.get("vod") ?? "",
       );
-      if (!v || !(await fileThere(v.file)))
+      if (!v || !((await fileThere(v.file)) || (await ctx.archived?.place(v.file))))
         return (json(res, 404, { error: "no such recording" }), true);
       const span = clipSpan(
         url.searchParams.get("from"),

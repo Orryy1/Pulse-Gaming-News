@@ -2,6 +2,14 @@
 
 Ranked list the weekly improvement task (Thursdays 11:00) works from. Top item first. Each entry says why, what to build and how we'll know it worked.
 
+## Urgent (2 Dec, watch fix session): a reviewer outage must not spend a Short's tries
+
+**Why:** ep_20261201_7eb5246c burned all 3 tries in 40 minutes overnight (00:24-01:03) because Codex was over its limit and the PC relay refuses Mac vision during Orryy/p90 GPU jobs (by design). The step failed with transport errors (EPIPE, ECONNRESET, Incomplete ChatGPT shot review) that look like content faults to the retry counter, so a breaking-news Short was given up and sat 10 h.
+
+**Build:** in the Short's QA step (src/pipeline.ts, the unattended shot review near "Incomplete ChatGPT shot review"), when the Codex circuit is open and the local vision call is refused or reset, set next_attempt_at to the earlier of the circuit's end and 30 min and return without recordFailure (no attempt counted), with one log line "shot review waiting for a reviewer". Cap the wait at the Short's slot. Test with a fake reviewer that throws ECONNRESET under an open breaker.
+
+**Done when:** a night with Codex limited shows the Short waiting, not failed, and it passes once Codex or vision returns.
+
 ## Done 27 Nov 11:00 (engine): one GTA VI Short a day, enforced in code (GAME_DAY_CAP)
 
 GTA VI Shorts drew a median of 99 views against 315 for other games since launch (19-26 Nov); the old limit was only a prompt line. GAME_DAY_CAP holds news stories, big stories in a news slot, Why picks and search picks naming a game whose day is used up; breaking news and the GTA File part are never held. Judge 4 Dec (see the improvement log). If GTA VI Shorts start beating the channel median, raise the cap to 2.

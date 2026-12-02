@@ -189,6 +189,9 @@ export function postJsonLong(
       u,
       {
         method: "POST",
+        // A fresh connection per take: a kept-alive socket reused just as uvicorn closes it (5 s idle) would reset
+        // mid-narration and throw away every take made so far.
+        agent: false,
         headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) },
       },
       (res) => {
@@ -205,7 +208,7 @@ export function postJsonLong(
       },
     );
     const timer = setTimeout(
-      () => req.destroy(new Error(`local voice gave no answer within ${Math.round(timeoutMs / 60_000)} minutes`)),
+      () => req.destroy(new Error(`local voice timed out: no answer within ${Math.round(timeoutMs / 60_000)} minutes`)),
       timeoutMs,
     );
     req.on("error", (e) => {

@@ -40,7 +40,7 @@ test("postJsonLong returns the status and body of a slow answer", async () => {
 test("postJsonLong gives up at its own timeout", async () => {
   const { srv, url } = await slowServer(2_000);
   try {
-    await assert.rejects(postJsonLong(url, "{}", 200), /no answer within/);
+    await assert.rejects(postJsonLong(url, "{}", 200), /timed out: no answer within/);
   } finally {
     srv.closeAllConnections();
     srv.close();

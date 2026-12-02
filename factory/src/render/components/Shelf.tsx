@@ -10,6 +10,7 @@ import {
 import type { RenderPlan, ShelfItem } from "../plan.ts";
 import type { ShortImage } from "../props.ts";
 import { COLOUR } from "../brand.ts";
+import { chipType, fitLabel } from "../sourcechip.ts";
 import { LOW_WIDTH, SAFE, SHELF_TOP } from "../layout.ts";
 import { SPRING, ease, exitProgress, ruleThenContent } from "../motion.ts";
 import { BODY, DISPLAY } from "./fonts.ts";
@@ -57,42 +58,54 @@ const SourceChip: React.FC<{
   label: string;
   accent: string;
   isRumour: boolean;
-}> = ({ label, accent, isRumour }) => (
-  <div
-    style={{
-      display: "inline-flex",
-      alignItems: "center",
-      gap: 14,
-      padding: "14px 22px",
-      background: "rgba(11,11,14,0.82)",
-      border: `2px solid ${isRumour ? COLOUR.alert : accent}`,
-      borderRadius: 12,
-    }}
-  >
+}> = ({ label: written, accent, isRumour }) => {
+  const label = fitLabel(written);
+  const type = chipType(label) ?? { size: 22, spacing: 1 };
+  return (
     <div
       style={{
-        width: 14,
-        height: 14,
-        borderRadius: 7,
-        background: isRumour ? COLOUR.alert : COLOUR.verify,
-      }}
-    />
-    <div
-      style={{
-        fontFamily: BODY,
-        fontWeight: 900,
-        // One line always: a long source list wrapped its "+1" onto a second line (QA notes, 25 Oct 2026).
-        fontSize: label.length > 40 ? 24 : label.length > 32 ? 27 : 30,
-        letterSpacing: label.length > 40 ? 1.5 : 2.5,
-        whiteSpace: "nowrap",
-        color: COLOUR.paper,
-        lineHeight: 1,
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 14,
+        padding: "14px 22px",
+        background: "rgba(11,11,14,0.82)",
+        border: `2px solid ${isRumour ? COLOUR.alert : accent}`,
+        borderRadius: 12,
+        // The backstop: the label is fitted by an estimate of its width.
+        maxWidth: LOW_WIDTH,
+        boxSizing: "border-box",
       }}
     >
-      {label}
+      <div
+        style={{
+          width: 14,
+          height: 14,
+          flexShrink: 0,
+          borderRadius: 7,
+          background: isRumour ? COLOUR.alert : COLOUR.verify,
+        }}
+      />
+      <div
+        style={{
+          fontFamily: BODY,
+          fontWeight: 900,
+          // One line always: a long source list wrapped its "+1" onto a second line (QA notes, 25 Oct 2026), and a
+          // long one ran off the frame (2 Dec 2026).
+          fontSize: type.size,
+          letterSpacing: type.spacing,
+          whiteSpace: "nowrap",
+          minWidth: 0,
+          // Sideways only: a full clip at this line height cuts accents and comma tails.
+          overflowX: "clip",
+          color: COLOUR.paper,
+          lineHeight: 1,
+        }}
+      >
+        {label}
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 function countTo(value: string, p: number): string {
   // A price or a decimal never counts: mid-count it read "$395.99" for $399.99 (the cents stayed) and failed QA.

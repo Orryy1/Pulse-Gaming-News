@@ -375,6 +375,7 @@ import type { Deal } from "./discovery/deals.ts";
 import { trendingBlock } from "./discovery/demand.ts";
 import { screenFrames } from "./assets/localvision.ts";
 import { isVisionPaused, whenVisionPaused } from "./assets/visionrelay.ts";
+import { NARRATOR_RETRY_MINUTES, NARRATOR_WAIT_HOURS, documentaryWaiting, lacksNarrator, waitingSince } from "./narratorwait.ts";
 import { readRequests, requestsBlock } from "./social/requests.ts";
 import {
   buildTags,
@@ -4480,6 +4481,11 @@ export async function maybeSelectDocumentary(
     if (!due)
       return quiet(`${why.reason}; no free evening to bank one into`, extra);
     banked = true;
+  }
+  // A documentary already written is voiced before another is begun; one planned for its date still goes ahead.
+  if (!plannedDoc && !everyTopic) {
+    const waiting = await documentaryWaiting(db);
+    if (waiting) return quiet("a written documentary is waiting for a narrator", { waiting });
   }
   const covered = (
     await db.query<{ franchise: string }>(
@@ -19260,6 +19266,30 @@ export function shortCodexCapMs(
 /** True when a failure is about one video's own content (fact check, QA, clarity, spoilers), never the platform. */
 export { isContentFault } from "./faultclass.ts";
 
+/** A written long video that only lacks a voice is kept for it (src/narratorwait.ts); true when it now waits. */
+async function waitForNarrator(s: Services, ep: Episode, msg: string): Promise<boolean> {
+  if (!isLongEpisode(ep) || ep.status !== "scripted" || !lacksNarrator(msg)) return false;
+  const since = await waitingSince(s.db, ep.id);
+  const now = s.now();
+  if (since && now.getTime() - since.getTime() > NARRATOR_WAIT_HOURS * 3_600_000) return false;
+  // Its slot stays its own: a freed one would be filled by another script. LONG_RESLOT moves a late upload.
+  await s.db.query(
+    `UPDATE episodes SET next_attempt_at = $2, last_error = $3, updated_at = now() WHERE id = $1 AND status = 'scripted'`,
+    [ep.id, new Date(now.getTime() + NARRATOR_RETRY_MINUTES * 60_000), msg.slice(0, 2000)],
+  );
+  log("info", "written long video waits for a narrator", { id: ep.id });
+  if (!since) {
+    await logEvent(s.db, ep.id, "narrator_wait", { why: msg.slice(0, 300) });
+    await s
+      .notify({
+        level: "info",
+        content: `🎙️ "${ep.script_json?.headline ?? ep.story_json.headline}" is written and waits for a narrator ${msg.slice("no narrator available ".length, 260)}. It is tried every ${NARRATOR_RETRY_MINUTES} minutes.`,
+      })
+      .catch(() => undefined);
+  }
+  return true;
+}
+
 /** On failure records it and backs off, alerting once it gives up. */
 async function advanceStep(s: Services, ep: Episode): Promise<boolean> {
   const step = STEPS[ep.status];
@@ -19271,6 +19301,7 @@ async function advanceStep(s: Services, ep: Episode): Promise<boolean> {
   } catch (err) {
     const msg = errorMessage(err);
     const fatal = err instanceof FatalError;
+    if (!fatal && (await waitForNarrator(s, ep, msg))) return false;
     // An upload is tried again UPLOAD_RETRY_MINUTES apart (launch plan section 4: three tries, ten minutes apart).
     const attempts = await recordFailure(
       s.db,

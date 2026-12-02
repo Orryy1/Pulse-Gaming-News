@@ -9,6 +9,7 @@
 import type { Db } from "./db.ts";
 import { logEvent } from "./episodes.ts";
 import { log } from "./lib/util.ts";
+import { lacksNarrator } from "./narratorwait.ts";
 
 /** An unscripted long video whose slot is this close goes ahead of every other long step. */
 export const LONG_URGENT_HOURS = 3;
@@ -76,6 +77,7 @@ export interface LongRow {
   status: string;
   slot_at: string | Date | null;
   publish_at: string | Date | null;
+  last_error?: string | null;
 }
 
 /** When the episode must be out: its publish time, else its slot; undefined when it has neither. */
@@ -93,6 +95,8 @@ export function isUrgentLong(
   hours = LONG_URGENT_HOURS,
 ): boolean {
   if (!UNMADE.has(ep.status)) return false;
+  // Waiting for a narrator (src/narratorwait.ts), it must not cut another long video's work short every half hour.
+  if (ep.status === "scripted" && lacksNarrator(ep.last_error ?? "")) return false;
   const at = longDueAt(ep);
   return at !== undefined && at - now.getTime() <= hours * 3_600_000;
 }

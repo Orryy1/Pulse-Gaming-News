@@ -2,6 +2,10 @@
 
 Ranked list the weekly improvement task (Thursdays 11:00) works from. Top item first. Each entry says why, what to build and how we'll know it worked.
 
+## Part done 2 Dec 22:50 (engine): a writer outage no longer spends a Short's tries (REVIEWER_WAIT_HOURS=3)
+
+Writing steps only (merged 9c2118201). STILL OPEN from the item below: the render step (dropped picture checks, unscored shots). Waiting there re-renders every try and can loop on a fault in the video itself, so it first needs the shot review to say "reviewer unreachable" distinctly from a partial answer, and a check that the reviewer is back before rendering. Also open: the merge gate's default stage folder is gone; set MERGE_GATE_STAGE or move the default off the temp folder.
+
 ## Urgent (2 Dec, watch fix session): a reviewer outage must not spend a Short's tries
 
 **Engine check 2026-12-02 15:52 UTC (codex-pulse-engine-20261202-1529):** selected as the next single reliability fix; not built or reserved. Canonical source and claude/stage are d91efb710. The incomplete shot review still throws, and advanceStep unconditionally records a failed attempt. The fresh branch could not be created because .git branch-lock access was denied; Mac SSH failed host-key verification and the pending-deploy check was denied. Proposed SHOT_REVIEW_WAIT remains unbuilt and off. Keep review mandatory: test outage waiting, circuit recovery, genuine low scores, setting-off behaviour and slot expiry before a real reviewer and merge gate. No claim that production has changed. Check current ownership before starting. Evidence: C:/Claude/analytics/pulse/engine_20261202_1529/report.md.

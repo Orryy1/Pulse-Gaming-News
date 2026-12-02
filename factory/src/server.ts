@@ -40,7 +40,7 @@ import {
   buildDemandBackedLongBoard,
   evaluateLongDemand,
 } from "./discovery/demandGate.ts";
-import { renderSponsorMediaKitHtml } from "./site/sponsorKit.ts";
+import { renderSponsorMediaKitHtml, sponsorPagesOn } from "./site/sponsorKit.ts";
 import { runDiskHygiene } from "./lib/diskHygiene.ts";
 import {
   readAutoLocalizeLedger,
@@ -1158,7 +1158,8 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
       return;
     }
     // Public auto-updating Sponsor Media Kit (no secrets exposed — live public channel stats only).
-    if (url.pathname === "/sponsors" && req.method === "GET") {
+    // Off (owner, 2 Dec 2026): it named the owner's other channels and network on Pulse's public address.
+    if (sponsorPagesOn() && url.pathname === "/sponsors" && req.method === "GET") {
       const [northStar, series, dubs] = await Promise.all([
         computeNorthStarScorecard(db, { dataDir: cfg.dataDir }),
         readSeriesMomentum(cfg.dataDir),
@@ -1172,7 +1173,7 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
         .end(renderSponsorMediaKitHtml({ northStar, series, dubs }));
       return;
     }
-    if (url.pathname === "/sponsors.json" && req.method === "GET") {
+    if (sponsorPagesOn() && url.pathname === "/sponsors.json" && req.method === "GET") {
       const [northStar, series, dubs, compilations] = await Promise.all([
         computeNorthStarScorecard(db, { dataDir: cfg.dataDir }),
         readSeriesMomentum(cfg.dataDir),

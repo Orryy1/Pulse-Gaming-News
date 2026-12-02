@@ -1,3 +1,5 @@
+import fsSync from "node:fs";
+import nodePath from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { z } from "zod";
@@ -12,7 +14,7 @@ import {
   formatTimestamp,
   runMegaCompilationJob,
 } from "../src/analytics/megaCompilation.ts";
-import { renderSponsorMediaKitHtml } from "../src/site/sponsorKit.ts";
+import { renderSponsorMediaKitHtml, sponsorPagesOn } from "../src/site/sponsorKit.ts";
 import { createLocalLlm } from "../src/editorial/localLlm.ts";
 import { PERMANENT_LOCAL_SITES } from "../src/editorial/localFirstRouter.ts";
 import {
@@ -392,7 +394,8 @@ test("wave13: liveArchiveOptimizer applies descriptions/comments idempotently, r
     async rewriteDescriptions(videoId: string, fn: (d: string, lang: string) => string) {
       const next = fn("Original stream description", "en");
       assert.match(next, /@LodgeBetweenQuests/);
-      assert.match(next, /pulse\.orryy\.com\/sponsors/);
+      // The sponsor pages are off (2 Dec 2026): no public description links to them.
+      assert.doesNotMatch(next, /sponsors/);
       descUpdated.push(videoId);
       return 1;
     },
@@ -448,6 +451,7 @@ test("wave13: liveArchiveOptimizer applies descriptions/comments idempotently, r
   assert.equal(meta.containsSyntheticMedia, true);
   assert.equal(meta.privacyStatus, "public");
   assert.match(meta.description, /0:00 Ch 1/);
+  assert.doesNotMatch(meta.description, /sponsor|Orr Media/i);
   assert.match(meta.description, /@LodgeBetweenQuests/);
 
   await fs.writeFile(
@@ -775,4 +779,14 @@ test("wave17: planMotionSfxCues syncs PressCollage snap+marker, LiveProofBadge p
   assert.ok(!cues.some((c) => c.frame === 182), "should skip camera whoosh clashing within 14 frames of existing SFX");
   assert.ok(cues.some((c) => c.frame === 320 && c.file === MOTION_SFX.cameraWhoosh));
   assert.ok(cues.some((c) => c.frame === 450 && c.file === MOTION_SFX.counterShimmer));
+});
+
+test("the sponsor pages are off unless switched on by name", () => {
+  assert.equal(sponsorPagesOn({}), false);
+  assert.equal(sponsorPagesOn({ SPONSOR_PAGES: "true" }), true);
+});
+
+test("the server answers neither sponsor page without the switch", () => {
+  const s = fsSync.readFileSync(nodePath.join(import.meta.dirname, "..", "src", "server.ts"), "utf8");
+  for (const p of ["/sponsors", "/sponsors.json"]) assert.ok(s.includes('sponsorPagesOn() && url.pathname === "' + p + '"'), p);
 });

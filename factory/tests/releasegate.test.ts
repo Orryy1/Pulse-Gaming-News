@@ -198,6 +198,7 @@ test("scoring runs in batches of eight, maps frame numbers back, clamps scores a
       const images = content.filter((c: any) => c.type === "image").length;
       calls.push(images);
       if (images === 3) throw new Error("model down");
+      if (images === 7) return { frames: [{ frame: 4, score: 2, reason: "second ask" }] };
       return {
         frames: [
           { frame: 1, score: 3, reason: "shows it" },
@@ -219,13 +220,17 @@ test("scoring runs in batches of eight, maps frame numbers back, clamps scores a
       return f;
     },
   });
-  assert.deepEqual(calls, [8, 3]);
+  // The seven without a score are asked about once more; that answer covers one, so six stay unscored.
+  assert.deepEqual(calls, [8, 3, 7]);
   assert.deepEqual(
     scored.slice(0, 5).map((s) => s.score),
     [3, 3, 0, 2, undefined],
   );
   assert.equal(scored[4]!.reason, "not scored");
-  assert.equal(scored.filter((s) => s.score === undefined).length, 7);
+  // Its place is in the second ask, not the first.
+  assert.equal(scored[7]!.score, 2);
+  assert.equal(scored[7]!.reason, "second ask");
+  assert.equal(scored.filter((s) => s.score === undefined).length, 6);
 });
 
 test("the held card lists the worst shots with their words and reasons, the links and no em dash", () => {
@@ -249,6 +254,46 @@ test("the held card lists the worst shots with their words and reasons, the link
   assert.match(text, /\$0\.31/);
   assert.equal(msg.ping, true);
   assert.doesNotMatch(text, /—/);
+});
+
+test("one failed call is asked again at the end; a model that is down is not", async () => {
+  const dir = await tmpDir();
+  const run = async (n: number, fails: (call: number) => boolean) => {
+    const calls: number[] = [];
+    const llm = {
+      structured: async ({ content }: { content: Array<{ type: string }> }) => {
+        const images = content.filter((c) => c.type === "image").length;
+        calls.push(images);
+        if (fails(calls.length)) throw new Error("fetch failed (ECONNRESET)");
+        return { frames: Array.from({ length: images }, (_, i) => ({ frame: i + 1, score: 3, reason: "shows it" })) };
+      },
+    } as unknown as Llm;
+    const scored = await scoreShots(
+      Array.from({ length: n }, (_, i) => shot(i, 0, 3, i * 3)),
+      {
+        llm,
+        headline: "h",
+        game: "GTA",
+        frame: async (s) => {
+          const f = path.join(dir, `r${s.index}.jpg`);
+          await fs.writeFile(f, "jpeg");
+          return f;
+        },
+      },
+    );
+    return { calls, unscored: scored.filter((s) => s.score === undefined).length };
+  };
+  // 2 Dec 2026: 17 shots, the first call timed out, the other two answered.
+  assert.deepEqual(await run(17, (c) => c === 1), { calls: [8, 8, 1, 8], unscored: 0 });
+  // Down from the second call on: the second ask stops at its first failure.
+  assert.deepEqual(await run(24, (c) => c > 1), { calls: [8, 8, 8, 8], unscored: 16 });
+  // A Short of one batch, its only call lost.
+  assert.deepEqual(await run(7, (c) => c === 1), { calls: [7, 7], unscored: 0 });
+  // A long video with three lost calls of thirteen.
+  assert.deepEqual((await run(100, (c) => c <= 3)).unscored, 0);
+  // Nothing answered: not asked again. Too much unanswered: the same.
+  assert.deepEqual(await run(17, () => true), { calls: [8, 8, 1], unscored: 17 });
+  assert.deepEqual(await run(40, (c) => c <= 3), { calls: [8, 8, 8, 8, 8], unscored: 24 });
 });
 
 /** A rendered documentary with a two-shot plan and narration over both. */

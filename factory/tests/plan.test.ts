@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { chipLabel, chipType, fitLabel } from "../src/render/sourcechip.ts";
 import {
   buildPlan,
   pickHero,
@@ -411,6 +412,62 @@ test("the shelf never puts a Steam number under a card that already shows a numb
     }),
   ).shelf[0]!;
   assert.equal(chip.data.label, "CONFIRMED · STEAM / INSIDER GAMING +2");
+  // 2 Dec 2026: this one ran off the right edge and failed the picture check three times.
+  const long = buildPlan(
+    input({ attribution: "Source: Studio Daimon open letter via GamesRadar+ / Steam" }),
+  ).shelf[0]!;
+  assert.equal(long.data.label, "CONFIRMED · STUDIO DAIMON OPEN LETTER / STEAM");
+  assert.ok(chipType(long.data.label!));
+});
+
+test("a source chip always fits the shelf, whatever the sources, and is never cut inside a name", () => {
+  const cases: Array<[string, string[]]> = [
+    ["IGN", ["IGN"]],
+    ["Steam / Insider Gaming / Nintendo Life / IGN", ["STEAM", "INSIDER GAMING"]],
+    ["Studio Daimon open letter via GamesRadar+ / Steam", ["STUDIO DAIMON OPEN LETTER", "STEAM"]],
+    ["r/Games", ["R/GAMES"]],
+    ["r/GamingLeaksAndRumours", ["R/GAMINGLEAKSANDRUMOURS"]],
+    ["r/Games / IGN", ["R/GAMES", "IGN"]],
+    ["IGN/VGC", ["IGN/VGC"]],
+    ["W".repeat(70) + " / IGN", []],
+    ["Sony Interactive Entertainment annual shareholder report 2026 filing / IGN", []],
+    ["Capcom via IGN, Eurogamer, Windows Central, Video Games Chronicle", ["CAPCOM VIA IGN", "EUROGAMER"]],
+    ["Take-Two Interactive Software, Inc.", ["TAKE-TWO INTERACTIVE SOFTWARE, INC."]],
+    ["コ".repeat(60), []],
+    ["/", []],
+    ["W".repeat(70), []],
+    ["Windows Central, The Verge, Eurogamer, Polygon, Video Games Chronicle", ["WINDOWS CENTRAL", "THE VERGE"]],
+    ["", []],
+    [" / ", []],
+  ];
+  for (const [source, want] of cases)
+    for (const tag of ["CONFIRMED", "REPORTED", "ESTIMATE"]) {
+      const label = chipLabel(tag, source);
+      assert.ok(chipType(label), "does not fit: " + label);
+      const shown = label
+        .slice(tag.length)
+        .replace(/^ · /, "")
+        .replace(/ \+\d+$/, "");
+      assert.deepEqual(shown ? shown.split(" / ") : [], want, label);
+    }
+  // Never a later name beside CONFIRMED without the first.
+  assert.equal(chipLabel("CONFIRMED", "W".repeat(70) + " / IGN"), "CONFIRMED");
+  assert.equal(
+    chipLabel("CONFIRMED", "Capcom via IGN, Eurogamer, Windows Central, Video Games Chronicle"),
+    "CONFIRMED · CAPCOM VIA IGN / EUROGAMER +2",
+  );
+  assert.equal(chipLabel("CONFIRMED", "Xbox Wire"), "CONFIRMED · XBOX WIRE");
+  // A stored plan's label, from before labels were fitted.
+  assert.equal(
+    fitLabel("CONFIRMED · STUDIO DAIMON OPEN LETTER VIA GAMESRADAR+ / STEAM"),
+    "CONFIRMED · STUDIO DAIMON OPEN LETTER / STEAM",
+  );
+  const counted = fitLabel("CONFIRMED · STUDIO DAIMON OPEN LETTER VIA GAMESRADAR+ / WINDOWS CENTRAL +2");
+  assert.equal(counted, "CONFIRMED · STUDIO DAIMON OPEN LETTER +3");
+  for (const same of ["RUMOR · UNCONFIRMED", "PULSE GAMING NEWS"]) {
+    assert.equal(fitLabel(same), same);
+    assert.equal(chipType(same)!.size, 30);
+  }
 });
 
 test("a clip shorter than its shot is still used: the shot ends with the clip and the rest becomes its own shot", () => {

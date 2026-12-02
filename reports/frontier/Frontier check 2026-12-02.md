@@ -14,7 +14,7 @@ Weekly check, run on the PC. It covers the 22 Shorts and 2 long videos Pulse pub
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | Script                | editor 3.1, audience 3.4, human 3.3                                                                                                   | editor 4.5, audience 4.1, human 6.0            | Not measured                                                                                              |
 | Story choice          | 10 of 22 on GTA 6: median 29 views. The other 11 with readings: 630                                                                   | Argument or one incident                       | PatchedOut: one odd incident, median 739,000 on 15,300 subscribers                                        |
-| Visuals               | QA footage share median 0.66 (0 to 1.0). Frame sheets: see below                                                                      | 75 to 96% moving footage (19 Nov figures)      | Not measured                                                                                              |
+| Visuals               | QA footage share median 0.66 (0 to 1.0). Frames: 4 of 37 captioned match the line                                                                      | 75 to 96% moving footage (19 Nov figures)      | Not measured                                                                                              |
 | Edit and pace         | 17 to 25 cuts a minute, median 19.5 (3.3 per 10 s); median length 36 s                                                                | 1.8 to 2.1 per 10 s (19 Nov figures)           | PatchedOut 19 to 28 s; others 48 to 70 s, up to 179 s                                                     |
 | Sound                 | 5 cues on 19 Shorts, 6 on 3                                                                                                           | 0 to 5, one bed, no sting (19 Nov figures)     | Not measured                                                                                              |
 | Packaging             | Metal Gear ranking 5th of 6, GTA guide 6th of 6 in the blind click test                                                               | GameSight: one action or a number, logo, arrow | Incident titles with a person or studio named                                                             |
@@ -71,9 +71,17 @@ Arms overlap: 7 of the 10 Codex Shorts are GTA and none of the room's are. ENDIN
 
 The overall mark against stayed-versus-swiped is 0.27, up from 0.20. It is not under 0.2, so no re-weighting. All links are weak; length has the strongest link to average viewed (minus 0.48). A stated stance has none (minus 0.14). This is a rerun on a growing set, so the weeks overlap.
 
-## Frame sheets
+## Frames (blind opus marker, one rater)
 
-See the last section, added when the orchestrator job finishes.
+The PC queue was held by an Orryy render with an estimated end of Thursday 02:12, so fresh sheets were cancelled. The marker read the factory's own QA frames from the Mac mini instead: 43 frames from six Shorts, sampled, not one per shot and not the first 3 seconds. Only two were published in the week and one today; three were rendered on 1 Dec and never published. First-shot length and scene cuts were not measured.
+
+- Picture against the spoken line: of 37 captioned frames 4 match, 23 loosely fit and 10 do not. In the shot sets that exist for three Shorts (53 shots): 4, 25 and 23, with 1 unclear. Monster Hunter (published) has 13 of 24 that do not fit.
+- First frame: 2 of 3 on five, 1 on one.
+- Captions break mid-phrase in 22 of 37.
+- Stills repeat inside 4 of 6; the same purple couple still closes 3 of 6. All 6 share the logo, opening badge, title and caption positions, and end on the opening title. No separate end card.
+- Monster Hunter shows an empty black "ILLUSTRATION" panel in one sampled frame (it may be mid-animation), and a credit naming CD Projekt Red. Both are for the Pulse chat to check.
+
+This makes picture-to-line fit the fourth gap. It is not in the top three because the sample is small and half unpublished, and item 48 plus the running shot planning already cover part of it.
 
 ## The three biggest gaps (queue items 68 to 70)
 
@@ -88,4 +96,4 @@ Still open from 25 Nov: item 48 (moving opening, phrase captions) is not marked 
 - Transcripts, watch analyses and downloads for new breakouts and small outliers (YouTube guard).
 - The small-outlier finder (11:30 cut-off).
 - Sound order. Only the QA cue count is available.
-- Sheets of most published Shorts: the Mac mini keeps the video files for the newest only, and Pulse's own YouTube copies were off limits.
+- First 3 seconds and cuts of the Shorts: PC queue held until Thursday. The Mac mini keeps video files for the newest only.

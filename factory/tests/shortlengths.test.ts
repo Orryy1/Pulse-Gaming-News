@@ -215,15 +215,15 @@ test("WHY_TARGET_SECONDS lays The Why's serial band over the lanes, only when WH
 
 test("the render check judges a Short by its lane's own cap (2 Dec 2026: a 60.1 s Why failed a fixed 59 s check)", async () => {
   const { shortQaMaxSeconds, shortTarget, parseShortLengths } = await import("../src/shortlengths.ts");
-  // No lane: the old 59 s stands.
-  assert.equal(shortQaMaxSeconds(undefined), 59);
-  assert.equal(shortQaMaxSeconds(58), 59);
-  // The Why at 45-60 s may narrate up to 65 s, so its finished Short may run to 66 s.
+  // No lane: the old 59 s plus padding.
+  assert.equal(shortQaMaxSeconds(undefined), 59.5);
+  assert.equal(shortQaMaxSeconds(58), 59.5);
+  // The Why at 45-60 s may narrate up to 65 s, so its finished Short may run to 66.5 s.
   const why = shortTarget(parseShortLengths("news=25-35,why=45-60"), "why");
   assert.equal(why?.capSeconds, 65);
-  assert.equal(shortQaMaxSeconds(why?.capSeconds), 66);
+  assert.equal(shortQaMaxSeconds(why?.capSeconds), 66.5);
   assert.ok(60.1 <= shortQaMaxSeconds(why?.capSeconds));
   // A news Short keeps the old ceiling.
   const news = shortTarget(parseShortLengths("news=25-35,why=45-60"), "news");
-  assert.equal(shortQaMaxSeconds(news?.capSeconds), 59);
+  assert.equal(shortQaMaxSeconds(news?.capSeconds), 59.5);
 });

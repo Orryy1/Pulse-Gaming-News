@@ -5,6 +5,7 @@
 import React from "react";
 import { AbsoluteFill, Easing, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { BODY, DISPLAY } from "./fonts.ts";
+import { safeScale } from "../safetransform.ts";
 
 export interface PressCollageProps {
   /** Publication / outlet masthead (e.g. "BLOOMBERG", "ROCKSTAR NEWSWIRE", "EUROGAMER"). */
@@ -134,7 +135,7 @@ export const PressCollage: React.FC<PressCollageProps> = ({
           border: "1px solid rgba(20, 20, 24, 0.22)",
           boxShadow:
             "0 34px 90px rgba(0, 0, 0, 0.72), 0 8px 24px rgba(0, 0, 0, 0.45), inset 0 0 60px rgba(120, 96, 62, 0.14)",
-          transform: `translateY(${(1 - enter) * 42 + driftY}px) rotate(${rot}deg) scale(${scale})`,
+          transform: `translateY(${(1 - enter) * 42 + driftY}px) rotate(${rot}deg) scale(${safeScale(scale)})`,
           position: "relative",
           overflow: "hidden",
         }}

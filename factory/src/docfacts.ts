@@ -9,7 +9,7 @@
  *
  * The approach is LONG_FACT_DISCIPLINE's for long rankings (src/longrepair.ts): each disputed line is mended without a
  * model where a line rule fits (src/factrepair.ts: "about" before a rounded figure, an absolute softened, a side clause
- * cut), otherwise its sentence is cut whole. Never the chapter's opening sentence, never a character-quote paragraph,
+ * cut), otherwise its sentence is cut whole. Never the chapter's opening sentence (a bare dateline aside), never a character-quote paragraph,
  * never leaving the next sentence leaning on nothing ("That...", "He..."), never past the per-chapter cut cap. Then the
  * chapter is fact-checked once more and kept only when that check comes back clean. Anything else is a failure the
  * caller turns into a dropped chapter (where DOC_DROP_REFUSED_CHAPTER allows it) or a failed episode, never a
@@ -33,13 +33,32 @@ import { LEANS_BACK } from "./longrepair.ts";
  * the chapter's game). A ranking's LEANS_BACK leaves "it" out because there it is the entry's game.
  */
 const DOC_LEANS_BACK =
-  /^\s*["'“‘]?(?:it|its|it's|the game|the same|that year|the year|the next|the following|two years later|a year later|years later|months later|soon after|afterwards?)\b/i;
+  /^\s*["'“‘]?(?:it|its|it's|the game|the same|that year|the year|the next|the following|two years later|a year later|years later|months later|soon after|afterwards?|here|inside|on (?:that|the) stage)\b/i;
 const leansBack = (t: string) => LEANS_BACK.test(t) || DOC_LEANS_BACK.test(t);
 
 /** A sentence the splitter may have cut short ("the U.S." "Dr."): never cut a piece that ends on one. */
 const CLIPPED_END = /\b(?:U\.S|U\.K|Dr|Mr|Mrs|Ms|St|No|vs|Jr|Sr|Inc|Ltd|Co)\.\s*$/;
 /** How a whole sentence starts: a capital, a figure, a currency sign or an opening quote or bracket. */
 const SENTENCE_START = /^\s*["'“‘(]?[A-Z0-9$£€]/;
+
+/**
+ * A scene-setting label with no claim of its own ("June 2018, Los Angeles.", "Warsaw, 2012."): up to six words, each
+ * a capitalised name or a figure. On 2 Dec 2026 the checker disputed exactly that opener of Cyberpunk's E3 chapter,
+ * the opener rule refused the cut, and "The Demo That Won E3" was dropped. A label like this may go even as the
+ * opening sentence; what follows must still stand on its own (the lean-back check below) and the re-check still runs.
+ */
+export const isDateline = (t: string): boolean => {
+  const s = t.trim();
+  // A label is two parts with a comma ("Place, year"); "Nintendo Said No." is a claim in title case, and a figure with
+  // thousands commas ("20,000,000.") is a claim too.
+  if (!/\.["'”’)]?$/.test(s) || !s.includes(",") || /\d,\d/.test(s)) return false;
+  const w = s.replace(/[.,;:"'“”‘’()]+/g, " ").trim().split(/\s+/).filter(Boolean);
+  return (
+    w.length >= 2 &&
+    w.length <= 6 &&
+    w.every((x) => /^(?:\p{Lu}[\p{L}\d'’-]*|\d{1,4}(?:s|st|nd|rd|th)?)$/u.test(x))
+  );
+};
 
 /** One line the fact-check disputes, as checkChapterItems returns it. */
 export interface DocFactItem {
@@ -204,7 +223,9 @@ export function repairDocChapter(
     }
     // The last resort: the sentence (or sentences) the quote covers go whole.
     const opener = fields.findIndex((f) => f.trim());
-    if (at.some(([fi, si]) => fi === opener && si === 0)) {
+    const openerLine = opener >= 0 ? (splitSentences(fields[opener]!)[0] ?? "") : "";
+    // Only the dateline alone: a quote that also covers the line after it keeps the opener rule.
+    if (at.some(([fi, si]) => fi === opener && si === 0) && !(at.length === 1 && isDateline(openerLine))) {
       fail(item, "it is the chapter's opening sentence");
       continue;
     }

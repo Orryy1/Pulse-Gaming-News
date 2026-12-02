@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import {
   disciplineChapter,
   docFactLine,
+  isDateline,
   repairDocChapter,
   type DocFactItem,
 } from "../src/docfacts.ts";
@@ -901,4 +902,62 @@ test("a disputed venue ('in an open letter') goes alone, so the next line that l
     /Badowski said that the Switch 2 version was the hardest port the studio had attempted\. He blamed the streaming engine/,
   );
   assert.doesNotMatch(spoken(r.chapter), /open letter/);
+});
+
+test("a bare dateline opener the checker disputes is cut, so the E3 chapter of 2 Dec survives", () => {
+  const item = {
+    quote: "June 2018, Los Angeles.",
+    problem: "The source does not say where or when the demo was shown.",
+  };
+  const r = repairDocChapter(
+    {
+      paragraphs: [
+        para(`June 2018, Los Angeles. Behind closed doors at E3, CD Projekt Red showed a fifty-minute demo. ${FILL_A}`),
+        para(FILL_B),
+      ],
+      claims: [],
+    },
+    [item],
+  );
+  assert.deepEqual(r.unrepaired, []);
+  assert.equal(r.repairs[0]!.kind, "cut_sentence");
+  assert.doesNotMatch(spoken(r.chapter), /Los Angeles/);
+  assert.match(spoken(r.chapter), /^Behind closed doors at E3/);
+  // A dateline whose next line leans on it still stays, and an ordinary opener is still never cut.
+  const leaning = repairDocChapter(
+    { paragraphs: [para(`June 2018, Los Angeles. That year the demo stole the show. ${FILL_A}`), para(FILL_B)], claims: [] },
+    [item],
+  );
+  assert.match(leaning.unrepaired[0]!.why, /leans on it/);
+  const here = repairDocChapter(
+    { paragraphs: [para(`June 2018, Los Angeles. Here, CD Projekt Red showed a demo. ${FILL_A}`), para(FILL_B)], claims: [] },
+    [item],
+  );
+  assert.match(here.unrepaired[0]!.why, /leans on it/);
+  // Quoted together with the claim after it, the opener rule holds.
+  const both = repairDocChapter(
+    {
+      paragraphs: [para(`June 2018, Los Angeles. Behind closed doors at E3, CD Projekt Red showed a fifty-minute demo. ${FILL_A}`), para(FILL_B)],
+      claims: [],
+    },
+    [{ ...item, quote: "June 2018, Los Angeles. Behind closed doors at E3, CD Projekt Red showed a fifty-minute demo." }],
+  );
+  assert.match(both.unrepaired[0]!.why, /opening sentence/);
+  // A dateline that is the whole first paragraph: the paragraph goes and the chapter keeps two.
+  const alone = repairDocChapter(
+    { paragraphs: [para("June 2018, Los Angeles."), para(FILL_A), para(FILL_B)], claims: [] },
+    [item],
+  );
+  assert.deepEqual(alone.unrepaired, []);
+  assert.equal(alone.chapter.paragraphs.length, 2);
+  assert.ok(isDateline("E3, Los Angeles."));
+  assert.ok(isDateline("Montréal, 2019."));
+  assert.ok(!isDateline("Nintendo Said No."));
+  assert.ok(!isDateline("GTA VI Delayed."));
+  assert.ok(!isDateline("20,000,000."));
+  assert.ok(isDateline("June 2018, Los Angeles."));
+  assert.ok(isDateline("Warsaw, 2012."));
+  assert.ok(!isDateline("If you were waiting, you got years of near silence."));
+  assert.ok(!isDateline("June 2018, and the lights go down in Los Angeles."));
+  assert.ok(!isDateline("June 2018, Los Angeles"), "no full stop, maybe a clipped piece");
 });

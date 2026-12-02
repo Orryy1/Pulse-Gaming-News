@@ -19294,7 +19294,7 @@ async function waitForNarrator(s: Services, ep: Episode, msg: string): Promise<b
 /** A Short that only lacks a writer waits with its tries unspent (src/reviewerwait.ts); true when it does. */
 async function waitForReviewer(s: Services, ep: Episode, msg: string): Promise<boolean> {
   const hours = s.cfg.reviewerWaitHours;
-  if (!hours || isLongEpisode(ep) || !lacksReviewer(ep.status, msg)) return false;
+  if (!hours || isLongEpisode(ep) || ep.lane === "news_breaking" || !lacksReviewer(ep.status, msg)) return false;
   const since = await reviewerWaitingSince(s.db, ep.id);
   const now = s.now();
   if (since && now.getTime() - since.getTime() >= hours * 3_600_000) return false;

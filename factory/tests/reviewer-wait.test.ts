@@ -25,7 +25,7 @@ test("the next try follows the circuit, within five and thirty minutes", () => {
   assert.equal(at("2026-11-30T22:11:00.000Z"), "2026-11-30T22:16:00.000Z");
 });
 
-async function run(reviewerWaitHours: number, tries: number, slotAt: string | null = null) {
+async function run(reviewerWaitHours: number, tries: number, slotAt: string | null = null, lane = "news") {
   const { advance } = await import("../src/pipeline.ts");
   const db = await testDb();
   let clock = new Date("2026-11-30T20:00:00Z");
@@ -41,8 +41,8 @@ async function run(reviewerWaitHours: number, tries: number, slotAt: string | nu
   } as unknown as Services;
   await db.query(
     `INSERT INTO episodes (id, story_hash, status, story_json, script_json, lane, slot_at)
-     VALUES ('ep_w', 'h_w', 'scripted', '{"headline":"A Short","items":[]}', $1, 'news', $2)`,
-    [JSON.stringify(goodScript()), slotAt],
+     VALUES ('ep_w', 'h_w', 'scripted', '{"headline":"A Short","items":[]}', $1, $3, $2)`,
+    [JSON.stringify(goodScript()), slotAt, lane],
   );
   for (let i = 0; i < tries; i++) {
     await advance(s, (await getEpisode(db, "ep_w"))!);
@@ -71,4 +71,18 @@ test("with the setting off the tries are spent at once", async () => {
 test("close to its slot a Short stops waiting, so the slot can be refilled", async () => {
   assert.equal((await run(8, 3, "2026-11-30T21:00:00Z")).status, "failed");
   assert.equal((await run(8, 3, "2026-12-01T09:00:00Z")).attempts, 0);
+});
+
+test("breaking news is never held back", async () => {
+  assert.equal((await run(8, 3, null, "news_breaking")).status, "failed");
+});
+
+test("the hourly watch does not call a waiting Short stuck", async () => {
+  const { stuckFaults } = await import("../src/handsoff/pulsewatch.ts");
+  const ep = (hoursOld: number, last_error: string | null) =>
+    ({ id: "ep_w", status: "selected", lane: "news", last_error, created_at: new Date(Date.parse("2026-11-30T20:00:00Z") - hoursOld * 3_600_000).toISOString() }) as never;
+  const count = (e: never) => stuckFaults([e], {}, new Date("2026-11-30T20:00:00Z")).faults.length;
+  assert.equal(count(ep(5, CIRCUIT)), 0);
+  assert.equal(count(ep(5, null)), 1);
+  assert.equal(count(ep(9, CIRCUIT)), 1);
 });

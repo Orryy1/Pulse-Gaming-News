@@ -12,6 +12,7 @@
 // - the relay ports, the release gate, the YouTube download pause, the Claude and Codex holds;
 // - new factory alerts (paused, needs you, gave up, QA failed), owner-only ones to the inbox.
 
+import { lacksReviewer } from "../reviewerwait.ts";
 import crypto from "node:crypto";
 import type { Fault } from "./gate.ts";
 
@@ -557,9 +558,11 @@ export function stuckFaults(
     const age = now.getTime() - Date.parse(e.created_at);
     const inStatus = now.getTime() - Date.parse(since);
     const long = LONG_LANES.includes(e.lane ?? "");
+    // A Short waiting for a writer (src/reviewerwait.ts) is expected to be old; past eight hours it is stuck all the same.
+    const waiting = lacksReviewer(e.status, e.last_error ?? "") && age < 8 * HOUR;
     const stuck = long
       ? inStatus >= 10 * HOUR || age >= 30 * HOUR
-      : age >= 4 * HOUR;
+      : age >= 4 * HOUR && !waiting;
     if (stuck)
       out.push({
         key: `stuck:${e.id}:${e.status}`,

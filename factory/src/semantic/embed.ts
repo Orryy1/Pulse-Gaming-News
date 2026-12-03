@@ -32,6 +32,8 @@ export interface EmbedderOptions {
   spawnWorker?: () => ChildProcessWithoutNullStreams;
   /** Tests: a stand-in for the orchestrator turn. */
   lease?: () => Promise<() => void>;
+  /** How long one GPU turn takes on new work, in milliseconds (90 s). */
+  turnMaxMs?: number;
 }
 
 const FAILED_RETRY_MS = 10 * 60_000;
@@ -224,7 +226,7 @@ export class Embedder {
   }
 
   /** The GPU turn the work under way shares, and how much of it there is. */
-  private shared: { release: Promise<(() => void) | undefined>; users: number } | undefined;
+  private shared: { release: Promise<(() => void) | undefined>; users: number; grantedAt?: number } | undefined;
 
   /**
    * One turn at a time for this process: whoever asks while one is waited for or held shares it. 3 Dec 2026: the library
@@ -232,9 +234,13 @@ export class Embedder {
    * PC's queue ahead of the backup narrator.
    */
   private async turn<T>(work: () => Promise<T>): Promise<T> {
+    // A turn held this long takes no more work: a steady stream would keep the GPU from everyone else.
+    if (this.shared?.grantedAt !== undefined && Date.now() - this.shared.grantedAt > (this.o.turnMaxMs ?? 90_000))
+      this.shared = undefined;
     const mine = (this.shared ??= { release: this.acquire(), users: 0 });
     mine.users++;
     const release = await mine.release;
+    mine.grantedAt ??= Date.now();
     try {
       return await work();
     } finally {

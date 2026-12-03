@@ -503,6 +503,7 @@ export function chooseFillers(
           style: o.style,
           data: {
             clip: r.clip,
+            file: clip?.file,
             tags: r.scene.tags,
             hud: r.hud,
             clipSeconds: clip?.durationSeconds ?? 0,

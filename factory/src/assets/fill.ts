@@ -72,6 +72,10 @@ export interface FillDeps {
 export interface FillOptions {
   /** At most this many stock clips per theme in the whole video (STOCK_THEME_MAX); 0 is no cap. */
   stockThemeMax?: number;
+  /** Addresses of pictures a release check found wrong: never fetched for this video again (src/qa/recut.ts). */
+  barredSources?: readonly string[];
+  /** The same by their files, for pictures whose address stands for many. */
+  barredFiles?: readonly string[];
 }
 
 type Placed = { beatIndex?: number; moment?: number };
@@ -304,9 +308,9 @@ async function fillChapter(
   tally.stockCapped += capped.dropped.length;
   const stockTargets = capped.kept.slice(0, MAX_STOCK);
   if (stockTargets.length) {
-    const inVideo = clips
-      .map((c) => c.sourceUrl)
-      .filter((u): u is string => typeof u === "string");
+    const inVideo = [...clips.map((c) => c.sourceUrl), ...(opts.barredSources ?? [])].filter(
+      (u): u is string => typeof u === "string",
+    );
     const got = await deps
       .fetchStock(
         path.join(abs, "stock"),
@@ -343,7 +347,7 @@ async function fillChapter(
 
   // 2. Candidates: every official screenshot and artwork of the game not already in the video, and Commons
   //    photos of what the real-world sentences and named people show.
-  const have = new Set(images.map((i) => i.sourceUrl));
+  const have = new Set([...images.map((i) => i.sourceUrl), ...(opts.barredSources ?? [])]);
   const candidates: Image[] = [];
   for (const a of await deps
     .igdbArt(ch.game, ch.year, abs, 40)
@@ -427,6 +431,9 @@ async function fillChapter(
   // 2b. The publisher's press pictures of the chapter's game, when a bare sentence is about an announcement, a
   //     reveal or a launch (LIBRARY_PRESS): pinned only where the picture editor finds one shows the sentence.
   candidates.push(...(await pressCandidates(deps, dir, base, ch, open(), have)));
+
+  const barred = new Set((opts.barredFiles ?? []).map(samePath));
+  if (barred.size) candidates.splice(0, candidates.length, ...candidates.filter((c) => !barred.has(samePath(c.file))));
 
   // 3. The picture editor pins what truly shows a sentence; official art it passes over still widens the pool.
   for (let b = 0; b < candidates.length; b += BATCH) {

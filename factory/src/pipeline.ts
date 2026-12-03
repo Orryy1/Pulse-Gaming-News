@@ -376,6 +376,8 @@ import { trendingBlock } from "./discovery/demand.ts";
 import { screenFrames } from "./assets/localvision.ts";
 import { isVisionPaused, whenVisionPaused } from "./assets/visionrelay.ts";
 import { REVIEWER_SLOT_MARGIN_MINUTES, lacksReviewer, reviewerRetryAt, reviewerWaitingSince } from "./reviewerwait.ts";
+import { clipKey } from "./qa/recut.ts";
+import { reconClip } from "./render/fillerplan.ts";
 import { NARRATOR_RETRY_MINUTES, NARRATOR_WAIT_HOURS, documentaryWaiting, lacksNarrator, waitingSince } from "./narratorwait.ts";
 import { readRequests, requestsBlock } from "./social/requests.ts";
 import {
@@ -13860,7 +13862,7 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
       script.game_title || script.headline,
       scopeOf(script),
       sketches?.forChapter,
-      { stockThemeMax: s.cfg.stockThemeMax },
+      { stockThemeMax: s.cfg.stockThemeMax, barredSources: assets.releaseRepair?.excludedSources, barredFiles: assets.releaseRepair?.excludedFiles },
     );
     assets.filled = { before: r.before, after: r.after };
     // AI_IMAGE_GATE (src/reviewer.ts): no AI-made picture that could pass for official game material or a photo.
@@ -14147,7 +14149,7 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
   // Older scene-index caches pinned act-position guesses to individual sentences. Drop those guesses
   // unless the named subject was independently confirmed in the picture.
   const clips = pinned(sounded?.clips ?? assets.clips ?? []).filter((c) =>
-    !assets.releaseRepair?.excludedFiles.includes(c.file) && (
+    !assets.releaseRepair?.excludedFiles.some((f) => clipKey(f) === clipKey(c.file)) && (
     !(/^scene index:.*\(confidence 0\.3(?:[,)]|$)/i.test(c.reason ?? "")) || Boolean(c.cutsceneMatch?.targetKey)),
   ).map((c) => ({
     file: c.file,
@@ -14167,7 +14169,8 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
   const fillerAt = (e: number, m: number) => {
     if (!s.cfg.fillers || (assets.quietMoments ?? []).includes(`${e}:${m}`))
       return undefined;
-    const f = moments[e]?.[m]?.filler;
+    const chosen = moments[e]?.[m]?.filler;
+    const f = chosen && reconClip(chosen, assets.clips ?? [], clips, clipKey);
     return f && s.cfg.graphicsFit
       ? wholeLineFiller(f, moments[e]?.[m]?.emphasis)
       : f;
@@ -14303,6 +14306,10 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
           return k.startsWith("igdb:") ? [k.slice(5)] : [];
         }),
       );
+      for (const url of assets.releaseRepair?.excludedSources ?? []) {
+        const k = pictureKey({ sourceUrl: url });
+        if (k.startsWith("igdb:")) held.add(k.slice(5));
+      }
       const more = await s
         .igdbArt(
           entry.game_title,
@@ -14315,6 +14322,7 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
       for (const a of more.filter((x) => x.kind !== "capsule")) {
         const file = path.join(`entry_${g.entry}`, "more", a.file);
         if ((assets.images ?? []).some((i) => i.file === file)) continue;
+        if (assets.releaseRepair?.excludedFiles.includes(file)) continue;
         // The same IGDB picture the entry already has, under a new folder, is no new picture (Mass Effect ranking,
         // 25 Nov 2026: every "more" picture was a second copy, and each copy was counted and shown apart).
         const key = pictureKey({ sourceUrl: a.sourceUrl, file });

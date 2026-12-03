@@ -49,8 +49,9 @@ export interface SceneFillerData {
   picture?: number;
 }
 export interface ReconFillerData {
-  /** Index into assets.clips. */
+  /** Index into assets.clips when chosen; the render looks the clip up by its file (reconClip). */
   clip: number;
+  file?: string;
   tags: ReconTag[];
   hud: boolean;
   /** The clip's length in seconds: the shot never outruns it at the slowest rate. */
@@ -239,3 +240,21 @@ export const FAMILY_WORDS: Record<FillerFamily, [string, string]> = {
   recon: ["in-game reconstruction", "in-game reconstructions"],
   explainer: ["animated explainer", "animated explainers"],
 };
+
+/**
+ * A reconstruction numbered for the list a render plays: the clip is stored by its place in assets.clips, and a render
+ * plays a filtered list, so by number it could stage another scene (3 Dec 2026). Undefined when its clip is out.
+ */
+export function reconClip<F extends MomentFiller>(
+  f: F,
+  stored: ReadonlyArray<{ file: string }>,
+  played: ReadonlyArray<{ file: string }>,
+  /** One name for a clip and its copy with sound (src/qa/recut.ts clipKey). */
+  key: (file: string) => string = (x) => x,
+): F | undefined {
+  if (f.family !== "recon") return f;
+  const d = f.data as ReconFillerData;
+  const file = d.file ?? stored[d.clip]?.file;
+  const clip = file ? played.findIndex((c) => key(c.file) === key(file)) : -1;
+  return clip < 0 ? undefined : { ...f, data: { ...d, clip } };
+}

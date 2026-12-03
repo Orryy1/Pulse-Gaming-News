@@ -910,3 +910,7 @@ When ElevenLabs is held back (balance below the job plus reserve; resets 4 Dec) 
 105. (3 Dec) Routine pictures moved to C:/PulseFactory/factory/data/routine-files (claude/test-memory). AFTER it is live: rerun windows/install-routine-files-pull.cmd's copy step (the PC runs a copy in %LOCALAPPDATA%\PulseRoutineFiles), run the puller once, check /routine/community names the new path with image_on_pc true, then run pulse-youtube-community and see the post up. The A/B thumbnail task uses the same folder.
 
 106. (3 Dec) The official next-Halo Short (score 143) failed QA three times on the same shot 5: the line is about Xbox 360 era Call of Duty and every rebuild put Halo footage on it. A rebuild should fetch the subject the QA named, or show a neutral card. The recut route refused it (long videos only), so it stays lost.
+
+(3 Dec 22:50, engine: SHORT_NARRATOR_WAIT_HOURS merged, c5ec4a5ca, deploy waiting.)
+107. A Why or evergreen Short picked under 90 minutes before its slot still dies when no voice is up (ep_20261203_bf35b62c, Chinatown Wars, 3 Dec). Move it to the next free Why slot and keep waiting. Also let /admin/retry re-voice a failed Short that only lacked a narrator (revoiceRetry is long videos only).
+108. ElevenLabs is spent (414 characters left on 3 Dec), so Liam on the PC is the only narrator until the balance resets. Tell the owner once when this happens, and check the PC voice gets its memory turn before slots.

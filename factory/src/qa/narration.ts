@@ -8,6 +8,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { FFMPEG, FFPROBE } from "../lib/bin.ts";
 import { fileURLToPath } from "node:url";
 import {
   numberWords,
@@ -34,6 +35,8 @@ export interface NarrationIssue {
   at: number; // seconds into the narration
   meant: string;
   heard: string;
+  /** Words the script never had, heard a second time in their own few seconds: the voice did say them. */
+  confirmed?: boolean;
 }
 
 export interface NarrationCheck {
@@ -301,6 +304,27 @@ export async function transcribeWords(
     ).words;
   } finally {
     await fs.rm(out, { force: true }).catch(() => undefined);
+  }
+}
+
+export async function audioSeconds(file: string): Promise<number> {
+  const { stdout } = await run(FFPROBE, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file]);
+  return Number.parseFloat(String(stdout)) || 0;
+}
+
+/** What is heard in one stretch of a file. */
+export async function hearPart(
+  file: string,
+  from: number,
+  to: number,
+  hear: (file: string) => Promise<TimedWord[]>,
+): Promise<TimedWord[]> {
+  const part = `${file}.part-${Math.round(from * 1000)}.wav`;
+  try {
+    await run(FFMPEG, ["-v", "error", "-y", "-ss", from.toFixed(2), "-t", (to - from).toFixed(2), "-i", file, "-ar", "16000", "-ac", "1", part]);
+    return await hear(part);
+  } finally {
+    await fs.rm(part, { force: true }).catch(() => undefined);
   }
 }
 
@@ -843,6 +867,65 @@ export function dropShuffles(issues: NarrationIssue[]): NarrationIssue[] {
     });
   });
   return issues.filter((_, i) => !gone.has(i));
+}
+
+/** This many words the script never had are worth a second listen; fewer is Whisper splitting a word. */
+export const UNSCRIPTED_WORDS = 3;
+/** No voice speaks faster: a line with less audio left than this needs was never said. */
+export const MAX_WORDS_PER_SECOND = 7;
+
+/**
+ * A second listen to every line heard that the script never had (3 Dec 2026). At the end of a file Whisper writes words
+ * that are not there ("Thank you for watching.", "The bad news is that the Devices of", both on the Gran Turismo 5
+ * Short, whose narration was clean): that cost a second voicing and a false alert. A line with no audio left to hold it
+ * goes, and so does one at the end its own few seconds do not repeat. Earlier in the file a line is never dropped, and
+ * one heard again is marked confirmed. At the end it is not: silence makes Whisper invent the same words twice. A listen
+ * that fails, or hears nothing at all, leaves the issue as it was.
+ */
+export async function relistenUnscripted(
+  check: NarrationCheck,
+  seconds: number,
+  /** What is heard between two times of the same narration. */
+  hear: (from: number, to: number) => Promise<TimedWord[]>,
+  maxDrift = 0.35,
+): Promise<NarrationCheck> {
+  const issues: NarrationIssue[] = [];
+  for (const issue of check.issues) {
+    const said = issue.heard.split(/\s+/).flatMap(tokens);
+    if (issue.meant || said.length < UNSCRIPTED_WORDS) {
+      issues.push(issue);
+      continue;
+    }
+    if (said.length > Math.max(0, seconds - issue.at) * MAX_WORDS_PER_SECOND) continue;
+    try {
+      const again = (
+        await hear(
+          Math.max(0, issue.at - 1),
+          Math.min(seconds, issue.at + said.length * 0.6 + 1.5),
+        )
+      ).flatMap((w) => tokens(w.text));
+      // In order, so the script's own "the" and "of" around it do not make up the line.
+      if (!again.length) {
+        issues.push(issue);
+        continue;
+      }
+      let at = 0;
+      let same = 0;
+      for (const t of said) {
+        const k = again.indexOf(t, at);
+        if (k < 0) continue;
+        same++;
+        at = k + 1;
+      }
+      const repeated = same >= said.length * 0.6;
+      const tail = issue.at + said.length * 0.5 + 1 >= seconds;
+      if (!tail) issues.push(repeated ? { ...issue, confirmed: true } : issue);
+      else if (repeated) issues.push(issue);
+    } catch {
+      issues.push(issue);
+    }
+  }
+  return { ...check, issues, ok: !issues.length && check.drift <= maxDrift };
 }
 
 /** One line for logs and Discord. */

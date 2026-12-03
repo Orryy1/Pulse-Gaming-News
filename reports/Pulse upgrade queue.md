@@ -876,3 +876,6 @@ When ElevenLabs is held back (balance below the job plus reserve; resets 4 Dec) 
 97. (3 Dec) **A ranking's closing take shows other games under the winner's "OUR PICK" banner** (co-op 13:50 It Takes Two, 14:00 Borderlands 2 over "Deep Rock Galactic"). The take should use the winner's media, or the game the line names with no banner.
 98. (3 Dec) **Co-op: a medieval dungeon clip labelled Deep Rock Galactic** (13:00-13:25, 13:45). Find which source it came from and why it matched.
 99. (3 Dec) **Co-op: blank "CO-OP GAMES TO PLAY WITH FRIENDS" cards** at 2:40, 3:00, 3:10, 5:35, 6:50, 10:45, 13:15, some for 5 s or more.
+
+(3 Dec 06:31: items 91, 93, 95 and 96 live on the Mac (8e8e8694c; suite 3,923/0). 92 done: `POST /admin/retry?id=..&recut=1[&slot=ISO]`. Co-op ranking brought back for 19:00 today. PRE_RENDER_GATE stays false until it is through.)
+100. (3 Dec) QA's dropOffending applies plan indexes (the render's filtered list) to assets.clips (src/qa/retry.ts 183): translate by file. Same fault class as 91 and 95.

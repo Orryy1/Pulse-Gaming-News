@@ -13632,10 +13632,13 @@ async function belowMediaFloor(
 async function longRenderGap(
   s: Services,
   ep: Episode,
+  /** Minutes of work still to do before the render itself (planning, depth layers, the graphics pre-pass). */
+  prepMinutes = 0,
 ): Promise<number | undefined> {
   // A proof's sandbox has no Shorts of its own: it never waits for the live schedule's windows.
   if (s.cfg.longRenderIgnoreShortWindows) return 180;
-  const minutes = longRenderMinutes(ep.assets_json?.durationSeconds);
+  const render = longRenderMinutes(ep.assets_json?.durationSeconds);
+  const minutes = Math.max(render, Math.min(120, render + prepMinutes));
   const now = s.now().getTime();
   const ahead = await shortWindows(
     s.db,
@@ -14002,7 +14005,8 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
     }
   }
   // Media are kept; everything from here on works this PC, so it waits for a gap between the Shorts.
-  if ((await longRenderGap(s, ep)) === undefined) return;
+  // The stills of a first graphics pre-pass took 41 minutes on 3 Dec 2026.
+  if ((await longRenderGap(s, ep, assets.graphicsPrepass ? 0 : 40)) === undefined) return;
   const duration = (assets.durationSeconds ?? 300) + LONG_TAIL_SECONDS;
   const words = assets.words ?? [];
   // A documentary's breathers open each chapter (assets.breaks, put in when it was voiced).

@@ -879,3 +879,5 @@ When ElevenLabs is held back (balance below the job plus reserve; resets 4 Dec) 
 
 (3 Dec 06:31: items 91, 93, 95 and 96 live on the Mac (8e8e8694c; suite 3,923/0). 92 done: `POST /admin/retry?id=..&recut=1[&slot=ISO]`. Co-op ranking brought back for 19:00 today. PRE_RENDER_GATE stays false until it is through.)
 100. (3 Dec) QA's dropOffending applies plan indexes (the render's filtered list) to assets.clips (src/qa/retry.ts 183): translate by file. Same fault class as 91 and 95.
+
+101. (3 Dec, daily review) Candidates not started: breaking stories with no pictures (Pokemon TCG Pocket twice, Blade/Arkane, Iron Man on 1-2 Dec: big stories missed for want of media) need an article-picture or card route before they are picked; packaging-rescue-4h has never run (columns that do not exist), remove it with 67; "The Why" tag on a Short that answers "not confirmed".

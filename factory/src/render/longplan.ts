@@ -464,7 +464,7 @@ export function previewShot(
   clipUsed: boolean[],
   /** LONG_STILL_MAX_SHOWS: a picture the cap has spent is not previewed (unset: any picture). */
   imageOk: (k: number) => boolean = () => true,
-  /** The outro ("Play something good this week" put Borderlands 2 behind another game's win, 3 Dec 2026): one long word alone matches only as a name: capitalised, and not for opening a sentence. */
+  /** A ranking's outro ("Play something good this week" put Borderlands 2 behind another game's win, 3 Dec 2026): a match needs a year or a name, capitalised and not for opening a sentence. */
   namesOnly = false,
 ): LongMedia | undefined {
   const mine = previewWords(sentence);
@@ -477,9 +477,10 @@ export function previewShot(
     for (const [k, show] of list.entries()) {
       if (taken.has(`${e}:${k}`)) continue;
       const shared = [...previewWords(show)].filter((w) => mine.has(w));
-      const telling = shared.some((w) => /^\d{4}$/.test(w) || (w.length >= 6 && (!namesOnly || named.has(w))));
+      const telling = shared.some((w) => /^\d{4}$/.test(w) || (namesOnly ? named.has(w) : w.length >= 6));
       const score = shared.length + (telling ? 0.5 : 0);
-      if ((shared.length >= 2 || telling) && score > (best?.score ?? 0))
+      // Two everyday words are no match either: "your group chat" kept Borderlands 2 in the sign-off (3 Dec 2026).
+      if (((!namesOnly && shared.length >= 2) || telling) && score > (best?.score ?? 0))
         best = { e, k, score };
     }
   if (!best) return undefined;

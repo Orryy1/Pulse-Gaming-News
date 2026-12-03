@@ -454,7 +454,7 @@ test("semantic: work asked for while a turn is waited for shares it, and the tur
     await new Promise((r) => setTimeout(r, 0));
     long.push(e.texts(["ggggggg"]));
     for (let i = 0; i < 50 && asked < 4; i++) await new Promise((r) => setTimeout(r, 20));
-    if (asked === 4) grant();
+    if (Number(asked) === 4) grant();
     await Promise.all(long);
     assert.equal(released, asked, "every turn taken is given back");
   } finally {

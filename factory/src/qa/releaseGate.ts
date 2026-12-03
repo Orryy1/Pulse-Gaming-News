@@ -17,7 +17,7 @@ import { z } from "zod";
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
 import type { Llm, LlmContent } from "../editorial/llm.ts";
-import { logEvent, transition, type Episode } from "../episodes.ts";
+import { logEvent, transition, type Episode, getEpisode } from "../episodes.ts";
 import { MAX_RECUTS, recutWithout, wrongMedia } from "./recut.ts";
 import type { LongPlan, MomentWindow } from "../render/longplan.ts";
 import { momentWindows, momentKeys } from "../render/longplan.ts";
@@ -743,7 +743,9 @@ export async function releaseGateStep(
     const recuts = assets.releaseRepair ? (assets.releaseRepair.recuts ?? 1) : 0;
     // Only for what other media can put right: writer's notes, placeholders or the slate would fail the recut too.
     if (recuts < MAX_RECUTS && result.recuttable && (wrong.files.length || wrong.fillers.length)) {
-      const next = recutWithout(assets, (ep.script_json ?? {}) as never, wrong, assets.releaseRepair, recuts + 1);
+      // Read again: a title corrected while the review ran must not be undone.
+      const script = (await getEpisode(s.db, ep.id))?.script_json ?? ep.script_json ?? {};
+      const next = recutWithout(assets, script as never, wrong, assets.releaseRepair, recuts + 1);
       if (await transition(s.db, ep.id, "rendered", "voiced", { assets_json: next.assets, script_json: next.script as never, qa_json: null }))
         await logEvent(s.db, ep.id, "release_repair", { excludedFiles: wrong.files, fillers: wrong.fillers, recut: recuts + 1 });
     } else if (await transition(s.db, ep.id, "rendered", "rejected", {

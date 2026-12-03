@@ -600,7 +600,8 @@ test("a film the gate rejected is cut again with its script and voice, its wrong
         { rank: 2, moments: [
           { show: "", filler: { family: "recon", data: { clip: 0 } } },
           { show: "", filler: { family: "recon", data: { clip: 1 } } },
-          { show: "", filler: { family: "kinetic", data: {} } },
+          { show: "", filler: { family: "kinetic", data: { backdrop: 1, words: "w" } } },
+          { show: "", filler: { family: "scene", data: { picture: 0 } } },
         ] },
       ],
     },
@@ -645,7 +646,7 @@ test("a film the gate rejected is cut again with its script and voice, its wrong
   // Reconstructions are told by file before the list is renumbered; one whose clip is out goes.
   const made = (script as unknown as { headline: string; entries: Array<{ rank: number; moments: Array<{ filler?: { family: string; data: object } }> }> });
   assert.equal(made.headline, "x");
-  assert.deepEqual(made.entries[2]!.moments.map((m) => m.filler?.data), [undefined, { clip: 1, file: "ok.mp4" }, {}]);
+  assert.deepEqual(made.entries[2]!.moments.map((m) => m.filler?.data), [undefined, { clip: 1, file: "ok.mp4" }, { backdrop: 0, words: "w" }, {}], "pictures are renumbered, or gone with theirs");
   // Chapters count from the lowest rank: 2:4 is the winner's fifth line, whose filler scored 0.
   assert.equal(made.entries[0]!.moments[4]!.filler, undefined);
   assert.equal(coveredMoments(2, made.entries[0]!.moments as never, [], []).has(4), false, "its line is searched for too");

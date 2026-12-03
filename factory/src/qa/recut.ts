@@ -81,6 +81,19 @@ export function recutWithout(
   // A filler the review scored 0 goes, or its line would count as covered and stay bare. A reconstruction is stored by
   // its clip's place in the list, which has just changed: it is told by its file from here on, and goes with its clip.
   const bad = new Set(wrong.fillers);
+  // A card's backdrop and a drawn scene's picture are places in the picture list, which has changed too.
+  const renumbered = (data: object): object => {
+    const d: Record<string, unknown> = { ...data };
+    for (const field of ["backdrop", "picture"] as const) {
+      const was = d[field];
+      if (typeof was !== "number") continue;
+      const file = assets.images?.[was]?.file;
+      const at = file === undefined ? -1 : (next.images ?? []).findIndex((x) => x.file === file);
+      if (at < 0) delete d[field];
+      else d[field] = at;
+    }
+    return d;
+  };
   const chapters = [...(script.entries ?? [])].sort((a, b) => b.rank - a.rank);
   const entries = script.entries?.map((e) => ({
     ...e,
@@ -88,7 +101,7 @@ export function recutWithout(
       if (!m.filler) return m;
       const { filler, ...bare } = m;
       if (bad.has(`${chapters.indexOf(e)}:${k}`)) return bare;
-      if (filler.family !== "recon") return m;
+      if (filler.family !== "recon") return { ...m, filler: { ...filler, data: renumbered(filler.data) } as MomentFiller };
       const d = filler.data as ReconFillerData;
       const file = d.file ?? assets.clips?.[d.clip]?.file;
       return !file || isOut(file) ? bare : { ...m, filler: { ...filler, data: { ...d, file } } };

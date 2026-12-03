@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import {
   askFirst,
@@ -44,8 +44,10 @@ import { createEpisode, getEpisode, type Episode } from "../src/episodes.ts";
 import type { GameplayReview } from "../src/gameplay.ts";
 import { gameplayScript } from "../src/gameplay.ts";
 import { loadConfig, type Config } from "../src/config.ts";
-import { testConfig, testDb } from "./helpers.ts";
+import { testConfig, closeTestDbs, testDb } from "./helpers.ts";
 import type { Db } from "../src/db.ts";
+
+afterEach(closeTestDbs);
 
 const ON: Partial<Config> = {
   gtaDaily: true,

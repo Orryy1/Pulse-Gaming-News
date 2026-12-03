@@ -1,6 +1,6 @@
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { testDb } from "./helpers.ts";
+import { closeTestDbs, testDb } from "./helpers.ts";
 import { arguableQuestion, firstComment } from "../src/social/firstcomment.ts";
 import {
   firstCommentCheckTick,
@@ -31,6 +31,8 @@ import {
   resetReplyMemory,
 } from "../src/youtube/replies.ts";
 import { pinnedCommentProblems } from "../src/youtube/pinned.ts";
+
+afterEach(closeTestDbs);
 
 const NOW = new Date("2026-11-05T12:00:00Z");
 

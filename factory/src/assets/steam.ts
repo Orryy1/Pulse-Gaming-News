@@ -141,6 +141,13 @@ const NOT_THE_GAME = new Set([
   "benchmark",
 ]);
 
+/**
+ * Words a Steam listing may add straight after the game's name and still be that game's page: editions and re-releases
+ * ("Mass Effect Legendary Edition", "Metro 2033 Redux", "Grand Theft Auto V Enhanced"). Not "Dungeons" or "Legends".
+ */
+const STEAM_EDITION =
+  /^(remastered|remaster|remake|remade|redux|definitive|edition|intergrade|goty|game|of|the|year|complete|enhanced|legacy|deluxe|ultimate|anniversary|directors|director|cut|royal|reload|hd|legendary|collection|trilogy|anthology|special|gold|premium|standard|digital|online)$/;
+
 const sequelNumbers = (words: string[]) =>
   words
     .filter((w) => /^\d{1,2}$/.test(w) && Number(w) >= 1 && Number(w) <= 20)
@@ -166,6 +173,20 @@ export function sameGame(term: string, name: string): boolean {
   return false;
 }
 
+/** Whether the words a listing's name (before any subtitle) adds after the game's name are only editions or a year. */
+function onlyEditionAfter(term: string, head: string): boolean {
+  const want = nameWords(term);
+  const have = nameWords(head);
+  for (let i = 0; i + want.length <= have.length; i++) {
+    if (!want.every((w, j) => have[i + j] === w)) continue;
+    return have
+      .slice(i + want.length)
+      .every((w) => STEAM_EDITION.test(w) || /^(19|20)\d\d$/.test(w));
+  }
+  // The game's name runs into the subtitle ("Black Myth: Wukong") or sits in it ("Call of Duty: Modern Warfare III").
+  return true;
+}
+
 export function bestMatch(
   term: string,
   items: StoreSearchItem[],
@@ -184,7 +205,14 @@ export function bestMatch(
     // "Bully Beatdown" over Rockstar's game because the edition subtitle cost two words.
     const head = it.name.split(/\s*[:–—]\s*|\s+-\s+/)[0] ?? it.name;
     const exactHead = nameWords(head).join(" ") === nameWords(term).join(" ");
-    const score = exactHead
+    // 3 Dec 2026: "Minecraft" scored 0.92 for "Minecraft Dungeons" (the original is not on Steam), so a why Short on
+    // Minecraft got the spin-off's art and failed QA three times. Words the listing's name adds straight after the
+    // game's name, before any subtitle, must be edition words or a year, or it is another game in the series.
+    if (!exactHead && !onlyEditionAfter(term, head)) continue;
+    const exactWhole = nameWords(it.name).join(" ") === nameWords(term).join(" ");
+    const score = exactWhole
+      ? 1.01
+      : exactHead
       ? 1
       : shared / want.size - Math.max(0, have.size - want.size) * 0.08;
     if (score > bestScore) {

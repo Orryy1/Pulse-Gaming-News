@@ -581,6 +581,10 @@ const ALERT_RE =
   /paused|needs you|no new short has started|gave up|qa failed|failed|could not|is not on youtube yet/i;
 const BACK_ON_RE =
   /back on|resumed|answering again|lifted|recovered|working again/i;
+/** Alerts the factory itself marks as expected, not a fault (src/assets/visionrelay.ts GUARD_ALERT: picture checks
+ *  paused by the PC's render guard during an Orryy render). 3 Dec 2026: one started a fix session at 02:03 while
+ *  the Orryy render it named was running. The long and stuck versions carry no such marker, so they still count. */
+const EXPECTED_RE = /render guard \(expected/i;
 /** Steps only the owner can take. */
 export const OWNER_RE =
   /sign in again|signing in again|signed out|verify it.s you|password|full disk access|log in again|reconnect|re-connect|two-step|2-step/i;
@@ -598,7 +602,8 @@ export function alertFaults(alerts: readonly Alert[], now: Date): Fault[] {
   for (const a of recent) {
     if (
       !(ALERT_RE.test(a.text) || OWNER_RE.test(a.text)) ||
-      BACK_ON_RE.test(a.text)
+      BACK_ON_RE.test(a.text) ||
+      EXPECTED_RE.test(a.text)
     )
       continue;
     const subject = a.text

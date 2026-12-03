@@ -2,6 +2,23 @@
 
 Ranked list the weekly improvement task (Thursdays 11:00) works from. Top item first. Each entry says why, what to build and how we'll know it worked.
 
+## Weekly ranking, 3 Dec (weekly cycle)
+
+Nothing started: the guardrail tripped (see Pulse experiments.md). Scout evidence is public counts picked by views, so treat it as leads.
+
+1. **Fewer GTA 6 Shorts, more of the rest** (running: e5 to 17 Dec; GAME_DAY_CAP judged 4 Dec). Medians 39 against 392.5.
+2. **Single-fact long videos, 5 to 11 minutes** ("The [year] game that [fact]"). ChipThoughts, 1,020 subscribers: 887,000, but its follow-up 8,600. Watch hours are the realistic Partner Programme route.
+3. **Item 68, one-incident stories off GTA.** PatchedOut's three Gabe Newell Shorts 790,000 to 1.9M. Start after STORY_PREMISE_GATE is judged (10 Dec).
+4. **Item 69, the writer floor**, and finishing the SCRIPT_ROOM test.
+5. **Event-day search Shorts for non-GTA games** (our Silksong Short: 64% search, 2,700 views).
+6. **Buy, wait or skip on a live price** (1,100 and 234 views; thin). Then Pip at 25%, then item 70.
+
+Hold OPEN_MOTION: the retention findings conflict (still pictures -18, moving openings -16). Tools noted, untested: FFmpeg 9.1, Remotion 4.0.546.
+
+Partner Programme: YouTube's blog of 10 Aug 2026 gives 8,000 qualified hours or 20M qualified Shorts views for new applicants from 1 Feb 2027; its text does not state the 1,000 subscribers.
+
+Items 83 and 86: built and reviewed on claude/weekly-3dec (37882f188), merge gate queued 3 Dec 11:25.
+
 ## Part done 2 Dec 22:50 (engine): a writer outage no longer spends a Short's tries (REVIEWER_WAIT_HOURS=3)
 
 Writing steps only (merged 9c2118201). STILL OPEN from the item below: the render step (dropped picture checks, unscored shots). Waiting there re-renders every try and can loop on a fault in the video itself, so it first needs the shot review to say "reviewer unreachable" distinctly from a partial answer, and a check that the reviewer is back before rendering. Also open: the merge gate's default stage folder is gone; set MERGE_GATE_STAGE or move the default off the temp folder.

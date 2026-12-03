@@ -164,6 +164,8 @@ test("a long render is planned from the orchestrator's history, two hours withou
   process.env.ORCH_RESERVATIONS_DIR = path.join(state, "reservations");
   try {
     assert.equal(longRenderMinutes(), 120);
+    // Without history, by the film's length: the Mac's 14-minute film took 14 minutes (3 Dec 2026).
+    assert.deepEqual([300, 854, 1800, 5400, 0, NaN].map((x) => Math.round(longRenderMinutes(x))), [40, 43, 75, 120, 120, 120]);
     fs.mkdirSync(state, { recursive: true });
     const line = (kind: string, seconds: number, outcome = "done") =>
       JSON.stringify({ kind, seconds, outcome, project: "pulse" });
@@ -173,6 +175,7 @@ test("a long render is planned from the orchestrator's history, two hours withou
     );
     // The slowest finished long render (90 min) and 20 for the work around it.
     assert.equal(longRenderMinutes(), 110);
+    assert.equal(longRenderMinutes(854), 110, "history comes first");
     // A preview excerpt alone never plans a full video at a few minutes.
     fs.writeFileSync(path.join(state, "history.jsonl"), line("pulse:long", 120));
     assert.equal(longRenderMinutes(), 80);

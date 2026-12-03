@@ -13635,7 +13635,7 @@ async function longRenderGap(
 ): Promise<number | undefined> {
   // A proof's sandbox has no Shorts of its own: it never waits for the live schedule's windows.
   if (s.cfg.longRenderIgnoreShortWindows) return 180;
-  const minutes = longRenderMinutes();
+  const minutes = longRenderMinutes(ep.assets_json?.durationSeconds);
   const now = s.now().getTime();
   const ahead = await shortWindows(
     s.db,

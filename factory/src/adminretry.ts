@@ -1,3 +1,5 @@
+import { lacksNarrator } from "./narratorwait.ts";
+
 /**
  * Which episodes /admin/retry?rewrite=1 writes again from their stored topic (src/server.ts). Pure, so it is tested
  * without a server or a database.
@@ -52,3 +54,27 @@ export const REWRITE_CLEARED_COLUMNS = [
   "publish_at",
   "youtube_status",
 ] as const;
+
+/**
+ * A written long video that failed only because no narrator was free (3 Dec 2026: the Cyberpunk 2077 documentary
+ * ep_20261202_c59c3b05 failed three times on 2 Dec while ElevenLabs was short and the PC's voice gave way to an Orryy
+ * render, before src/narratorwait.ts kept such scripts waiting). /admin/retry puts it back to "scripted" with its
+ * script and slot, so it is voiced as written rather than written again. Pure.
+ */
+export interface RevoiceCandidate {
+  status: string;
+  lane: string;
+  assets_json: { audio?: unknown } | null;
+  script_json: unknown;
+  last_error: string | null;
+}
+
+export function revoiceRetry(ep: RevoiceCandidate): boolean {
+  return (
+    ep.status === "failed" &&
+    ep.lane === "longform" &&
+    !ep.assets_json?.audio &&
+    ep.script_json != null &&
+    lacksNarrator(ep.last_error ?? "")
+  );
+}

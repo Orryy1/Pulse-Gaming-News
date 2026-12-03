@@ -379,7 +379,7 @@ import { isVisionPaused, whenVisionPaused } from "./assets/visionrelay.ts";
 import { REVIEWER_SLOT_MARGIN_MINUTES, lacksReviewer, reviewerRetryAt, reviewerWaitingSince } from "./reviewerwait.ts";
 import { clipKey } from "./qa/recut.ts";
 import { reconClip } from "./render/fillerplan.ts";
-import { NARRATOR_RETRY_MINUTES, NARRATOR_WAIT_HOURS, SHORT_NARRATOR_RETRY_MINUTES, documentaryWaiting, lacksNarrator, shortNarratorWaitHours, waitingSince } from "./narratorwait.ts";
+import { NARRATOR_RETRY_MINUTES, NARRATOR_SLOT_MARGIN_MINUTES, NARRATOR_WAIT_HOURS, SHORT_NARRATOR_RETRY_MINUTES, documentaryWaiting, lacksNarrator, shortNarratorWaitHours, waitingSince } from "./narratorwait.ts";
 import { readRequests, requestsBlock } from "./social/requests.ts";
 import {
   buildTags,
@@ -19392,10 +19392,12 @@ async function waitForNarrator(s: Services, ep: Episode, msg: string): Promise<b
   const since = await waitingSince(s.db, ep.id);
   const now = s.now();
   if (since && now.getTime() - since.getTime() > hours * 3_600_000) return false;
+  const retryAt = new Date(now.getTime() + minutes * 60_000);
+  if (!long && ep.slot_at && retryAt.getTime() > new Date(ep.slot_at).getTime() - NARRATOR_SLOT_MARGIN_MINUTES * 60_000) return false;
   // Its slot stays its own: a freed one would be filled by another script. LONG_RESLOT moves a late upload.
   await s.db.query(
     `UPDATE episodes SET next_attempt_at = $2, last_error = $3, updated_at = now() WHERE id = $1 AND status = 'scripted'`,
-    [ep.id, new Date(now.getTime() + minutes * 60_000), msg.slice(0, 2000)],
+    [ep.id, retryAt, msg.slice(0, 2000)],
   );
   log("info", long ? "written long video waits for a narrator" : "written Short waits for a narrator", { id: ep.id });
   if (!since) {

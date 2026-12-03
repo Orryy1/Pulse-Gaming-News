@@ -36,8 +36,13 @@ async function run(hours: number, tries: number, lane = "news", slotAt: string |
   return ep;
 }
 
-test("a Short with no narrator keeps its tries while it waits, whatever its slot", async () => {
-  const ep = await run(24, 8, "news", "2026-12-03T21:00:00Z");
+test("close to its slot a Short stops waiting, so it never goes out late", async () => {
+  assert.equal((await run(8, 3, "news", "2026-12-03T21:00:00Z")).status, "failed");
+  assert.equal((await run(8, 3, "evergreen", "2026-12-04T09:00:00Z")).attempts, 0);
+});
+
+test("a Short with no narrator keeps its tries while it waits", async () => {
+  const ep = await run(24, 8);
   assert.equal(ep.status, "scripted");
   assert.equal(ep.attempts, 0);
   assert.equal(ep.last_error, NO_VOICE);
@@ -59,9 +64,24 @@ test("any other narration fault is not waited for", async () => {
 test("breaking news waits three hours at most", async () => {
   assert.equal(shortNarratorWaitHours("news_breaking", 24), 3);
   assert.equal(shortNarratorWaitHours("news_breaking", 0), 0);
-  assert.equal(shortNarratorWaitHours("evergreen", 24), 24);
+  assert.equal(shortNarratorWaitHours("evergreen", 24), 8);
+  assert.equal(shortNarratorWaitHours("evergreen", 4), 4);
   assert.equal((await run(24, 8, "news_breaking")).attempts, 0);
   assert.equal((await run(24, 18, "news_breaking")).status, "failed");
+});
+
+test("a breaking Short waiting for a narrator does not hold up a reload", async () => {
+  const { inFlightCount } = await import("../src/reload.ts");
+  const db = await testDb();
+  const now = new Date("2026-12-03T20:00:00Z");
+  await db.query(
+    `INSERT INTO episodes (id, story_hash, status, story_json, lane, last_error, next_attempt_at)
+     VALUES ('ep_r', 'h_r', 'scripted', '{"headline":"A Short","items":[]}', 'news_breaking', $1, $2)`,
+    [NO_VOICE, new Date(now.getTime() + 15 * 60_000)],
+  );
+  assert.equal(await inFlightCount(db, now), 0);
+  assert.equal(await inFlightCount(db, new Date(now.getTime() + 12 * 60_000)), 1);
+  await db.close();
 });
 
 test("the hourly watch does not call a waiting Short stuck", async () => {

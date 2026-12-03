@@ -3,8 +3,9 @@
 // Codex went on them. A script that only lacks a voice is kept, its tries unspent, and no new documentary is picked while
 // one waits.
 // 3 Dec 2026: Shorts wait too (SHORT_NARRATOR_WAIT_HOURS, 0 = off). With ElevenLabs spent and the PC's voice queued for
-// memory, each Short spent its three tries within the hour and was lost. A refilled slot could not be voiced either, so
-// a slot does not end the wait; the upload step already re-slots a late Short or holds stale news for the owner.
+// memory, each Short spent its three tries within the hour and was lost. Nothing downstream holds a Short that is late at
+// the voice step, so the wait is short (eight hours at most, breaking news three) and ends ninety minutes before a slot,
+// which also leaves a ready spare time to fill it.
 import type { Db } from "./db.ts";
 
 /** How long a written long video waits: past it, it fails as before. The longest gap is a quiet weekend for the PC. */
@@ -14,9 +15,14 @@ export const SHORT_NARRATOR_RETRY_MINUTES = 15;
 /** Breaking news is not worth voicing much later than this. */
 export const BREAKING_NARRATOR_WAIT_HOURS = 3;
 
+/** Under every lane's stale limit (src/lanes.ts) and the hourly watch's own eight hours. */
+export const SHORT_NARRATOR_MAX_HOURS = 8;
+/** A Short with a slot stops waiting this long before it, then has its ordinary three tries. */
+export const NARRATOR_SLOT_MARGIN_MINUTES = 90;
+
 /** How long a Short in this lane waits for a narrator (pure); 0 = it does not. */
 export function shortNarratorWaitHours(lane: string, setting: number): number {
-  return lane === "news_breaking" ? Math.min(setting, BREAKING_NARRATOR_WAIT_HOURS) : setting;
+  return Math.min(setting, lane === "news_breaking" ? BREAKING_NARRATOR_WAIT_HOURS : SHORT_NARRATOR_MAX_HOURS);
 }
 
 /** What each provider says when it has no voice to give, before anything is bought or rendered. */

@@ -15486,7 +15486,7 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
     process.env.PRE_RENDER_GATE === "true" &&
     s.cfg.visionQa &&
     plan.shots.length &&
-    assets.preRenderChecked !== planKey(plan)
+    assets.preRenderChecked !== planKey(plan, clips, images)
   ) {
     try {
       const chapters = [...(script.entries ?? [])]
@@ -15536,8 +15536,9 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
         plan.shots = pre.plan.shots;
         assets.longPlan = plan;
       }
-      // Not marked while shots went unscored (the model was down): it is looked at again.
-      if (pre.scored.every((x) => x.score !== undefined)) assets.preRenderChecked = planKey(plan);
+      // Not marked while many shots went unscored (the model was down): it is looked at again.
+      if (pre.scored.filter((x) => x.score === undefined).length <= pre.scored.length / 10)
+        assets.preRenderChecked = planKey(plan, clips, images);
       await s.db.query(`UPDATE episodes SET assets_json = $2 WHERE id = $1`, [ep.id, JSON.stringify(assets)]);
       await logEvent(s.db, ep.id, "pre_render_gate", {
         stats: pre.stats,

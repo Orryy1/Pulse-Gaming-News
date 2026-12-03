@@ -86,10 +86,29 @@ export interface PreRenderGateResult {
   readyToRender: boolean;
 }
 
-/** Names a plan's pictures: a plan already checked is not scored again each time its render waits its turn. */
-export function planKey(plan: Pick<LongPlan, "shots">): string {
+/**
+ * Names a plan by the files it shows: a plan already checked is not scored again each time its render waits its turn.
+ * Field by field, as the database hands an object's keys back in another order.
+ */
+export function planKey(
+  plan: Pick<LongPlan, "shots">,
+  clips: ReadonlyArray<{ file: string }>,
+  images: ReadonlyArray<{ file: string }>,
+): string {
   return createHash("sha256")
-    .update(JSON.stringify(plan.shots.map((s) => [s.start, s.end, s.media])))
+    .update(
+      JSON.stringify(
+        plan.shots.map(({ start, end, media: m }) => [
+          start,
+          end,
+          m.type,
+          m.index,
+          m.entry ?? null,
+          m.from ?? null,
+          (m.type === "clip" ? clips[m.index]?.file : m.type === "image" ? images[m.index]?.file : undefined) ?? null,
+        ]),
+      ),
+    )
     .digest("hex")
     .slice(0, 16);
 }
@@ -170,8 +189,8 @@ const ANY_LINE_ART = new Set(["screenshot", "hero", "header"]);
  * moment or picture already shown. A still takes only a still's place (the planner's caps on how long one holds), and
  * a chapter's opening still stays a still (the rank card lands on it). Where the planner is strict a clip plays only
  * on its own sentence; one picked for none may fill in here because its picture is looked at before it is kept.
- * Graphics, shots outside every chapter, and pictures of a named person or a cutscene found for the line (judged
- * here without their caption) are left as planned.
+ * Graphics, shots outside every chapter, a cutscene found for the line, and any picture that is not the game's own
+ * art (a person, a photo, an article: judged here without its caption) are left as planned.
  */
 export function repairPlanShots(
   plan: LongPlan,

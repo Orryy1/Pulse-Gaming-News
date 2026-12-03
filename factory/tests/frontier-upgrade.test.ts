@@ -408,9 +408,13 @@ test("repairPlanShots: only media of the shot's own chapter, under the planner's
   const vs = (old: boolean) =>
     repairPlanShots(plan, [bad(0, 1, 4)], { clips: [{ ...used, old: false }, { ...ok, old }], images: [], versus: true }).swaps.length;
   assert.deepEqual([vs(true), vs(false)], [0, 1]);
-  // A plan is known again by its pictures.
-  assert.equal(planKey(plan), planKey(structuredClone(plan)));
-  assert.notEqual(planKey(plan), planKey({ shots: [shot(0, 90, { type: "clip", index: 1 })] }));
+  // A plan is known again by its files, whatever order the database hands its keys back in.
+  const files = [{ file: "a.mp4" }];
+  const stored = { shots: plan.shots.map((x) => ({ ...x, media: Object.fromEntries(Object.entries(x.media).reverse()) as typeof x.media })) };
+  assert.notEqual(JSON.stringify(stored.shots[1]), JSON.stringify(plan.shots[1]));
+  assert.equal(planKey(stored, files, []), planKey(plan, files, []));
+  assert.notEqual(planKey(plan, [{ file: "b.mp4" }], []), planKey(plan, files, []));
+  assert.notEqual(planKey({ shots: [shot(0, 90, { type: "clip", index: 0, from: 30 })] }, files, []), planKey({ shots: [shot(0, 90, { type: "clip", index: 0 })] }, files, []));
 });
 
 test("retentionBoost: replaces static take holds (>3s) and reduces still-picture drop-off risk", () => {

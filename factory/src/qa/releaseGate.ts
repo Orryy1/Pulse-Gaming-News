@@ -397,7 +397,7 @@ export async function scoreShots(
     return {
       ...s,
       ...(asked.has(s) ? { evidence: sequenceFor(s) ? ("sequence" as const) : ("frame" as const) } : {}),
-      score: f ? Math.max(0, Math.min(3, Math.round(f.score))) : undefined,
+      score: f ? (f.unsafe ? 0 : Math.max(0, Math.min(3, Math.round(f.score)))) : undefined,
       reason: f ? f.reason.slice(0, 200) : "not scored",
       ...(f?.unsafe ? { unsafe: true } : {}),
     };
@@ -742,10 +742,10 @@ export async function releaseGateStep(
     const wrong = wrongMedia(result.shots, assets);
     const recuts = assets.releaseRepair ? (assets.releaseRepair.recuts ?? 1) : 0;
     // Only for what other media can put right: writer's notes, placeholders or the slate would fail the recut too.
-    if (recuts < MAX_RECUTS && result.recuttable && (wrong.files.length || wrong.graphics.length)) {
-      const next = recutWithout(assets, wrong, assets.releaseRepair, recuts + 1);
-      if (await transition(s.db, ep.id, "rendered", "voiced", { assets_json: next, qa_json: null }))
-        await logEvent(s.db, ep.id, "release_repair", { excludedFiles: wrong.files, graphics: wrong.graphics, recut: recuts + 1 });
+    if (recuts < MAX_RECUTS && result.recuttable && (wrong.files.length || wrong.fillers.length)) {
+      const next = recutWithout(assets, (ep.script_json ?? {}) as never, wrong, assets.releaseRepair, recuts + 1);
+      if (await transition(s.db, ep.id, "rendered", "voiced", { assets_json: next.assets, script_json: next.script as never, qa_json: null }))
+        await logEvent(s.db, ep.id, "release_repair", { excludedFiles: wrong.files, fillers: wrong.fillers, recut: recuts + 1 });
     } else if (await transition(s.db, ep.id, "rendered", "rejected", {
       last_error: result.reasons.join(", ") || "release quality below threshold",
     })) {

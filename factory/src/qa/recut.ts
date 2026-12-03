@@ -4,74 +4,105 @@
 
 import type { Episode } from "../episodes.ts";
 import { addDays, dayKey, localTime } from "../lanes.ts";
+import type { MomentFiller, ReconFillerData } from "../render/fillerplan.ts";
 import { pictureKey } from "../render/stillcap.ts";
 import type { GateResult, ScoredShot } from "./releaseGate.ts";
 
 type Assets = NonNullable<Episode["assets_json"]>;
+interface Script {
+  entries?: Array<{ rank: number; moments?: Array<{ filler?: MomentFiller }> }>;
+}
 
 /** How many times a film that fails the gate is cut again before it is rejected. */
 export const MAX_RECUTS = 2;
 
-/** A clip that is out of the film keeps its place in the list, which graphics number, but belongs to no chapter. */
-export const RETIRED_ENTRY = -1;
+type ShotScore = Pick<ScoredShot, "index" | "score" | "unsafe">;
 
-type ShotScore = Pick<ScoredShot, "index" | "score">;
+/** A clip by any of its names: the render plays a copy with its sound mixed in (clip_3.sound.mp4) under another name. */
+export const clipKey = (file: string): string => file.replace(/(?:\.(?:sound|sfx))?\.[a-z0-9]+$/i, "");
 
-/** The files behind the shots scored 0. One that also serves another line well (2 or 3) stays. */
+/** The media behind the shots scored 0. One that also serves another line well (2 or 3) stays, unless it is unsafe. */
 export function wrongFiles(
   shots: ShotScore[],
   assets: Pick<Assets, "longPlan" | "longPlanVisualInputs" | "clips" | "images">,
 ): string[] {
   const wrong = new Set<string>();
   const good = new Set<string>();
+  const unsafe = new Set<string>();
+  const stored = new Map((assets.clips ?? []).map((c) => [clipKey(c.file), c.file]));
   for (const shot of shots) {
-    if (shot.score !== 0 && !(shot.score !== undefined && shot.score >= 2)) continue;
+    if (shot.score === undefined || shot.score === 1) continue;
     const media = assets.longPlan?.shots[shot.index]?.media;
-    const file =
-      media?.type === "clip"
-        ? (assets.longPlanVisualInputs?.files[media.index] ?? assets.clips?.[media.index]?.file)
-        : media?.type === "image"
-          ? assets.images?.[media.index]?.file
-          : undefined;
-    if (file) (shot.score === 0 ? wrong : good).add(file);
+    const played =
+      media?.type === "clip" ? (assets.longPlanVisualInputs?.files[media.index] ?? assets.clips?.[media.index]?.file) : undefined;
+    const file = played ? (stored.get(clipKey(played)) ?? played) : media?.type === "image" ? assets.images?.[media.index]?.file : undefined;
+    if (!file) continue;
+    if (shot.unsafe) unsafe.add(file);
+    (shot.score === 0 ? wrong : good).add(file);
   }
-  return [...wrong].filter((f) => !good.has(f));
+  return [...wrong].filter((f) => unsafe.has(f) || !good.has(f));
 }
 
-/** Where a 0 can be put right by other media: the wrong files, and the graphics to leave out ("entry:moment"). */
-export function wrongMedia(shots: ShotScore[], assets: Assets): { files: string[]; graphics: string[] } {
-  const graphics = shots.flatMap((x) => {
+/** What the review scored 0: files, and fillers drawn for a line ("entry:moment"). */
+export function wrongMedia(shots: ShotScore[], assets: Assets): { files: string[]; fillers: string[] } {
+  const fillers = shots.flatMap((x) => {
     const m = assets.longPlan?.shots[x.index]?.media;
     return x.score === 0 && m?.type === "filler" && m.entry !== undefined ? [`${m.entry}:${m.index}`] : [];
   });
-  return { files: wrongFiles(shots, assets), graphics: [...new Set(graphics)] };
+  return { files: wrongFiles(shots, assets), fillers: [...new Set(fillers)] };
 }
 
-/** The assets for a recut: the wrong media out for good, everything placed by it or around it made again. Pure. */
+/**
+ * The assets and script for a recut: the wrong media gone for good, its lines bare so they are searched for again, and
+ * everything made from the old lists made again. Pure.
+ */
 export function recutWithout(
   assets: Assets,
-  wrong: { files: string[]; graphics: string[] },
+  script: Script,
+  wrong: { files: string[]; fillers: string[] },
   earlier: Assets["releaseRepair"],
   recuts: number,
-): Assets {
-  const out = new Set([...(earlier?.excludedFiles ?? []), ...wrong.files]);
+): { assets: Assets; script: Script } {
+  const out = new Set([...(earlier?.excludedFiles ?? []), ...wrong.files].map(clipKey));
+  const isOut = (file: string) => out.has(clipKey(file));
   const next: Assets = { ...assets };
-  if (next.clips)
-    next.clips = next.clips.map((c) => (out.has(c.file) ? { ...c, beatIndex: RETIRED_ENTRY, moment: undefined } : c));
   const sources = new Set(earlier?.excludedSources ?? []);
-  if (next.images)
-    next.images = next.images.filter((i) => {
-      if (!out.has(i.file)) return true;
-      // Only an address that stands for one picture: a trailer's stands for every frame cut from it.
-      if (i.sourceUrl && !pictureKey(i).startsWith("f:")) sources.add(i.sourceUrl);
-      return false;
-    });
-  if (wrong.graphics.length) next.quietMoments = [...new Set([...(next.quietMoments ?? []), ...wrong.graphics])];
+  // A stock clip's address, and a picture's when it stands for that one picture (a trailer's stands for every frame cut
+  // from it, so it is told by its file): neither is fetched for this video again.
+  next.clips = assets.clips?.filter((c) => {
+    if (isOut(c.file) && c.stock && c.sourceUrl) sources.add(c.sourceUrl);
+    return !isOut(c.file);
+  });
+  next.images = assets.images?.filter((x) => {
+    if (isOut(x.file) && x.sourceUrl && !pictureKey(x).startsWith("f:")) sources.add(x.sourceUrl);
+    return !isOut(x.file);
+  });
+  for (const k of ["clips", "images"] as const) if (!next[k]) delete next[k];
+  // A filler the review scored 0 goes, or its line would count as covered and stay bare. A reconstruction is stored by
+  // its clip's place in the list, which has just changed: it is told by its file from here on, and goes with its clip.
+  const bad = new Set(wrong.fillers);
+  const chapters = [...(script.entries ?? [])].sort((a, b) => b.rank - a.rank);
+  const entries = script.entries?.map((e) => ({
+    ...e,
+    moments: e.moments?.map((m, k) => {
+      if (!m.filler) return m;
+      const { filler, ...bare } = m;
+      if (bad.has(`${chapters.indexOf(e)}:${k}`)) return bare;
+      if (filler.family !== "recon") return m;
+      const d = filler.data as ReconFillerData;
+      const file = d.file ?? assets.clips?.[d.clip]?.file;
+      return !file || isOut(file) ? bare : { ...m, filler: { ...filler, data: { ...d, file } } };
+    }),
+  }));
   // The plan; the search for bare lines; the checks of the graphics it may add; and what points at pictures by number.
   for (const k of ["longPlan", "filled", "graphicsPrepass", "annotations", "textDetails", "preRenderChecked"] as const)
     delete next[k];
-  next.releaseRepair = { excludedFiles: [...out], ...(sources.size ? { excludedSources: [...sources] } : {}), recuts };
-  return next;
+  next.releaseRepair = {
+    excludedFiles: [...new Set([...(earlier?.excludedFiles ?? []), ...wrong.files])],
+    ...(sources.size ? { excludedSources: [...sources] } : {}),
+    recuts,
+  };
+  return { assets: next, script: { ...script, ...(entries ? { entries } : {}) } as Script };
 }
 
 type Recuttable = Pick<Episode, "status" | "lane" | "assets_json" | "qa_json" | "script_json" | "last_error"> & {
@@ -82,13 +113,13 @@ type Recuttable = Pick<Episode, "status" | "lane" | "assets_json" | "qa_json" | 
  * /admin/retry?recut=1: a long video the release gate itself rejected, cut again from its own script and voice. One the
  * owner rejected, or that passed the gate, is never brought back. Pure.
  */
-export function recutAssets(ep: Recuttable): Assets | undefined {
+export function recutAssets(ep: Recuttable): { assets: Assets; script: Script } | undefined {
   if (ep.status !== "rejected" || ep.lane !== "longform" || ep.youtube_video_id) return undefined;
   if (!ep.script_json || !ep.assets_json?.audio) return undefined;
   const release = ep.qa_json?.release as GateResult | undefined;
   // transition() to "rejected" by hand clears last_error; the gate's own leaves its reasons there.
   if (release?.pass !== false || !release.shots?.length || ep.last_error !== release.reasons.join(", ")) return undefined;
-  return recutWithout(ep.assets_json, wrongMedia(release.shots, ep.assets_json), undefined, 1);
+  return recutWithout(ep.assets_json, ep.script_json as Script, wrongMedia(release.shots, ep.assets_json), undefined, 1);
 }
 
 /** A recut is searched, rendered around the Shorts and reviewed: it needs a working day. */

@@ -1418,6 +1418,10 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
       // door after a fix to the writer) is written again from its stored story (20 Nov 2026: the weekly explainer).
       // A rejected one too, voiced or not, unless it reached YouTube: its voice and assets go with the script
       // (25 Nov 2026: the Cyberpunk 2077 documentary, rejected for disputed lines, src/adminretry.ts).
+      if (url.searchParams.get("rewrite") === "1" && url.searchParams.get("recut") === "1") {
+        res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ ok: false, error: "rewrite or recut, not both" }));
+        return;
+      }
       const rewrite = ep && url.searchParams.get("rewrite") === "1" ? rewriteRetry(ep) : undefined;
       if (ep && rewrite && !rewrite.ok && ep.status === "rejected") {
         res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ ok: false, error: rewrite.why }));
@@ -1466,10 +1470,10 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
       }
       // recut=1: a long video the release gate rejected is cut again, its script and voice kept (src/adminretry.ts).
       if (ep && url.searchParams.get("recut") === "1") {
-        const assets = url.searchParams.get("rewrite") === "1" ? undefined : recutAssets(ep);
+        const recut = recutAssets(ep);
         const refuse = (error: string) =>
           res.writeHead(409, { "content-type": "application/json" }).end(JSON.stringify({ ok: false, error }));
-        if (!assets) return refuse("only a long video the release gate rejected, voiced and never uploaded, is cut again");
+        if (!recut) return refuse("only a long video the release gate rejected, voiced and never uploaded, is cut again");
         // Its slot was given up when it was rejected: the same hour on the next free day, never another video's.
         // slot=<ISO time> names one instead: the hour may be planned for a lane that has not made its video yet.
         const asked = url.searchParams.get("slot");
@@ -1479,19 +1483,19 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
           named ?? (ep.slot_at ? nextSameHour(new Date(ep.slot_at), new Date(), await takenSlots(db), cfg.timezone) : undefined);
         if (!fs.existsSync(path.join(episodeDir(cfg, ep.id), String(ep.assets_json?.audio)))) return refuse("its narration is no longer on disk");
         const [moved] = await db.query<{ id: string }>(
-          `UPDATE episodes SET status = 'voiced', attempts = 0, next_attempt_at = NULL, last_error = NULL, qa_json = NULL, assets_json = $2,
+          `UPDATE episodes SET status = 'voiced', attempts = 0, next_attempt_at = NULL, last_error = NULL, qa_json = NULL, assets_json = $2, script_json = $4,
                   slot_at = COALESCE($3, slot_at), approved_by = NULL, approval_mode = NULL, approval_requested_at = NULL, upload_session_uri = NULL,
                   publish_at = NULL, youtube_status = NULL, updated_at = now()
             WHERE id = $1 AND status = 'rejected'
               AND NOT EXISTS (SELECT 1 FROM episodes o WHERE o.slot_at = $3 AND o.id <> $1 AND o.status NOT IN ('failed','rejected'))
             RETURNING id`,
-          [ep.id, JSON.stringify(assets), slot ?? null],
+          [ep.id, JSON.stringify(recut.assets), slot ?? null, JSON.stringify(recut.script)],
         );
         if (!moved) return refuse("it is no longer rejected, or another video holds that slot");
         await logEvent(db, ep.id, "retried", { after: ep.last_error ?? "", recut: true, slot_at: slot ?? null }).catch(() => undefined);
         res
           .writeHead(200, { "content-type": "application/json" })
-          .end(JSON.stringify({ ok: true, id: ep.id, recut: true, slot_at: slot ?? ep.slot_at, excluded: assets.releaseRepair?.excludedFiles.length }));
+          .end(JSON.stringify({ ok: true, id: ep.id, recut: true, slot_at: slot ?? ep.slot_at, excluded: recut.assets.releaseRepair?.excludedFiles.length }));
         return;
       }
       // A written long video that failed only for want of a narrator is voiced from its script (src/adminretry.ts).

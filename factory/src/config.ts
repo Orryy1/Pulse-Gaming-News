@@ -2628,7 +2628,7 @@ export function loadConfig(): Config {
     graphicsPostcheckMax: int("GRAPHICS_POSTCHECK_MAX", 32),
     releaseGate: bool("RELEASE_GATE", true),
     unattendedEditorial: bool("UNATTENDED_EDITORIAL", false),
-    releaseGateMaxWeak: Math.max(0, Math.min(1, Number(str("RELEASE_GATE_MAX_WEAK", "0.1")))),
+    releaseGateMaxWeak: ((n) => (Number.isFinite(n) && n >= 0 && n <= 1 ? n : 0.1))(Number(str("RELEASE_GATE_MAX_WEAK", "0.1"))),
     releaseGateMinMean: Number(str("RELEASE_GATE_MIN_MEAN", "2.0")) || 2.0,
     releaseGateMaxZero: Math.max(
       0,

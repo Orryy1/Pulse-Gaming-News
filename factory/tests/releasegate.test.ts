@@ -14,7 +14,7 @@ import {
   worstShots,
   type GateShot,
   type ScoredShot, weakShareOf } from "../src/qa/releaseGate.ts";
-import { MAX_RECUTS, RETIRED_ENTRY, nextSameHour, recutAssets, wrongFiles } from "../src/qa/recut.ts";
+import { MAX_RECUTS, clipKey, nextSameHour, recutAssets, recutWithout, wrongFiles } from "../src/qa/recut.ts";
 import { coveredMoments } from "../src/assets/fill.ts";
 import { reconClip } from "../src/render/fillerplan.ts";
 import { pictureKey } from "../src/render/stillcap.ts";
@@ -581,9 +581,9 @@ test("unattended, the gate's limits are shares of screen time: a film like the b
   assert.equal(weak.held, true);
   assert.match(weak.reasons.join(), /13% of screen time shows only a generic visual/);
   // One picture unsafe for advertisers is too many, whatever the shares.
-  const unsafe = await run(film(1, 0), 0);
+  const unsafe = await run(film(1, 0), 20);
   assert.equal(unsafe.held, true);
-  assert.match(unsafe.reasons.join(), /1 shots may be unsafe for advertisers \(0:00\)/);
+  assert.match(unsafe.reasons.join(), /1 shots may be unsafe for advertisers \(0:05\)/);
 });
 
 test("a film the gate rejected is cut again with its script and voice, its wrong media out and its bare lines open", () => {
@@ -592,7 +592,18 @@ test("a film the gate rejected is cut again with its script and voice, its wrong
     status: "rejected",
     lane: "longform",
     youtube_video_id: null,
-    script_json: { headline: "x" },
+    script_json: {
+      headline: "x",
+      entries: [
+        { rank: 1, moments: [{ show: "" }, { show: "" }, { show: "" }, { show: "" }, { show: "", filler: { family: "kinetic", data: {} } }] },
+        { rank: 3, moments: [] },
+        { rank: 2, moments: [
+          { show: "", filler: { family: "recon", data: { clip: 0 } } },
+          { show: "", filler: { family: "recon", data: { clip: 1 } } },
+          { show: "", filler: { family: "kinetic", data: {} } },
+        ] },
+      ],
+    },
     last_error: "11% of screen time shows the wrong thing (allowed 0%), 10 shots",
     qa_json: {
       release: {
@@ -617,25 +628,32 @@ test("a film the gate rejected is cut again with its script and voice, its wrong
           { type: "filler", index: 4, entry: 2 }, { type: "clip", index: 2 }, { type: "clip", index: 2 },
         ].map((media, n) => ({ start: n, end: n + 1, segment: 0, move: "pushIn", media })),
       },
-      longPlanVisualInputs: { version: 1, strict: true, files: ["bad.mp4", "ok.mp4", "both.mp4"] },
+      longPlanVisualInputs: { version: 1, strict: true, files: ["bad.sound.mp4", "ok.mp4", "both.mp4"] },
       images: [{ file: "bad.jpg", kind: "screenshot", sourceUrl: igdb }, { file: "fine.jpg", kind: "screenshot" }],
       clips: [{ file: "bad.mp4", beatIndex: 1, moment: 3 }, { file: "ok.mp4", beatIndex: 1, moment: 4 }, { file: "both.mp4" }, { file: "back.mp4", beatIndex: 1 }],
       releaseRepair: { excludedFiles: ["back.mp4"], recuts: 2 },
     },
   } as unknown as Parameters<typeof recutAssets>[0];
   const before = JSON.stringify(ep);
-  const next = recutAssets(ep)!;
+  const { assets: next, script } = recutAssets(ep)!;
   // A clip that also serves another line well stays; an earlier recut's clip comes back.
   assert.deepEqual(next.releaseRepair, { excludedFiles: ["bad.mp4", "bad.jpg"], excludedSources: [igdb], recuts: 1 });
   assert.ok(1 < MAX_RECUTS, "it still has a recut left");
   assert.deepEqual(next.images!.map((x) => x.file), ["fine.jpg"]);
-  // The clips keep their places: reconstructions are stored by number.
-  assert.deepEqual(next.clips!.map((c) => [c.file, c.beatIndex]), [["bad.mp4", RETIRED_ENTRY], ["ok.mp4", 1], ["both.mp4", undefined], ["back.mp4", 1]]);
+  // The wrong clip is out though the render played its copy with sound.
+  assert.deepEqual(next.clips!.map((c) => c.file), ["ok.mp4", "both.mp4", "back.mp4"]);
+  // Reconstructions are told by file before the list is renumbered; one whose clip is out goes.
+  const made = (script as unknown as { headline: string; entries: Array<{ rank: number; moments: Array<{ filler?: { family: string; data: object } }> }> });
+  assert.equal(made.headline, "x");
+  assert.deepEqual(made.entries[2]!.moments.map((m) => m.filler?.data), [undefined, { clip: 1, file: "ok.mp4" }, {}]);
+  // Chapters count from the lowest rank: 2:4 is the winner's fifth line, whose filler scored 0.
+  assert.equal(made.entries[0]!.moments[4]!.filler, undefined);
+  assert.equal(coveredMoments(2, made.entries[0]!.moments as never, [], []).has(4), false, "its line is searched for too");
   const moments = Array.from({ length: 5 }, () => ({ show: "" }));
   assert.equal(coveredMoments(1, moments, next.images as never, next.clips as never).has(3), false, "its line is searched for again");
   assert.equal(coveredMoments(1, moments, next.images as never, next.clips as never).has(4), true);
   for (const key of ["longPlan", "filled", "graphicsPrepass", "annotations", "textDetails", "preRenderChecked"]) assert.equal(key in next, false, key);
-  assert.deepEqual(next.quietMoments, ["9:9", "2:4"], "a graphic scored 0 is left out");
+  assert.deepEqual(next.quietMoments, ["9:9"]);
   assert.equal(JSON.stringify(ep), before, "the row's own assets are not touched");
   const release = ep.qa_json!.release as object;
   for (const no of [
@@ -648,6 +666,15 @@ test("a film the gate rejected is cut again with its script and voice, its wrong
     assert.equal(recutAssets({ ...ep, ...no } as typeof ep), undefined, JSON.stringify(no).slice(0, 80));
   assert.deepEqual(wrongFiles([{ index: 0, score: 0 }, { index: 1 }], ep.assets_json!), ["bad.mp4"]);
   assert.equal(pictureKey({ sourceUrl: igdb }), "igdb:abc");
+  // One good line keeps a file; an unsafe picture has none.
+  const twice = (unsafe?: boolean) => wrongFiles([{ index: 5, score: 0, ...(unsafe ? { unsafe } : {}) }, { index: 6, score: 3 }], ep.assets_json!);
+  assert.deepEqual([twice(), twice(true)], [[], ["both.mp4"]]);
+  assert.deepEqual(["a/x.mp4", "a/x.sound.mp4", "a/x.sfx.mp4"].map(clipKey), ["a/x", "a/x", "a/x"]);
+  assert.notEqual(clipKey("a/x.mp4"), clipKey("a/x_2.mp4"));
+  // A second recut keeps the first's exclusions, and a stock clip is not fetched again.
+  const stock = { ...ep.assets_json!, clips: [{ file: "s.mp4", stock: true, sourceUrl: "https://stock/s" }] } as never;
+  const again = recutWithout(stock, {} as never, { files: ["s.mp4"], fillers: [] }, { excludedFiles: ["old.mp4"], excludedSources: ["u"], recuts: 1 }, 2);
+  assert.deepEqual(again.assets.releaseRepair, { excludedFiles: ["old.mp4", "s.mp4"], excludedSources: ["u", "https://stock/s"], recuts: 2 });
 });
 
 test("a recut takes the same local hour on a free day with time to make it", () => {
@@ -668,6 +695,7 @@ test("a reconstruction plays the clip it was chosen for, whatever the render's l
   assert.equal(clip(reconClip(recon({ clip: 2 }), stored, played)), 1);
   assert.equal(clip(reconClip(recon({ clip: 0, file: "c.mp4" }), stored, played)), 1, "its file, once the list is renumbered");
   assert.equal(reconClip(recon({ clip: 0 }), stored, played), undefined, "its clip is out");
+  assert.equal(clip(reconClip(recon({ clip: 2 }), stored, [{ file: "c.sound.mp4" }], clipKey)), 0, "its copy with sound");
   const other = { family: "kinetic", data: { clip: 0 } } as never as Parameters<typeof reconClip>[0];
   assert.equal(reconClip(other, stored, played), other);
 });

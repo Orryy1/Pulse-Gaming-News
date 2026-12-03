@@ -249,10 +249,12 @@ export function reconClip<F extends MomentFiller>(
   f: F,
   stored: ReadonlyArray<{ file: string }>,
   played: ReadonlyArray<{ file: string }>,
+  /** One name for a clip and its copy with sound (src/qa/recut.ts clipKey). */
+  key: (file: string) => string = (x) => x,
 ): F | undefined {
   if (f.family !== "recon") return f;
   const d = f.data as ReconFillerData;
   const file = d.file ?? stored[d.clip]?.file;
-  const clip = file ? played.findIndex((c) => c.file === file) : -1;
+  const clip = file ? played.findIndex((c) => key(c.file) === key(file)) : -1;
   return clip < 0 ? undefined : { ...f, data: { ...d, clip } };
 }

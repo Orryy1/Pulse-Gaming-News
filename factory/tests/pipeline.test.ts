@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import { PayoffReadSchema, type PayoffPlan, type PayoffRead } from "../src/editorial/payoff.ts";
 import { DeskReadSchema, type DeskPlan, type DeskRead } from "../src/editorial/desk.ts";
 import assert from "node:assert/strict";
@@ -34,7 +34,7 @@ import {
 } from "../src/youtube/upload.ts";
 import type { Config } from "../src/config.ts";
 import type { Db } from "../src/db.ts";
-import { testDb, tmpDir, testConfig, item, goodScript } from "./helpers.ts";
+import { closeTestDbs, testDb, tmpDir, testConfig, item, goodScript } from "./helpers.ts";
 import {
   EvergreenScriptSchema,
   type EvergreenScript,
@@ -48,6 +48,8 @@ import { parseSkeleton } from "../src/editorial/skeletons.ts";
 import { DROP_ANGLE_RULE } from "../src/editorial/dropangle.ts";
 import { bumpForBreaking, videoMetadata, episodeDir, retryFootageHolds } from "../src/pipeline.ts";
 import { VISION_SKIPPED } from "../src/qa/vision.ts";
+
+afterEach(closeTestDbs);
 
 /** A small, valid ranking draft for the fake writer. */
 function rankingDraft(): EvergreenScript {

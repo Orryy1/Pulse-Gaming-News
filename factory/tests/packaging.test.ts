@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -59,7 +59,9 @@ import {
 } from "../src/packaging/secondchance.ts";
 import { YouTubeClient } from "../src/youtube/upload.ts";
 import type { Episode } from "../src/episodes.ts";
-import { goodScript, testDb, tmpDir } from "./helpers.ts";
+import { goodScript, closeTestDbs, testDb, tmpDir } from "./helpers.ts";
+
+afterEach(closeTestDbs);
 
 test("PACKAGING_LAB is off unless set, and each stage includes the ones before it", () => {
   const off = packagingSettings({});

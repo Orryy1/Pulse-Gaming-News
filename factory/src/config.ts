@@ -2223,7 +2223,7 @@ export function loadConfig(): Config {
       .filter(Boolean),
     routineLanPort: int("ROUTINE_LAN_PORT", 8081),
     routineFilesTo: routineFilesTo(str("ROUTINE_FILES_TO", ""), process.platform),
-    routinePcDir: str("ROUTINE_PC_DIR", "C:\\PulseFactory\\routine-files"),
+    routinePcDir: str("ROUTINE_PC_DIR", "C:\\PulseFactory\\factory\\data\\routine-files"),
     elevenLabsLowCredits: int("ELEVENLABS_LOW_CREDITS", 100_000),
     elevenLabsLowDays: int("ELEVENLABS_LOW_DAYS", 5),
     forecastEnabled: bool("FORECAST_ENABLED", false),

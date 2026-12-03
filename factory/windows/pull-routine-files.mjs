@@ -16,7 +16,7 @@ const BASE = (
   "http://pulse-mac.local:8081"
 ).replace(/\/+$/, "");
 const FALLBACK_BASE = (process.env.ROUTINE_FALLBACK_BASE || "").replace(/\/+$/, "");
-const DIR = process.env.ROUTINE_PC_DIR || "C:\\PulseFactory\\routine-files";
+const DIR = process.env.ROUTINE_PC_DIR || "C:\\PulseFactory\\factory\\data\\routine-files";
 const KEEP_MS = 14 * 86_400_000;
 const LOG = path.join(DIR, "pull.log");
 // Last resolved IPv4 for mDNS hosts (e.g. pulse-mac.local): Windows mDNS drops intermittently

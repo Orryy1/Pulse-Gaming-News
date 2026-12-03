@@ -1,9 +1,9 @@
-import test from "node:test";
+import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
-import { testDb, tmpDir } from "./helpers.ts";
+import { closeTestDbs, testDb, tmpDir } from "./helpers.ts";
 import {
   factVaultMode,
   vaultEnforces,
@@ -53,6 +53,8 @@ import {
 import { openSession } from "../src/factvault/session.ts";
 import { seedOnce } from "../src/factvault/nightly.ts";
 import { refMark } from "../src/discovery/wikirefs.ts";
+
+afterEach(closeTestDbs);
 
 const NOW = new Date("2026-11-14T12:00:00Z");
 const BOS = {

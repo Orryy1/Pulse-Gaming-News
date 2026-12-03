@@ -33,6 +33,16 @@ if (process.env.NODE_TEST_CONTEXT) {
   });
 }
 
+/**
+ * For a file whose every test opens its own: afterEach(closeTestDbs). Left to the end of the file, the pipeline tests'
+ * databases alone held 14 GB (3 Dec 2026, a gate run beside Liam ran the PC out of memory).
+ */
+export async function closeTestDbs(): Promise<void> {
+  const list = [...openPgs];
+  openPgs.clear();
+  await Promise.all(list.map((pg) => pg.close().catch(() => undefined)));
+}
+
 async function getMigratedTemplate(): Promise<Blob> {
   if (!migratedTemplatePromise) {
     migratedTemplatePromise = (async () => {

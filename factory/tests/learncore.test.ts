@@ -1,8 +1,8 @@
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { testDb, tmpDir, testConfig } from "./helpers.ts";
+import { closeTestDbs, testDb, tmpDir, testConfig } from "./helpers.ts";
 import { learnSettings } from "../src/learn/settings.ts";
 import { outcomeOf } from "../src/learn/outcomes.ts";
 import {
@@ -71,6 +71,8 @@ import {
 } from "../src/learn/writer.ts";
 import { readGrowthState, GROWTH_TESTS } from "../src/growth.ts";
 import { goodScript } from "./helpers.ts";
+
+afterEach(closeTestDbs);
 
 const curve = (watch3: number) =>
   Array.from({ length: 100 }, (_, i) => ({

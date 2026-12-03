@@ -60,6 +60,9 @@ export interface GateShot {
   frame: number; // the frame to look at: the shot's middle
   words: string;
   chapter: string; // "Grand Theft Auto III (2001)" or ""
+  /** The chapter's number and the sentence it sits on; absent outside every chapter. */
+  entry?: number;
+  moment?: number;
 }
 
 export interface ScoredShot extends GateShot {
@@ -128,11 +131,11 @@ export function gateShots(
     const end = s.end / fps;
     const said = words.filter((w) => w.end > start && w.start < end);
     if (!said.length) continue;
-    let best: { entry: number; overlap: number } | undefined;
+    let best: { entry: number; moment: number; overlap: number } | undefined;
     for (const w of windows) {
       const overlap = Math.min(end, w.end) - Math.max(start, w.start);
       if (overlap > 0.05 && overlap > (best?.overlap ?? 0))
-        best = { entry: w.entry, overlap };
+        best = { entry: w.entry, moment: w.moment, overlap };
     }
     const c = best ? chapters[best.entry] : undefined;
     out.push({
@@ -151,6 +154,7 @@ export function gateShots(
         .replace(/\s+/g, " ")
         .trim(),
       chapter: c ? `${c.game}${c.year ? ` (${c.year})` : ""}` : "",
+      ...(best ? { entry: best.entry, moment: best.moment } : {}),
     });
   }
   return out;

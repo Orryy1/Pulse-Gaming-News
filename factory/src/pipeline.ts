@@ -14175,6 +14175,8 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
       ? wholeLineFiller(f, moments[e]?.[m]?.emphasis)
       : f;
   };
+  // Off for the first plan, which shows which chapters are short of pictures; on for every plan after their top-up.
+  let lastResort = false;
   const makePlan = () =>
     buildLongPlan({
       segments,
@@ -14218,6 +14220,7 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
       realPinnedOnly: s.cfg.realPhotosPinnedOnly,
       momentCounts: hasMoments ? moments.map((m) => m.length) : undefined,
       strictMomentVisuals: hasMoments,
+      lastResort,
       momentKeys: hasMoments
         ? moments.map((e) => e.map(momentKeys))
         : undefined,
@@ -14350,6 +14353,8 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
       }
     }
     if (added) plan = makePlan();
+    lastResort = true;
+    if (plan.shots.some((x) => x.media.type === "plate")) plan = makePlan();
     const left = planGaps(
       plan,
       segments,
@@ -15424,6 +15429,7 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
               r.faulted.includes(`${sh.media.entry}:${sh.media.index}`),
           )
         ) {
+          lastResort = true;
           plan = makePlan();
           assets.longPlan = plan;
         }

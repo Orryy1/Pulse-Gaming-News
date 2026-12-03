@@ -338,6 +338,11 @@ export interface LongPlanInput {
   momentCounts?: number[];
   /** Use sentence-bound evidence and illustrations. An unmatched sentence has a neutral plate. */
   strictMomentVisuals?: boolean;
+  /**
+   * With strictMomentVisuals, what comes before that plate: the chapter's own loose footage, then a still once more. Set
+   * on the plan that is rendered, not on the one that measures which chapters are short of pictures (planGaps).
+   */
+  lastResort?: boolean;
   /** Per entry, per sentence: what it lands on screen (momentKeys), so its picture arrives on that word. */
   momentKeys?: string[][][];
   /** The entry whose media plays behind the outro (the weekly recap's "our read" story). */
@@ -427,9 +432,8 @@ export interface LongPlanInput {
   oldLines?: boolean[][];
 }
 
-// The long everyday ones too: "Play something good this week" put Borderlands 2 behind another game's win (3 Dec 2026).
 const PREVIEW_STOP = new Set(
-  "that this with from were what when then they them their there into over after about would could which while have been only just more most first years year game games something anything everything nothing someone everyone another because before should really always never little better around through without whether enough almost people friend friends player players playing played tonight evening minutes moment thing things going making still every other where those these".split(
+  "that this with from were what when then they them their there into over after about would could which while have been only just more most first years year game games".split(
     " ",
   ),
 );
@@ -460,15 +464,20 @@ export function previewShot(
   clipUsed: boolean[],
   /** LONG_STILL_MAX_SHOWS: a picture the cap has spent is not previewed (unset: any picture). */
   imageOk: (k: number) => boolean = () => true,
+  /** The outro ("Play something good this week" put Borderlands 2 behind another game's win, 3 Dec 2026): one long word alone matches only as a name: capitalised, and not for opening a sentence. */
+  namesOnly = false,
 ): LongMedia | undefined {
   const mine = previewWords(sentence);
   if (!mine.size) return undefined;
+  const named = new Set(
+    [...sentence.matchAll(/(?<=[a-z0-9,;:'’"”)] +["“'‘(]?)[A-Z][A-Za-z0-9]+/g)].map((m) => m[0].toLowerCase()),
+  );
   let best: { e: number; k: number; score: number } | undefined;
   for (const [e, list] of shows.entries())
     for (const [k, show] of list.entries()) {
       if (taken.has(`${e}:${k}`)) continue;
       const shared = [...previewWords(show)].filter((w) => mine.has(w));
-      const telling = shared.some((w) => /^\d{4}$/.test(w) || w.length >= 6);
+      const telling = shared.some((w) => /^\d{4}$/.test(w) || (w.length >= 6 && (!namesOnly || named.has(w))));
       const score = shared.length + (telling ? 0.5 : 0);
       if ((shared.length >= 2 || telling) && score > (best?.score ?? 0))
         best = { e, k, score };
@@ -631,6 +640,14 @@ export function buildLongPlan(input: LongPlanInput): LongPlan {
   const remainderOf = (ks: number[]): number | undefined =>
     remainders ? ks.find((k) => leftover(k) && !(last?.type === "clip" && last.index === k)) : undefined;
   const previewed = new Set<number>();
+  // A clip an in-game reconstruction stages later in the film is not free to fill a line before it.
+  const reconClips = new Set(
+    (input.momentFillers ?? []).flatMap((e) =>
+      e.flatMap((f) => (f?.family === "recon" ? [(f.data as { clip: number }).clip] : [])),
+    ),
+  );
+  const takeAt = segments.findIndex((x) => x.kind === "take");
+  const takeEntry = takeAt < 0 ? undefined : entryOf(segments, takeAt, input.takeEntry);
   const stillUses = images.map(() => 0);
   // LONG_MIN_MOVING_SHARE: a chapter's footage plays before its stills, as LONG_MOVING_FIRST asks.
   const movingFirst = input.movingFirst === true || (input.minMovingShare ?? 0) > 0;
@@ -957,7 +974,7 @@ export function buildLongPlan(input: LongPlanInput): LongPlan {
       // it, such as David Jones's photo while the narrator talked about Keith Hamilton).
       let current = 0;
       /** stillsOnly: the fill's still fallback, asked when no clip fits the gap: no footage, or the gap goes to the plate. */
-      const leastUsed = (stillsOnly = false): LongMedia => {
+      const leastUsed = (stillsOnly = false, opener = false): LongMedia => {
         if (input.strictMomentVisuals) {
           const exact = entryImages.find((k) => images[k]!.moment === current && !atCap(k));
           if (exact !== undefined) return { type: "image", index: exact };
@@ -974,33 +991,38 @@ export function buildLongPlan(input: LongPlanInput): LongPlan {
             return { type: "image", index: pick };
           }
           // Last, before a blank card (3 Dec 2026: the co-op ranking showed one for 20 seconds with 8 clips of that game
-          // unplayed): the chapter's own footage matched to no line, then one of its stills once more. Never another
-          // sentence's, another game's, stock or a found cutscene.
-          if (!stillsOnly) {
-            const loose = entryClips.find(
+          // unplayed): the chapter's own footage matched to no line, then one of its stills a minute off screen, once
+          // more. Never another sentence's, another game's, stock, a found cutscene or a reconstruction's clip, and never
+          // under a line naming a real person, which loose footage could seem to show.
+          if (input.lastResort && !stillsOnly && !opener && !input.noStockOn?.[entry]?.[current]) {
+            const loose = entryClips.filter(
               (k) =>
                 !clipUsed[k] &&
                 clips[k]!.moment === undefined &&
                 clips[k]!.role !== "hook" &&
                 !clips[k]!.stock &&
                 !clips[k]!.cutsceneMatch?.targetKey &&
+                !reconClips.has(k) &&
+                // Playing it spends every clip of the same moment: never one a line of its own is waiting for.
+                !(twins[k] ?? []).some((t) => !clipUsed[t] && (clips[t]!.moment !== undefined || clips[t]!.cutsceneMatch?.targetKey || reconClips.has(t))) &&
                 !gameBarred(k, current),
             );
-            if (loose !== undefined) return { type: "clip", index: loose };
+            // The outro is about this chapter's game and plays its leftover footage: two clips are kept for it.
+            const kept = entry === takeEntry ? 2 : 0;
+            if (loose.length > kept) return { type: "clip", index: loose[0]! };
           }
-          const again = entryImages
-            .filter(
-              (k) =>
-                images[k]!.moment === undefined &&
-                !images[k]!.named &&
-                !real(k) &&
-                !same(last, { type: "image", index: k }) &&
-                showMaps().shows.get(keyOfImage[k]!)! <= capMax,
-            )
-            .sort((a, b) => (stillUses[a] ?? 0) - (stillUses[b] ?? 0) || a - b)[0];
-          if (again !== undefined) {
-            capNotes.overCap++;
-            return { type: "image", index: again };
+          // A guide shows a still once (cap 1), so it never comes back here.
+          if (input.lastResort && !opener && capMax > 1) {
+            const again = underCap(
+              entryImages.filter(
+                (k) =>
+                  images[k]!.moment === undefined &&
+                  !images[k]!.named &&
+                  !real(k) &&
+                  !(last?.type === "image" && keyOfImage[last.index] === keyOfImage[k]),
+              ),
+            )[0];
+            if (again !== undefined) return { type: "image", index: again };
           }
           return { type: "plate", index: 0 };
         }
@@ -1139,7 +1161,7 @@ export function buildLongPlan(input: LongPlanInput): LongPlan {
         const sceneFirst = mineClips.some((k) => clips[k]!.cutsceneMatch?.targetKey);
         if (w.moment === 0 && !sceneFirst) {
           const borrowed =
-            still === undefined && entryImages.length ? leastUsed() : undefined;
+            still === undefined && entryImages.length ? leastUsed(false, true) : undefined;
           const opener =
             still ?? (borrowed?.type === "image" ? borrowed.index : undefined);
           if (opener !== undefined)
@@ -1323,6 +1345,7 @@ export function buildLongPlan(input: LongPlanInput): LongPlan {
             clips,
             clipUsed,
             (k) => !atCap(k),
+            seg.kind === "take",
           ),
         };
       });

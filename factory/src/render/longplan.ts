@@ -427,8 +427,9 @@ export interface LongPlanInput {
   oldLines?: boolean[][];
 }
 
+// The long everyday ones too: "Play something good this week" put Borderlands 2 behind another game's win (3 Dec 2026).
 const PREVIEW_STOP = new Set(
-  "that this with from were what when then they them their there into over after about would could which while have been only just more most first years year game games".split(
+  "that this with from were what when then they them their there into over after about would could which while have been only just more most first years year game games something anything everything nothing someone everyone another because before should really always never little better around through without whether enough almost people friend friends player players playing played tonight evening minutes moment thing things going making still every other where those these".split(
     " ",
   ),
 );
@@ -972,6 +973,35 @@ export function buildLongPlan(input: LongPlanInput): LongPlan {
             )[0]!;
             return { type: "image", index: pick };
           }
+          // Last, before a blank card (3 Dec 2026: the co-op ranking showed one for 20 seconds with 8 clips of that game
+          // unplayed): the chapter's own footage matched to no line, then one of its stills once more. Never another
+          // sentence's, another game's, stock or a found cutscene.
+          if (!stillsOnly) {
+            const loose = entryClips.find(
+              (k) =>
+                !clipUsed[k] &&
+                clips[k]!.moment === undefined &&
+                clips[k]!.role !== "hook" &&
+                !clips[k]!.stock &&
+                !clips[k]!.cutsceneMatch?.targetKey &&
+                !gameBarred(k, current),
+            );
+            if (loose !== undefined) return { type: "clip", index: loose };
+          }
+          const again = entryImages
+            .filter(
+              (k) =>
+                images[k]!.moment === undefined &&
+                !images[k]!.named &&
+                !real(k) &&
+                !same(last, { type: "image", index: k }) &&
+                showMaps().shows.get(keyOfImage[k]!)! <= capMax,
+            )
+            .sort((a, b) => (stillUses[a] ?? 0) - (stillUses[b] ?? 0) || a - b)[0];
+          if (again !== undefined) {
+            capNotes.overCap++;
+            return { type: "image", index: again };
+          }
           return { type: "plate", index: 0 };
         }
         // An entry with no picture of its own never borrows the topic's art: for "Grand Theft Auto" that was
@@ -1130,7 +1160,7 @@ export function buildLongPlan(input: LongPlanInput): LongPlan {
         // sentence is spread across the chapter instead of all playing in its first minute and leaving the
         // rest to stills (29 Oct 2026 review).
         const footageFirst = (): LongMedia => {
-          if (input.strictMomentVisuals) return leastUsed(true);
+          if (input.strictMomentVisuals) return leastUsed();
           const loose = entryClips.filter(
             (k) => clips[k]!.moment === undefined,
           );

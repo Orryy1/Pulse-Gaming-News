@@ -84,6 +84,7 @@ import {
   usefulEmphasis,
   usefulGraphic,
 } from "./longplan.ts";
+import { bannerFits } from "./outro.ts";
 import {
   FlashPunch,
   GrainVignette,
@@ -2437,7 +2438,9 @@ const OutroCard: React.FC<{
   tailStart: number;
   durationFrames: number;
   endLine?: string;
-}> = ({ label, winner, onScreen, tailStart, durationFrames, endLine }) => {
+  /** Whether the banner may show at a frame of the outro (src/render/outro.ts). */
+  fits?: (frame: number) => boolean;
+}> = ({ label, winner, onScreen, tailStart, durationFrames, endLine, fits }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const inProg = spring({ frame, fps, config: SPRING.ENTER });
@@ -2454,7 +2457,7 @@ const OutroCard: React.FC<{
           bottom: SAFE_BOTTOM + 20,
           width: 1200,
           // Gone before the end line lands (31 Oct 2026: the recap's QA saw the two drawn over each other).
-          opacity: inProg * (1 - endIn),
+          opacity: fits && !fits(frame) ? 0 : inProg * (1 - endIn),
           transform: `translateY(${(1 - inProg) * 40}px)`,
         }}
       >
@@ -5135,9 +5138,8 @@ export const Long: React.FC<LongProps> = (props) => {
           );
         }
         if (s.kind === "take") {
-          const winner = props.segments
-            .filter((x) => x.visual?.kind === "rank")
-            .find((x) => x.visual?.value_a === 1);
+          const ranked = props.segments.filter((x) => x.visual?.kind === "rank");
+          const winner = ranked.find((x) => x.visual?.value_a === 1);
           return (
             <Sequence
               key={i}
@@ -5152,6 +5154,11 @@ export const Long: React.FC<LongProps> = (props) => {
                 tailStart={Math.max(0, lastWordEnd - starts[i]!)}
                 durationFrames={len}
                 endLine={props.endLine}
+                fits={
+                  winner
+                    ? (f) => bannerFits(plan.shots, props.images, props.clips, ranked.indexOf(winner), starts[i]! + f)
+                    : undefined
+                }
               />
             </Sequence>
           );

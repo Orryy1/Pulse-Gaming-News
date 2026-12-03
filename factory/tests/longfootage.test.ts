@@ -17,7 +17,8 @@ import { junkSourceReason } from "../src/assets/footagefirst.ts";
 import { retroRemasterChapters } from "../src/retrostep.ts";
 import { brollShotAtPlace, shotAtPlace } from "../src/sceneindex/lookup.ts";
 import { emptySceneIndex, type SceneIndex } from "../src/sceneindex/schema.ts";
-import { buildLongPlan } from "../src/render/longplan.ts";
+import { buildLongPlan, previewShot } from "../src/render/longplan.ts";
+import { bannerFits } from "../src/render/outro.ts";
 import type { Segment } from "../src/render/timeline.ts";
 import {
   movingShare,
@@ -365,20 +366,64 @@ function timeline(n: number) {
   return { words, segments, duration: t + 6 };
 }
 
-test("strict sentence visuals never borrow the next sentence's footage or use generic B-roll as evidence", () => {
+test("strict sentence visuals never borrow the next sentence's footage, stock or another chapter's", () => {
   const { words, segments, duration } = timeline(2);
   const plan = buildLongPlan({
     segments, words, durationSeconds: duration, images: [],
     clips: [
       { durationSeconds: 6, beatIndex: 0, moment: 1 },
-      { durationSeconds: 6, beatIndex: 0 },
+      { durationSeconds: 6, beatIndex: 0, stock: true },
+      { durationSeconds: 6, beatIndex: 1 },
+      { durationSeconds: 6, beatIndex: 0, cutsceneMatch: { targetKey: "beat:0#m1", how: "caption" } },
+      { durationSeconds: 6, beatIndex: 0, role: "hook" },
     ],
     variant: 0, momentCounts: [2], movingFirst: true, strictMomentVisuals: true,
   });
   const cuts = plan.shots.filter(({ segment }) => segment === 1);
   assert.equal(cuts[0]?.media.type, "plate", "the first sentence has no matched visual");
   assert.ok(cuts.some(({ media }) => media.type === "clip" && media.index === 0));
-  assert.ok(cuts.every(({ media }) => media.type !== "clip" || media.index !== 1));
+  assert.ok(cuts.every(({ media }) => media.type !== "clip" || media.index === 0));
+});
+
+// 3 Dec 2026: the co-op ranking showed blank cards for 20 seconds of a chapter that had unplayed clips of its own game.
+test("strict sentence visuals: the chapter's own loose footage, then a still once more, come before a blank card", () => {
+  const { words, segments, duration } = timeline(4);
+  const build = (more: { clips?: object[]; images?: object[]; cap?: number }) =>
+    buildLongPlan({
+      segments, words, durationSeconds: duration,
+      images: (more.images ?? []) as never,
+      clips: (more.clips ?? []) as never,
+      variant: 0, momentCounts: [4], movingFirst: true, strictMomentVisuals: true, stillMaxShows: more.cap ?? 2,
+    }).shots.filter(({ segment }) => segment === 1);
+  const none = build({});
+  assert.ok(none.every(({ media }) => media.type === "plate"), "nothing at all: the card");
+  const loose = build({ clips: Array.from({ length: 12 }, () => ({ durationSeconds: 6, beatIndex: 0 })) });
+  assert.ok(loose.every(({ media }) => media.type === "clip"), JSON.stringify(loose.map((x) => x.media.type)));
+  const played = loose.map(({ media }) => media.index);
+  assert.equal(new Set(played).size, played.length, "no clip twice");
+  // Two stills shown once each, then each once more: past the cap by one at most, never twice running.
+  const stills = build({ cap: 1, images: ["a", "b"].map((f) => ({ kind: "screenshot", aspect: 16 / 9, beatIndex: 0, file: f + ".jpg" })) });
+  const shows = [0, 1].map((k) => stills.filter(({ media }) => media.type === "image" && media.index === k).length);
+  assert.ok(shows.every((n) => n >= 1 && n <= 2), JSON.stringify(shows));
+  assert.ok(stills.every((x, k) => k === 0 || x.media.type !== "image" || stills[k - 1]!.media.type !== "image" || stills[k - 1]!.media.index !== x.media.index));
+});
+
+test("a closing line finds a chapter's shot by its names, never by an everyday long word", () => {
+  const images = [{ beatIndex: 0, moment: 0, kind: "screenshot" }, { beatIndex: 1, moment: 0, kind: "screenshot" }];
+  const shows = [["something to loot in Pandora"], ["a pickaxe swinging in Hoxxes"]];
+  assert.equal(previewShot("Play something good this week.", shows, new Set(), images, [], []), undefined);
+  assert.deepEqual(previewShot("Back to Pandora tonight.", shows, new Set(), images, [], []), { type: "image", index: 0 });
+});
+
+test("the winner's banner is off while another entry's picture is up", () => {
+  const at = (media: object, winner = 1) =>
+    bannerFits([{ start: 10, end: 20, media: media as never }], [{ beatIndex: 0 }, { beatIndex: 1 }, {}], [{ beatIndex: 0 }, { beatIndex: 1 }], winner, 15);
+  assert.equal(at({ type: "image", index: 0 }), false);
+  assert.equal(at({ type: "clip", index: 0 }), false);
+  for (const media of [{ type: "image", index: 1 }, { type: "clip", index: 1 }, { type: "image", index: 2 }, { type: "plate", index: 0 }]) assert.equal(at(media), true);
+  assert.equal(at({ type: "filler", index: 0, entry: 0 }), false);
+  assert.equal(at({ type: "image", index: 0 }, -1), true, "no winner to be wrong about");
+  assert.equal(bannerFits([], [], [], 1, 0), true);
 });
 
 test("LONG_MOVING_FIRST: unplayed footage comes before stills, and a still with footage to come is a brief accent", () => {

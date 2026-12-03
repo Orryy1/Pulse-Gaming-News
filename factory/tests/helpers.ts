@@ -323,6 +323,7 @@ export function testConfig(
     uploadRetryMinutes: 10,
     uploadMoves: 1,
     reviewerWaitHours: 0,
+    shortNarratorWaitHours: 0,
     breakingBumpScore: 0,
     visionHold: true,
     leonidaLink: false,

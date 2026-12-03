@@ -122,7 +122,10 @@ export async function inFlightCount(db: Db, now: Date): Promise<number> {
       WHERE status = 'uploaded'
          -- A pre-made Short or a spare held at "approved" for days (src/shortrun.ts) is not in flight until it is due.
          OR (status IN ('approved','uploading') AND (next_attempt_at IS NULL OR next_attempt_at <= $1::timestamptz + interval '5 minutes'))
-         OR (lane = 'news_breaking' AND status IN ('selected','scripted','voiced','rendered','awaiting_approval'))`,
+         -- One waiting for a narrator (src/narratorwait.ts) is idle until its next try, which may be hours of tries away.
+         OR (lane = 'news_breaking' AND status IN ('selected','scripted','voiced','rendered','awaiting_approval')
+             AND NOT (status = 'scripted' AND COALESCE(last_error, '') LIKE 'no narrator available%'
+                      AND next_attempt_at IS NOT NULL AND next_attempt_at > $1::timestamptz + interval '5 minutes'))`,
     [now.toISOString()],
   );
   return Number(row?.n ?? 0);

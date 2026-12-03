@@ -110,13 +110,16 @@ export async function checkZeroViewCircuit(
   const minPosts = policy.minPosts ?? 20;
   if (posts28d < minPosts) return { allow: true };
 
-  const [viewRow] = await db.query<{ total: string | number | null }>(
-    `SELECT COALESCE(SUM(views), 0) AS total
+  const [viewRow] = await db.query<{ total: string | number | null; read: string | number }>(
+    `SELECT COALESCE(SUM(views), 0) AS total, count(views) AS read
        FROM social_metrics
       WHERE platform = $2
         AND captured_at > $1::timestamptz - interval '28 days'`,
     [now, platform],
   );
+  // No view count could be read at all (3 Dec 2026: Threads, whose numbers Pulse has no permission to read, sat paused
+  // for two days as "0 views"): unknown, which is no reason to stop.
+  if (Number(viewRow?.read ?? 0) === 0) return { allow: true };
   const views28d = Number(viewRow?.total ?? 0);
   const lastMs = postRow?.last_at ? Date.parse(postRow.last_at) : NaN;
   const daysSinceLastPost = Number.isFinite(lastMs)

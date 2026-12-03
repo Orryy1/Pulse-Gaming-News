@@ -615,6 +615,16 @@ test("roiGuard: enforces TikTok 4/day + 3h spacing and zero-view platform weekly
         ],
       );
     }
+    // No view count could be read: unknown, not zero, so it keeps posting (Threads, 3 Dec 2026).
+    await db.query(
+      `INSERT INTO social_metrics (episode_id, platform, post_id, label, likes, captured_at) VALUES ('ep_1', 'facebook', 'fb_0', '24h', 2, $1)`,
+      [now],
+    );
+    assert.equal((await checkZeroViewCircuit(db, "facebook", now)).allow, true);
+    await db.query(
+      `INSERT INTO social_metrics (episode_id, platform, post_id, label, views, captured_at) VALUES ('ep_2', 'facebook', 'fb_2', '24h', 0, $1)`,
+      [now],
+    );
     const blocked = await checkZeroViewCircuit(db, "facebook", now);
     assert.equal(blocked.allow, false);
     assert.match(blocked.reason ?? "", /zero-view circuit open/);

@@ -337,9 +337,12 @@ const LONG_LANES = ["longform", "documentary"];
 /**
  * How long a long render keeps the PC, in minutes: the slowest of its last five turns in the orchestrator's
  * history (the figure the orchestrator itself plans with; an hour at least, since preview excerpts share the
- * kind), plus 20 for the work around it (depth layers, normalising, frame checks). Two hours without history.
+ * kind), plus 20 for the work around it (depth layers, normalising, frame checks). Without history (the Mac mini, where
+ * the renders have been since 5 Nov 2026) it goes by the film's length: there a 14-minute one took 14 minutes on 3 Dec,
+ * and a flat two hours kept the co-op ranking out of every gap between the Shorts. Twice its length and 15 minutes over,
+ * 40 at least; two hours at most, and when its length is not known.
  */
-export function longRenderMinutes(): number {
+export function longRenderMinutes(filmSeconds?: number): number {
   try {
     const file = path.join(path.dirname(reservationsDir()), "history.jsonl");
     const secs = fs
@@ -365,7 +368,8 @@ export function longRenderMinutes(): number {
   } catch {
     // No orchestrator on this machine, or no history yet.
   }
-  return 120;
+  if (!filmSeconds || !(filmSeconds > 0)) return 120;
+  return Math.min(120, Math.max(40, (2 * filmSeconds) / 60 + 15));
 }
 
 /**

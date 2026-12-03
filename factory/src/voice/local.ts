@@ -291,14 +291,15 @@ async function longestSilence(file: string, until: number): Promise<number> {
 export const CONNECTION_LOST = /socket hang up|ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|EHOSTUNREACH/;
 /** How many times one narration waits out a voice server that went away. */
 export const MAX_RECONNECTS = 6;
+const KEPT_TAKES_MS = 7 * 86_400_000;
 
 /** A finished take kept beside the narration until all of them are in, so a lost server costs one take, not all. */
 interface KeptTake {
   alignment: Alignment;
 }
 
-const takeKey = (text: string, opts: LocalVoiceOptions) =>
-  createHash("sha1").update(JSON.stringify([text, opts.voiceId, opts.speakingRate])).digest("hex").slice(0, 16);
+const takeKey = (text: string, opts: LocalVoiceOptions, outPath: string) =>
+  createHash("sha1").update(JSON.stringify([path.basename(outPath), text, opts.voiceId, opts.speakingRate])).digest("hex").slice(0, 16);
 
 async function keptTake(dir: string, key: string): Promise<{ file: string; alignment: Alignment } | undefined> {
   const file = path.join(dir, `kept_${key}.mp3`);
@@ -383,16 +384,19 @@ export async function synthesiseLocal(
   // waited for and the narration goes on from there, in this run or the next.
   let reconnects = 0;
   const kept: string[] = [];
-  // Takes of a script that has since changed, and the mark of the take the last run stopped on.
-  const wanted = new Set(takes.map((t) => takeKey(t, opts)));
+  // Takes nobody came back for within a week go (another narration of this folder may still be waiting for its own).
+  // Then the mark of the take the last run stopped on.
+  const wanted = new Set(takes.map((t) => takeKey(t, opts, outPath)));
   for (const f of await fs.readdir(dir)) {
     const key = f.match(/^kept_([0-9a-f]+)\.(?:mp3|json)$/)?.[1];
-    if (key && !wanted.has(key)) await fs.rm(path.join(dir, f), { force: true });
+    if (!key || wanted.has(key)) continue;
+    const st = await fs.stat(path.join(dir, f)).catch(() => undefined);
+    if (st && Date.now() - st.mtimeMs > KEPT_TAKES_MS) await fs.rm(path.join(dir, f), { force: true });
   }
   const stuckFile = path.join(dir, "kept_stuck.txt");
   const stuckBefore = await fs.readFile(stuckFile, "utf8").catch(() => "");
   for (const [i, take] of takes.entries()) {
-    const key = takeKey(take, opts);
+    const key = takeKey(take, opts, outPath);
     let got = await keptTake(dir, key);
     while (!got) {
       try {
@@ -404,7 +408,9 @@ export async function synthesiseLocal(
       } catch (err) {
         if (!CONNECTION_LOST.test(errorMessage(err))) throw err;
         if (++reconnects > MAX_RECONNECTS) {
-          // The same take ended the last run too: the line is the trouble, so this is a fault, not a wait.
+          // A server that is simply off says so here, and the video waits for it.
+          await ensureLocalVoice(opts);
+          // It is up, and the same take ended the last run too: the line is the trouble, so this is a fault, not a wait.
           if (stuckBefore === key) {
             await fs.rm(stuckFile, { force: true });
             throw new Error(`local voice server dies on take ${i + 1} of ${takes.length}: "${take.slice(0, 80)}"`);

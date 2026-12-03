@@ -168,7 +168,7 @@ export function settleMend(
   };
   // The line that announces a place stays word for word.
   const announces = (t: string) =>
-    sentencesOf(t).filter((x) => RANK_LINE.test(x));
+    sentencesOf(tidy(t)).filter((x) => RANK_LINE.test(x));
   if (
     out.entries.some(
       (e, i) =>

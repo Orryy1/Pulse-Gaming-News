@@ -270,8 +270,11 @@ test("a narration goes on from the take it lost, in the same run and in the next
       synthesiseLocal(text, out, { ...opts, baseUrl: b.url }),
       /dies on take 3 of 3: "Eleven/,
     );
-    // Another script's takes are cleared.
-    await fs.writeFile(path.join(dir, "takes", "kept_0123456789abcdef.mp3"), "x");
+    // Another script's takes are cleared once they are a week old.
+    const old = path.join(dir, "takes", "kept_0123456789abcdef.mp3");
+    await fs.writeFile(old, "x");
+    const when = new Date(Date.now() - 8 * 86_400_000);
+    await fs.utimes(old, when, when);
   } finally {
     b.srv.close();
   }

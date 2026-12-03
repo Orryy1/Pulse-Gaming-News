@@ -224,7 +224,9 @@ export function createLocalFirstRouter(
         return cloud.structured(o);
       }
 
-      if (Date.now() < restUntil) {
+      // Pictures keep trying the PC: in bulk they would cost the plans far more than the wait.
+      const hasImgs = imagesOf(o.content).length > 0;
+      if (!hasImgs && Date.now() < restUntil) {
         stats.cloudCalls++;
         return cloud.structured(o);
       }
@@ -238,7 +240,6 @@ export function createLocalFirstRouter(
         return cloud.structured(o);
       }
 
-      const hasImgs = imagesOf(o.content).length > 0;
       const target =
         hasImgs && FAST_VISION_SITES.has(site.toLowerCase())
           ? fastLlm
@@ -246,7 +247,7 @@ export function createLocalFirstRouter(
 
       try {
         const result = await target.structured(o);
-        timeouts = 0;
+        if (!hasImgs) timeouts = 0;
         stats.localFirstHits++;
         stats.bySite[site] = (stats.bySite[site] ?? 0) + 1;
         return result;
@@ -254,7 +255,7 @@ export function createLocalFirstRouter(
         stats.localFirstFallbacks++;
         stats.cloudCalls++;
         const message = (err as Error)?.message ?? String(err);
-        timeouts = /abort|timed? ?out/i.test(message) ? timeouts + 1 : 0;
+        if (!hasImgs) timeouts = /abort|timed? ?out/i.test(message) ? timeouts + 1 : 0;
         if (timeouts >= LOCAL_TIMEOUTS_IN_ROW) {
           timeouts = 0;
           restUntil = Date.now() + LOCAL_REST_MS;

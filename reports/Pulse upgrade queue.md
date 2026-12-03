@@ -17,7 +17,7 @@ Hold OPEN_MOTION: the retention findings conflict (still pictures -18, moving op
 
 Partner Programme: YouTube's blog of 10 Aug 2026 gives 8,000 qualified hours or 20M qualified Shorts views for new applicants from 1 Feb 2027; its text does not state the 1,000 subscribers.
 
-Items 83 and 86: built and reviewed on claude/weekly-3dec (37882f188), merge gate queued 3 Dec 11:25.
+Items 83 and 86: built and reviewed on claude/weekly-3dec (37882f188), merged e0be285aa 3 Dec (3,938 tests pass). 86 is live on the PC. 83 reaches the Mac with the next `--deploy-only` (waits for the 16:30 to 19:00 slots and the long build).
 
 ## Part done 2 Dec 22:50 (engine): a writer outage no longer spends a Short's tries (REVIEWER_WAIT_HOURS=3)
 

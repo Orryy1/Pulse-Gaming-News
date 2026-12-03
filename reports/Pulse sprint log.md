@@ -57,3 +57,14 @@ Daily record of the 30-day growth sprint (21 Nov to 20 Dec 2026), written by the
 - Carried from 26 Nov, Test and compare on old long videos: NOT CHECKED this run (the 11:32 abtest report from 26 Nov was not re-read). Carried to 28 Nov.
 - Carried, 22-25 Nov Me items unaudited: the weekly review is on Mondays, not Fridays, so this audit is carried to the Mon 30 Nov weekly review.
 - Fault work this run: two broken live titles retitled (YouTube API confirms); opening-caption fragments on footage-opening Shorts fixed on claude/opencaption (see the fault ledger); long-video lane traced (deploy restarts and a 2 h 40 min preparation ate the render gap; no further change while the 00:15 and 07:00 fixes are judged).
+
+## 28 Nov to 2 Dec
+
+- No entries: Claude's week stood at 99% from 27 Nov 15:49 to 2 Dec 11:00, so the daily review did not run (1 Dec ended at once). Items of those days (CUTDOWNS_ENABLED, gap writer proof, social cut, trending sound, Trial Reels check) are not done by the sprint and not verified; carried to 4 Dec onwards in that order. The depth-layers verdict was overtaken: SHORT_PARALLAX_SHARE=1 is set by the owner's order.
+
+## Thu 3 Dec (daily review, 09:44 UK)
+
+- Judge friend voice and expressive narration: DONE, failed. 12 to 23 Nov 56.6% viewed (views-weighted) against 62.1% before; 24 Nov to 2 Dec 58.1%; other games only 53.8% and 58.3%. Subscribers per 1,000 about 0.29 against 0.37. As written beforehand, only FRIEND_PASS is ours to turn off: FRIEND_PASS=documentary in the Mac's .env (backup .env.bak-20261203-search), live at the next restart. The narrator and friend tone stay (owner's choice). Caution: Codex wrote most of those scripts, so this is not a verdict on Opus.
+- Search-demand picking in the long slots: DONE earlier (DEMAND_GATE_LONG=true); checked live: 04:35 pick had 14 of 20 topics with a figure, 09:52 pick 17 of 20 and one topic dropped for no demand. Still open: old readings of 0 from failed page reads count as real (queue 83).
+- GTA 6 search Shorts switched off (SEARCH_PER_DAY=0, SEARCH_PER_DAY_LAUNCH=0): since 24 Nov 11 GTA Shorts drew 510 views (median 38, 0 subscribers) against 10,242 for 13 others (median 650, 3 subscribers). Three of the last six search Shorts were thrown out as having no answer. Judge 17 Dec; bring back only with data.
+- Fault work: see the fault ledger, 3 Dec.

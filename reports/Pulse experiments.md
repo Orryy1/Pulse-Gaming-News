@@ -40,3 +40,6 @@ Interim readings (not verdicts):
 - **5. Fandom and why:** 0.36 subscribers per 1,000 Shorts views (19 to 26 Nov) against the 0.8 pass mark. The series report's "kill" for The Why rests on 3 subscribers against 3; the series verdict stays on 5 Dec as planned.
 
 **Guardrail:** core numbers fell more than 20% week on week (Shorts views 5,596 against 9,399; watch hours 19 against 54). The cause is output (28 Shorts against 37 after the 24 to 25 Nov writing outage; median views per Short held, 168 against 149), so nothing new started this week. The newest change (story premise gate, 26 Nov 10:55) came after the drop, so it was not reverted.
+
+- **1 and 2, decided 3 Dec (friend pass, expressive narration): failed.** Average viewed 56.6% (12 to 23 Nov) and 58.1% (24 Nov to 2 Dec) against 62.1%; subscribers per 1,000 about 0.29 against 0.37. FRIEND_PASS=documentary (off for Shorts). Narrator and tone kept, owner's choice.
+- **Started 3 Dec: no GTA search Shorts** (SEARCH_PER_DAY=0, SEARCH_PER_DAY_LAUNCH=0). Pass: median views a Short, 7-day readings, above 100 over 20 Shorts; judge 17 Dec.

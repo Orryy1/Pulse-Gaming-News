@@ -1,5 +1,6 @@
 // The Pulse watch's checks (src/handsoff/pulsewatch.ts): facts from the Mac and the PC in, faults out. Pure.
 import test from "node:test";
+import { GUARD_ALERT, GUARD_LONG_ALERT, GUARD_STUCK_ALERT } from "../src/assets/visionrelay.ts";
 import assert from "node:assert/strict";
 import {
   alertFaults,
@@ -391,6 +392,11 @@ test("new factory alerts: faults, cleared ones skipped, owner-only ones marked",
       channel: "alerts",
       text: "Demand check, Why Short at 12:00: fine",
     },
+    {
+      at: t - 200,
+      channel: "alerts",
+      text: `⚠️ ${GUARD_ALERT}`,
+    },
   ];
   const got = alertFaults(alerts, NOW);
   assert.equal(got.length, 2);
@@ -605,4 +611,24 @@ test("nothing published in 24 hours is a fault from 14:00 UK, not in the morning
   assert.ok(healthFaults({ ...dry, published: [{ id: "s", lane: "news", live_at: "2026-11-25T19:00:00Z" }] }, NOW).some((f) => f.key === "nothing-published-24h"));
   assert.ok(!healthFaults(dry, new Date("2026-11-25T09:00:00Z")).some((f) => f.key === "nothing-published-24h"));
   assert.ok(!healthFaults(mac({ health: { ok: true, published_24h: "3" } }), NOW).some((f) => f.key === "nothing-published-24h"));
+});
+
+test("the render guard's long and stuck pauses still count as faults", () => {
+  const t = NOW.getTime() / 1000;
+  const got = alertFaults(
+    [
+      {
+        at: t - 300,
+        channel: "alerts",
+        text: GUARD_LONG_ALERT,
+      },
+      {
+        at: t - 200,
+        channel: "alerts",
+        text: GUARD_STUCK_ALERT,
+      },
+    ],
+    NOW,
+  );
+  assert.equal(got.length, 2);
 });

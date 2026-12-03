@@ -14,7 +14,7 @@ import {
 import { createCodexLlm } from "../src/editorial/codex.ts";
 import { createLocalLlm, stripThinking } from "../src/editorial/localLlm.ts";
 import { usageCost } from "../src/editorial/llm.ts";
-import { repairPlanShots, runPreRenderGate } from "../src/qa/preRenderGate.ts";
+import { planKey, repairPlanShots, runPreRenderGate } from "../src/qa/preRenderGate.ts";
 import type { LongPlan } from "../src/render/longplan.ts";
 import { buildPlan } from "../src/render/plan.ts";
 import {
@@ -307,8 +307,8 @@ test("preRenderGate: scores planned source shots and swaps a wrong one, kept onl
         { file: "c1.mp4", entry: 0, durationSeconds: 10 },
       ],
       images: [
-        { file: "i0.jpg", entry: 0 },
-        { file: "i1.jpg", entry: 0 },
+        { file: "i0.jpg", entry: 0, kind: "screenshot" },
+        { file: "i1.jpg", entry: 0, kind: "screenshot" },
       ],
     },
     llm,
@@ -355,12 +355,20 @@ test("repairPlanShots: only media of the shot's own chapter, under the planner's
   const run = (clips: Parameters<typeof repairPlanShots>[2]["clips"], images: Parameters<typeof repairPlanShots>[2]["images"] = [], at = bad(0, 1, 4)) =>
     repairPlanShots(plan, [at], { clips: [used, ...clips], images });
   const ok = { file: "ok.mp4", entry: 1, durationSeconds: 5 };
+  const stills = (
+    more: Parameters<typeof repairPlanShots>[2]["images"],
+    at = bad(0, 1, 4),
+    first: Parameters<typeof repairPlanShots>[2]["images"][number] = { file: "shown.jpg", entry: 1, kind: "screenshot", sourceUrl: "https://images.igdb.com/igdb/image/upload/t_1080p/abc.jpg" },
+    clips: Parameters<typeof repairPlanShots>[2]["clips"] = [],
+  ) =>
+    repairPlanShots({ ...plan, shots: [shot(0, 90, { type: "image", index: 0 })] }, [at], { clips, images: [first, ...more] });
   assert.deepEqual(run([{ ...ok, entry: 2 }, { ...ok, entry: undefined }, ok]).swaps[0]?.to, { type: "clip", index: 3 });
   const never: Array<[string, Parameters<typeof repairPlanShots>[2]["clips"][number]]> = [
     ["another chapter", { ...ok, entry: 2 }],
     ["no chapter", { ...ok, entry: undefined }],
     ["too short", { ...ok, durationSeconds: 2.9 }],
     ["another sentence's", { ...ok, moment: 7 }],
+    ["the sentence just gone's", { ...ok, moment: 3 }],
     ["stock", { ...ok, stock: true }],
     ["the hook's", { ...ok, role: "hook" }],
     ["a found cutscene", { ...ok, cutsceneMatch: { targetKey: "beat:1#m4" } }],
@@ -371,16 +379,38 @@ test("repairPlanShots: only media of the shot's own chapter, under the planner's
     assert.equal(r.swaps.length, 0, why);
     assert.equal(r.unresolved, 1, why);
   }
-  assert.equal(run([{ ...ok, moment: 3 }]).swaps.length, 1, "the sentence just gone");
-  assert.equal(run([], [{ file: "a.jpg", entry: 1, kind: "screenshot" }]).swaps.length, 1);
+  assert.equal(run([{ ...ok, moment: 4 }]).swaps.length, 1, "its own sentence's");
+  // A still never stands in for footage: nothing caps how long it would hold.
+  assert.equal(run([], [{ file: "a.jpg", entry: 1, kind: "screenshot" }]).swaps.length, 0);
   for (const im of [{ entry: 2, kind: "screenshot" }, { entry: 1, kind: "photo" }, { entry: 1, kind: "portrait" }, { entry: 1, kind: "capsule" }, { entry: 1, kind: "screenshot", named: "Judy" }])
-    assert.equal(run([], [{ file: "a.jpg", ...im }]).swaps.length, 0, JSON.stringify(im));
+    assert.equal(stills([{ file: "a.jpg", ...im }]).swaps.length, 0, JSON.stringify(im));
+  const shown = { file: "shown.jpg", entry: 1, kind: "screenshot", sourceUrl: "https://images.igdb.com/igdb/image/upload/t_1080p/abc.jpg" };
+  assert.deepEqual(stills([{ file: "a.jpg", entry: 1, kind: "screenshot" }]).swaps[0]?.to, { type: "image", index: 1 });
+  assert.equal(stills([{ ...shown, file: "copy.jpg" }]).swaps.length, 0, "a copy of a picture on screen");
+  assert.equal(stills([], bad(0, 1, 0), shown, [ok]).swaps.length, 0, "the opening still under the rank card");
+  assert.equal(stills([], bad(0, 1, 1), shown, [ok]).swaps.length, 1);
+  for (const keep of [{ ...shown, named: "Judy" }, { ...shown, kind: "portrait" }, { ...shown, kind: "photo" }])
+    assert.equal(stills([], bad(0, 1, 1), keep, [ok]).swaps.length, 0, "judged without its caption");
+  assert.equal(
+    repairPlanShots(plan, [bad(0, 1, 4)], { clips: [used, ok], images: [], spentClips: [1] }).swaps.length,
+    0,
+    "inside a reconstruction",
+  );
+  assert.equal(
+    repairPlanShots(plan, [bad(0, 1, 4)], { clips: [{ ...used, cutsceneMatch: { targetKey: "beat:1" } }, ok], images: [] }).swaps.length,
+    0,
+  );
   // A graphic, a plate and a shot outside every chapter stay as planned.
   for (const at of [bad(1, 1, 4), bad(2, 1, 4), bad(0)]) assert.equal(run([ok], [], at).swaps.length, 0);
   // The plan handed in is never changed.
   assert.deepEqual(plan.shots[0]!.media, { type: "clip", index: 0 });
   // A versus film keeps each line's own game.
-  assert.equal(run([{ ...ok, old: true }]).swaps.length, 0);
+  const vs = (old: boolean) =>
+    repairPlanShots(plan, [bad(0, 1, 4)], { clips: [{ ...used, old: false }, { ...ok, old }], images: [], versus: true }).swaps.length;
+  assert.deepEqual([vs(true), vs(false)], [0, 1]);
+  // A plan is known again by its pictures.
+  assert.equal(planKey(plan), planKey(structuredClone(plan)));
+  assert.notEqual(planKey(plan), planKey({ shots: [shot(0, 90, { type: "clip", index: 1 })] }));
 });
 
 test("retentionBoost: replaces static take holds (>3s) and reduces still-picture drop-off risk", () => {

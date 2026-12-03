@@ -3,7 +3,7 @@
 // the status moves, so any step can crash and be retried safely.
 
 import { captureCtr, ctrCaptureDue, type ReachClient } from "./reach.ts";
-import { runPreRenderGate } from "./qa/preRenderGate.ts";
+import { planKey, runPreRenderGate } from "./qa/preRenderGate.ts";
 import { scorePackagingConcept } from "./packaging/titleFirst.ts";
 import { buildEndScreenBridge, planCliffhangerShorts } from "./editorial/bingeFunnel.ts";
 import { formatThumbAbDiscord, generateThumbAbPack } from "./render/thumbLab.ts";
@@ -15481,8 +15481,13 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
     }
   }
   // PRE_RENDER_GATE (src/qa/preRenderGate.ts): score planned source keyframes before the 2-hour render
-  // and auto-swap score 0/1 shots from unused same-chapter media so bad matches never waste a full render.
-  if (process.env.PRE_RENDER_GATE === "true" && s.cfg.visionQa && plan.shots.length) {
+  // and swap a wrong (score 0) shot for unused same-chapter media, so bad matches never waste a full render.
+  if (
+    process.env.PRE_RENDER_GATE === "true" &&
+    s.cfg.visionQa &&
+    plan.shots.length &&
+    assets.preRenderChecked !== planKey(plan)
+  ) {
     try {
       const chapters = [...(script.entries ?? [])]
         .sort((a, b) => b.rank - a.rank)
@@ -15512,7 +15517,13 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
             moment: img.moment,
             kind: img.kind,
             named: img.named,
+            sourceUrl: img.sourceUrl,
           })),
+          versus: Boolean(script.gta_guide?.versus),
+          spentClips: plan.shots.flatMap((sh) => {
+            const f = sh.media.type === "filler" ? fillerAt(sh.media.entry ?? -1, sh.media.index) : undefined;
+            return f?.family === "recon" ? [(f.data as { clip: number }).clip] : [];
+          }),
         },
         llm: s.llm,
         headline: script.headline,
@@ -15524,11 +15535,10 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
       if (pre.swaps.length) {
         plan.shots = pre.plan.shots;
         assets.longPlan = plan;
-        await s.db.query(`UPDATE episodes SET assets_json = $2 WHERE id = $1`, [
-          ep.id,
-          JSON.stringify(assets),
-        ]);
       }
+      // Not marked while shots went unscored (the model was down): it is looked at again.
+      if (pre.scored.every((x) => x.score !== undefined)) assets.preRenderChecked = planKey(plan);
+      await s.db.query(`UPDATE episodes SET assets_json = $2 WHERE id = $1`, [ep.id, JSON.stringify(assets)]);
       await logEvent(s.db, ep.id, "pre_render_gate", {
         stats: pre.stats,
         swaps: pre.swaps.length,

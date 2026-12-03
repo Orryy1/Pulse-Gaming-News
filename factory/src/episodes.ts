@@ -211,6 +211,8 @@ export interface EpisodeAssets {
     facts: import("./assets/steam.ts").SteamFacts;
   };
   releaseRepair?: { excludedFiles: string[] };
+  /** The plan the pre-render check last left behind (src/qa/preRenderGate.ts planKey). */
+  preRenderChecked?: string;
   longPlanVisualInputs?: { version: 1; files: string[]; strict: boolean };
   longPlan?: import("./render/longplan.ts").LongPlan; // the long-form render plan
   /** A documentary's end card: the newest public documentary when this one was rendered (src/youtube/nextdoc.ts); null when there was none. */

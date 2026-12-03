@@ -10,10 +10,12 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Llm } from "../editorial/llm.ts";
-import { fillerFor, overlappingClips, type LongPlan, type LongShot, type MomentWindow } from "../render/longplan.ts";
+import { overlappingClips, type LongPlan, type LongShot, type MomentWindow } from "../render/longplan.ts";
+import { pictureKey } from "../render/stillcap.ts";
 import { FFMPEG } from "../lib/bin.ts";
 import { errorMessage, log } from "../lib/util.ts";
 import {
@@ -50,6 +52,7 @@ export interface PreRenderImage {
   moment?: number;
   kind?: string;
   named?: string;
+  sourceUrl?: string;
 }
 
 export interface PreRenderMediaPool {
@@ -57,6 +60,10 @@ export interface PreRenderMediaPool {
   clips: PreRenderClip[];
   /** The render's own picture list: LongShot.media.index counts in this one when type === "image". */
   images: PreRenderImage[];
+  /** Clips already on screen inside a graphic (an in-game reconstruction). */
+  spentClips?: number[];
+  /** VERSUS_LONG: a film of two games. */
+  versus?: boolean;
   /** Episode root folder used to resolve relative asset paths. */
   episodeDir: string;
 }
@@ -77,6 +84,14 @@ export interface PreRenderGateResult {
   unresolvedBadShots: number;
   /** True when the plan is clean enough to proceed straight to the 2-hour full render. */
   readyToRender: boolean;
+}
+
+/** Names a plan's pictures: a plan already checked is not scored again each time its render waits its turn. */
+export function planKey(plan: Pick<LongPlan, "shots">): string {
+  return createHash("sha256")
+    .update(JSON.stringify(plan.shots.map((s) => [s.start, s.end, s.media])))
+    .digest("hex")
+    .slice(0, 16);
 }
 
 /** Resolves a media file path relative to the episode folder. */
@@ -151,14 +166,17 @@ const ANY_LINE_ART = new Set(["screenshot", "hero", "header"]);
 
 /**
  * Pure shot-swap repairer: gives each shot scored under minScore an unused clip (preferred) or still of the same
- * chapter, under the planner's own rules (src/render/longplan.ts): a clip long enough for the shot, nothing picked
- * for another sentence, no stock, no real-world photo, no moment already shown. Graphics and shots outside every
- * chapter are left as planned.
+ * chapter: a clip long enough for the shot, nothing picked for another sentence, no stock, no real-world photo, no
+ * moment or picture already shown. A still takes only a still's place (the planner's caps on how long one holds), and
+ * a chapter's opening still stays a still (the rank card lands on it). Where the planner is strict a clip plays only
+ * on its own sentence; one picked for none may fill in here because its picture is looked at before it is kept.
+ * Graphics, shots outside every chapter, and pictures of a named person or a cutscene found for the line (judged
+ * here without their caption) are left as planned.
  */
 export function repairPlanShots(
   plan: LongPlan,
   scored: ScoredShot[],
-  pool: Pick<PreRenderMediaPool, "clips" | "images">,
+  pool: Pick<PreRenderMediaPool, "clips" | "images" | "spentClips" | "versus">,
   minScore = 1,
 ): { plan: LongPlan; swaps: PreRenderSwap[]; unresolved: number } {
   const nextShots: LongShot[] = plan.shots.map((s) => ({
@@ -168,17 +186,17 @@ export function repairPlanShots(
   const fps = plan.fps || 30;
   const overlaps = overlappingClips(pool.clips);
   const usedClips = new Set<number>();
-  const usedImages = new Set<number>();
+  const usedImages = new Set<string>();
+  const imageKey = (k: number) => pictureKey(pool.images[k] ?? {});
   const spend = (k: number) => {
     usedClips.add(k);
     for (const o of overlaps[k] ?? []) usedClips.add(o);
   };
   for (const s of nextShots) {
     if (s.media.type === "clip") spend(s.media.index);
-    if (s.media.type === "image") usedImages.add(s.media.index);
+    if (s.media.type === "image") usedImages.add(imageKey(s.media.index));
   }
-  // A versus film: a clip of one game never replaces the other's.
-  const versus = pool.clips.some((c) => c.old !== undefined);
+  for (const k of pool.spentClips ?? []) spend(k);
 
   const swaps: PreRenderSwap[] = [];
   let unresolved = 0;
@@ -192,12 +210,19 @@ export function repairPlanShots(
       unresolved++;
       continue;
     }
-    const pinOk = (m: number | undefined) => m === undefined || (sc.moment !== undefined && fillerFor(m, sc.moment));
+    const pinOk = (m: number | undefined) => m === undefined || m === sc.moment;
     const frames = shot.end - shot.start;
-    const now = shot.media.type === "clip" ? pool.clips[shot.media.index] : undefined;
+    const still = shot.media.type === "image";
+    const now = still ? undefined : pool.clips[shot.media.index];
+    const was = still ? pool.images[shot.media.index] : undefined;
+    if (now?.cutsceneMatch?.targetKey || was?.named || (was && !ANY_LINE_ART.has(was.kind ?? "") && was.kind !== "capsule")) {
+      unresolved++;
+      continue;
+    }
 
     const clip = pool.clips.findIndex(
       (c, k) =>
+        !(still && sc.moment === 0) &&
         !usedClips.has(k) &&
         c.entry === entry &&
         !c.stock &&
@@ -205,14 +230,15 @@ export function repairPlanShots(
         !c.cutsceneMatch?.targetKey &&
         pinOk(c.moment) &&
         Math.floor((c.durationSeconds ?? 0) * fps) >= frames &&
-        (!versus || (now !== undefined && c.old === now.old)),
+        // A versus film: a clip of one game never replaces the other's.
+        (!pool.versus || (now !== undefined && c.old === now.old)),
     );
     const image =
-      clip >= 0 || versus
+      clip >= 0 || !still || pool.versus
         ? -1
         : pool.images.findIndex(
             (im, k) =>
-              !usedImages.has(k) &&
+              !usedImages.has(imageKey(k)) &&
               im.entry === entry &&
               !im.named &&
               ANY_LINE_ART.has(im.kind ?? "") &&
@@ -224,7 +250,7 @@ export function repairPlanShots(
     }
     const to: LongShot["media"] = clip >= 0 ? { type: "clip", index: clip } : { type: "image", index: image };
     if (clip >= 0) spend(clip);
-    else usedImages.add(image);
+    else usedImages.add(imageKey(image));
     swaps.push({ shotIndex: sc.index, oldScore: sc.score, reason: sc.reason, from: { ...shot.media }, to });
     shot.media = to;
   }
@@ -234,7 +260,7 @@ export function repairPlanShots(
 
 /**
  * Runs the pre-render release gate over a LongPlan's source assets and automatically
- * repairs weak (score 0/1) shots before Remotion spends GPU hours rendering.
+ * repairs shots showing the wrong thing (score 0) before Remotion spends GPU hours rendering.
  */
 export async function runPreRenderGate(opts: {
   plan: LongPlan;
@@ -281,15 +307,21 @@ export async function runPreRenderGate(opts: {
       extractSourcePreview(s, fps, opts.pool, dest));
 
   /** Scores the shots a plan shows; one whose source can't be read scores 0, or stays unscored on a check of a swap. */
-  const score = async (shots: GateShot[], plan: LongPlan, unreadable: number | undefined): Promise<ScoredShot[]> => {
+  const score = async (
+    shots: GateShot[],
+    plan: LongPlan,
+    unreadable: number | undefined,
+    pass: string,
+  ): Promise<ScoredShot[]> => {
     const extracted = new Map<number, string>();
     const missing: ScoredShot[] = [];
     const ready: GateShot[] = [];
     for (const gs of shots) {
-      const dest = path.join(frameDir, `pre_${gs.index}.jpg`);
+      const dest = path.join(frameDir, `${pass}_${gs.index}.jpg`);
       try {
         const out = await extractor(plan.shots[gs.index]!, dest);
-        if (out) {
+        // ffmpeg asked past a file's end writes nothing and says nothing.
+        if (out && (await fs.stat(out).catch(() => undefined))?.size) {
           extracted.set(gs.index, out);
           ready.push(gs);
         } else missing.push({ ...gs, score: unreadable, reason: "source asset missing before render" });
@@ -314,13 +346,13 @@ export async function runPreRenderGate(opts: {
   let scored: ScoredShot[];
   let repaired: ReturnType<typeof repairPlanShots>;
   try {
-    const first = [...(await score(scorable, opts.plan, 0)), ...plateScored].sort(byIndex);
+    const first = [...(await score(scorable, opts.plan, 0, "first")), ...plateScored].sort(byIndex);
     repaired = repairPlanShots(opts.plan, first, opts.pool, opts.minScoreToKeep ?? 1);
     // A swap is kept only when the new picture is looked at and scores better.
     const better = new Map<number, ScoredShot>();
     if (repaired.swaps.length) {
       const swapped = new Set(repaired.swaps.map((w) => w.shotIndex));
-      const again = await score(scorable.filter((g) => swapped.has(g.index)), repaired.plan, undefined);
+      const again = await score(scorable.filter((g) => swapped.has(g.index)), repaired.plan, undefined, "swap");
       for (const a of again) {
         const was = repaired.swaps.find((w) => w.shotIndex === a.index)!;
         if (a.score !== undefined && a.score > was.oldScore) better.set(a.index, a);

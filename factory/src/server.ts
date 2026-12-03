@@ -153,7 +153,8 @@ import {
 } from "./youtube/branding.ts";
 import { channelPage, SERIES_BANNER_FILE } from "./channelpage.ts";
 import { getEpisode, listEpisodes, logEvent, transition, takenSlots } from "./episodes.ts";
-import { REWRITE_CLEARED_COLUMNS, rewriteRetry, revoiceRetry, nextSameHour, recutAssets } from "./adminretry.ts";
+import { REWRITE_CLEARED_COLUMNS, rewriteRetry, revoiceRetry } from "./adminretry.ts";
+import { nextSameHour, recutAssets } from "./qa/recut.ts";
 import { clearDocCheckpoint } from "./editorial/doccheckpoint.ts";
 import { outputAudit } from "./outputaudit.ts";
 import { verifyToken, signToken, safeEqual } from "./lib/crypto.ts";
@@ -1465,17 +1466,28 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
       }
       // recut=1: a long video the release gate rejected is cut again, its script and voice kept (src/adminretry.ts).
       if (ep && url.searchParams.get("recut") === "1") {
-        const assets = recutAssets(ep);
+        const assets = url.searchParams.get("rewrite") === "1" ? undefined : recutAssets(ep);
         const refuse = (error: string) =>
           res.writeHead(409, { "content-type": "application/json" }).end(JSON.stringify({ ok: false, error }));
         if (!assets) return refuse("only a long video the release gate rejected, voiced and never uploaded, is cut again");
         // Its slot was given up when it was rejected: the same hour on the next free day, never another video's.
-        const slot = ep.slot_at ? nextSameHour(new Date(ep.slot_at), new Date(), await takenSlots(db)) : undefined;
+        // slot=<ISO time> names one instead: the hour may be planned for a lane that has not made its video yet.
+        const asked = url.searchParams.get("slot");
+        const named = asked ? new Date(asked) : undefined;
+        if (named && !(named.getTime() > Date.now())) return refuse("slot must be a time still ahead");
+        const slot =
+          named ?? (ep.slot_at ? nextSameHour(new Date(ep.slot_at), new Date(), await takenSlots(db), cfg.timezone) : undefined);
+        if (!fs.existsSync(path.join(episodeDir(cfg, ep.id), String(ep.assets_json?.audio)))) return refuse("its narration is no longer on disk");
         const [moved] = await db.query<{ id: string }>(
-          `UPDATE episodes SET status = 'voiced', attempts = 0, next_attempt_at = NULL, last_error = NULL, qa_json = NULL, assets_json = $2, slot_at = COALESCE($3, slot_at), updated_at = now() WHERE id = $1 AND status = 'rejected' RETURNING id`,
+          `UPDATE episodes SET status = 'voiced', attempts = 0, next_attempt_at = NULL, last_error = NULL, qa_json = NULL, assets_json = $2,
+                  slot_at = COALESCE($3, slot_at), approved_by = NULL, approval_mode = NULL, approval_requested_at = NULL, upload_session_uri = NULL,
+                  publish_at = NULL, youtube_status = NULL, updated_at = now()
+            WHERE id = $1 AND status = 'rejected'
+              AND NOT EXISTS (SELECT 1 FROM episodes o WHERE o.slot_at = $3 AND o.id <> $1 AND o.status NOT IN ('failed','rejected'))
+            RETURNING id`,
           [ep.id, JSON.stringify(assets), slot ?? null],
         );
-        if (!moved) return refuse("it is no longer rejected");
+        if (!moved) return refuse("it is no longer rejected, or another video holds that slot");
         await logEvent(db, ep.id, "retried", { after: ep.last_error ?? "", recut: true, slot_at: slot ?? null }).catch(() => undefined);
         res
           .writeHead(200, { "content-type": "application/json" })

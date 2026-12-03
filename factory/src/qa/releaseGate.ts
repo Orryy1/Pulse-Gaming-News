@@ -18,6 +18,7 @@ import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
 import type { Llm, LlmContent } from "../editorial/llm.ts";
 import { logEvent, transition, type Episode } from "../episodes.ts";
+import { MAX_RECUTS, recutWithout, wrongMedia } from "./recut.ts";
 import type { LongPlan, MomentWindow } from "../render/longplan.ts";
 import { momentWindows, momentKeys } from "../render/longplan.ts";
 import type { Segment } from "../render/timeline.ts";
@@ -66,6 +67,8 @@ export interface GateShot {
 }
 
 export interface ScoredShot extends GateShot {
+  /** The model flagged the picture as unsafe for advertisers. */
+  unsafe?: boolean;
   evidence?: "sequence" | "frame";
   score?: number; // 0-3; absent when the model did not score it
   reason: string;
@@ -192,30 +195,6 @@ export function weakShareOf(shots: Array<{ seconds: number; score?: number }>): 
   return all > 0 ? scored.filter((x) => x.score === 1).reduce((n, x) => n + x.seconds, 0) / all : 0;
 }
 
-/** The files behind the shots scored 0. One shown for a looser line scores 1 and stays: the empty slate is worse. */
-export function wrongFiles(
-  shots: Array<{ index: number; score?: number }>,
-  assets: Pick<NonNullable<Episode["assets_json"]>, "longPlan" | "longPlanVisualInputs" | "clips" | "images">,
-): string[] {
-  const files = new Set<string>();
-  for (const shot of shots) {
-    if (shot.score !== 0) continue;
-    const media = assets.longPlan?.shots[shot.index]?.media;
-    if (!media) continue;
-    const file =
-      media.type === "clip"
-        ? (assets.longPlanVisualInputs?.files[media.index] ?? assets.clips?.[media.index]?.file)
-        : media.type === "image"
-          ? assets.images?.[media.index]?.file
-          : undefined;
-    if (file) files.add(file);
-  }
-  return [...files];
-}
-
-/** How many times a film that fails the gate is cut again without its wrong clips before it is rejected. */
-export const MAX_RECUTS = 2;
-
 /** Whether a documentary may go out on its own, and why not when it may not. Nothing scored: held. */
 export function gateDecision(
   stats: GateStats,
@@ -311,6 +290,10 @@ export const GateBatchSchema = z.object({
       reason: z
         .string()
         .describe("One short line: what the frame shows and why the score"),
+      unsafe: z
+        .boolean()
+        .optional()
+        .describe("True only when the picture itself is advertiser-unfriendly (its score is then 0); otherwise leave it out"),
     }),
   ),
 });
@@ -342,7 +325,7 @@ export async function scoreShots(
     kind?: string;
   },
 ): Promise<ScoredShot[]> {
-  const found = new Map<GateShot, { score: number; reason: string }>();
+  const found = new Map<GateShot, { score: number; reason: string; unsafe?: boolean }>();
   // The PC vision relay is down and the paid fallback off: the rest are left unscored without asking again.
   let paused = false;
   const sequenceFor = (s: GateShot) => (needsSequence(s) ? deps.sequence : undefined);
@@ -416,6 +399,7 @@ export async function scoreShots(
       ...(asked.has(s) ? { evidence: sequenceFor(s) ? ("sequence" as const) : ("frame" as const) } : {}),
       score: f ? Math.max(0, Math.min(3, Math.round(f.score))) : undefined,
       reason: f ? f.reason.slice(0, 200) : "not scored",
+      ...(f?.unsafe ? { unsafe: true } : {}),
     };
   });
 }
@@ -513,6 +497,8 @@ export interface GateServices {
 }
 
 export interface GateResult {
+  /** Every reason it failed is about pictures, which a recut can change. */
+  recuttable?: boolean;
   reviewedBy?: "codex";
   pass: boolean;
   stats: GateStats;
@@ -653,14 +639,21 @@ export async function scoreEpisode(
   // Unattended, from 29 Nov 2026 to 3 Dec: not one shot at 0 and not one at 1. The best film ever scored has 0.3% at 0,
   // so nothing long could go out. Both are shares of screen time now (RELEASE_GATE_MAX_ZERO, RELEASE_GATE_MAX_WEAK).
   const weakShare = s.cfg.unattendedEditorial ? weakShareOf(scored) : 0;
-  const weak = weakShare > (s.cfg.releaseGateMaxWeak ?? MAX_WEAK_SHARE);
+  const maxWeak = s.cfg.releaseGateMaxWeak ?? MAX_WEAK_SHARE;
+  const weak = weakShare > maxWeak;
   if (weak)
     reasons.push(
-      `${Math.round(weakShare * 100)}% of screen time shows only a generic visual for the narration (allowed ${Math.round((s.cfg.releaseGateMaxWeak ?? MAX_WEAK_SHARE) * 100)}%)`,
+      `${Math.round(weakShare * 100)}% of screen time shows only a generic visual for the narration (allowed ${Math.round(maxWeak * 100)}%)`,
     );
+  // Not a share: one picture an advertiser could object to is too many.
+  const unsafe = s.cfg.unattendedEditorial ? scored.filter((x) => x.unsafe) : [];
+  if (unsafe.length)
+    reasons.push(`${unsafe.length} shots may be unsafe for advertisers (${unsafe.map((x) => mmss(x.start)).slice(0, 5).join(", ")})`);
+  const pictures = reasons.filter((r) => /shows the wrong thing|generic visual|mean shot score|unsafe for advertisers/.test(r));
   return {
     reviewedBy: s.cfg.unattendedEditorial ? "codex" : undefined,
-    pass: pass && !weak,
+    pass: pass && !weak && !unsafe.length,
+    recuttable: reasons.length > 0 && pictures.length === reasons.length,
     stats,
     visuals,
     reasons,
@@ -746,20 +739,13 @@ export async function releaseGateStep(
   }
   if (s.cfg.unattendedEditorial) {
     const assets = ep.assets_json!;
-    const excluded = new Set(wrongFiles(result.shots, assets));
+    const wrong = wrongMedia(result.shots, assets);
     const recuts = assets.releaseRepair ? (assets.releaseRepair.recuts ?? 1) : 0;
-    if (recuts < MAX_RECUTS && excluded.size) {
-      const next = {
-        ...assets,
-        releaseRepair: {
-          excludedFiles: [...new Set([...(assets.releaseRepair?.excludedFiles ?? []), ...excluded])],
-          recuts: recuts + 1,
-        },
-      };
-      if (next.images) next.images = next.images.filter((image) => !excluded.has(image.file));
-      delete next.longPlan;
+    // Only for what other media can put right: writer's notes, placeholders or the slate would fail the recut too.
+    if (recuts < MAX_RECUTS && result.recuttable && (wrong.files.length || wrong.graphics.length)) {
+      const next = recutWithout(assets, wrong, assets.releaseRepair, recuts + 1);
       if (await transition(s.db, ep.id, "rendered", "voiced", { assets_json: next, qa_json: null }))
-        await logEvent(s.db, ep.id, "release_repair", { excludedFiles: [...excluded], recut: recuts + 1 });
+        await logEvent(s.db, ep.id, "release_repair", { excludedFiles: wrong.files, graphics: wrong.graphics, recut: recuts + 1 });
     } else if (await transition(s.db, ep.id, "rendered", "rejected", {
       last_error: result.reasons.join(", ") || "release quality below threshold",
     })) {

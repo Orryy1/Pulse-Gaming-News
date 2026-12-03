@@ -210,7 +210,8 @@ export interface EpisodeAssets {
     name: string;
     facts: import("./assets/steam.ts").SteamFacts;
   };
-  releaseRepair?: { excludedFiles: string[]; recuts?: number };
+  /** Media a failed release check took out (src/qa/recut.ts), and how many recuts it has had. */
+  releaseRepair?: { excludedFiles: string[]; excludedSources?: string[]; recuts?: number };
   /** The plan the pre-render check last left behind (src/qa/preRenderGate.ts planKey). */
   preRenderChecked?: string;
   longPlanVisualInputs?: { version: 1; files: string[]; strict: boolean };

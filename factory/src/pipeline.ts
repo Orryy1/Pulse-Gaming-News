@@ -376,6 +376,7 @@ import { trendingBlock } from "./discovery/demand.ts";
 import { screenFrames } from "./assets/localvision.ts";
 import { isVisionPaused, whenVisionPaused } from "./assets/visionrelay.ts";
 import { REVIEWER_SLOT_MARGIN_MINUTES, lacksReviewer, reviewerRetryAt, reviewerWaitingSince } from "./reviewerwait.ts";
+import { reconClip } from "./render/fillerplan.ts";
 import { NARRATOR_RETRY_MINUTES, NARRATOR_WAIT_HOURS, documentaryWaiting, lacksNarrator, waitingSince } from "./narratorwait.ts";
 import { readRequests, requestsBlock } from "./social/requests.ts";
 import {
@@ -13860,7 +13861,7 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
       script.game_title || script.headline,
       scopeOf(script),
       sketches?.forChapter,
-      { stockThemeMax: s.cfg.stockThemeMax },
+      { stockThemeMax: s.cfg.stockThemeMax, barredSources: assets.releaseRepair?.excludedSources },
     );
     assets.filled = { before: r.before, after: r.after };
     // AI_IMAGE_GATE (src/reviewer.ts): no AI-made picture that could pass for official game material or a photo.
@@ -14167,7 +14168,8 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
   const fillerAt = (e: number, m: number) => {
     if (!s.cfg.fillers || (assets.quietMoments ?? []).includes(`${e}:${m}`))
       return undefined;
-    const f = moments[e]?.[m]?.filler;
+    const chosen = moments[e]?.[m]?.filler;
+    const f = chosen && reconClip(chosen, assets.clips ?? [], clips);
     return f && s.cfg.graphicsFit
       ? wholeLineFiller(f, moments[e]?.[m]?.emphasis)
       : f;
@@ -14303,6 +14305,10 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
           return k.startsWith("igdb:") ? [k.slice(5)] : [];
         }),
       );
+      for (const url of assets.releaseRepair?.excludedSources ?? []) {
+        const k = pictureKey({ sourceUrl: url });
+        if (k.startsWith("igdb:")) held.add(k.slice(5));
+      }
       const more = await s
         .igdbArt(
           entry.game_title,

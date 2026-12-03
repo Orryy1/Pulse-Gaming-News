@@ -14,7 +14,10 @@ import {
   worstShots,
   type GateShot,
   type ScoredShot, weakShareOf } from "../src/qa/releaseGate.ts";
-import { nextSameHour, recutAssets } from "../src/adminretry.ts";
+import { MAX_RECUTS, RETIRED_ENTRY, nextSameHour, recutAssets, wrongFiles } from "../src/qa/recut.ts";
+import { coveredMoments } from "../src/assets/fill.ts";
+import { reconClip } from "../src/render/fillerplan.ts";
+import { pictureKey } from "../src/render/stillcap.ts";
 import { createEpisode, getEpisode, transition } from "../src/episodes.ts";
 import { clusterItems } from "../src/discovery/cluster.ts";
 import type { Llm } from "../src/editorial/llm.ts";
@@ -524,6 +527,7 @@ test("unattended review cuts a film again without its wrong clips, twice at most
   assert.equal(recut.status, "voiced");
   // A generic clip stays: without it the line falls to the empty slate, which scores 0.
   assert.deepEqual(recut.assets_json!.releaseRepair, { excludedFiles: ["wrong.mp4"], recuts: 1 });
+  assert.equal("filled" in recut.assets_json!, false);
   assert.equal(recut.assets_json!.longPlan, undefined);
   const again = async (repair: typeof assets.releaseRepair, files: string[]) => {
     await transition(db, ep.id, "voiced", "rendered", {
@@ -544,58 +548,128 @@ test("unattended review cuts a film again without its wrong clips, twice at most
 });
 
 test("unattended, the gate's limits are shares of screen time: a film like the best ever made goes out", async () => {
-  // 40 shots: one wrong (2.5%), three generic (7.5%).
-  const scores = [0, 1, 1, 1, ...Array.from({ length: 36 }, () => 3)];
-  assert.equal(weakShareOf(scores.map((score) => ({ seconds: 3, score }))), 3 / 40);
   assert.equal(weakShareOf([{ seconds: 3 }, { seconds: 1, score: 1 }, { seconds: 1, score: 2 }]), 0.5);
   assert.equal(weakShareOf([]), 0);
-  const run = async (given: number[]) => {
-    const { db, s, ctx } = await documentary(await tmpDir(), given);
+  // Forty shots of a quarter of a second, so each is 2.5% of the film.
+  const run = async (given: number[], unsafe?: number) => {
+    const { db, s, ctx } = await documentary(await tmpDir(), []);
     s.cfg.unattendedEditorial = true;
-    s.cfg.releaseGateMaxZero = 0.03;
+    const ep = (await getEpisode(db, "doc1"))!;
+    const assets = { ...ep.assets_json!, words: Array.from({ length: 40 }, (_, n) => ({ text: "word" + n, start: n * 0.25, end: n * 0.25 + 0.24 })) };
+    assets.longPlan = { ...assets.longPlan!, shots: given.map((_, n) => ({ ...assets.longPlan!.shots[0]!, start: n * 7.5, end: (n + 1) * 7.5, media: { type: "plate" as const, index: 0 } })) };
+    await db.query("UPDATE episodes SET assets_json = $1 WHERE id = 'doc1'", [JSON.stringify(assets)]);
+    let at = 0;
+    s.llm = {
+      structured: async (o: { content: Array<{ type: string }> }) => ({
+        frames: o.content.filter((c) => c.type === "image").map((_, n) => {
+          const shot = at++;
+          return { frame: n + 1, score: given[shot], reason: "r", ...(unsafe === shot ? { unsafe: true } : {}) };
+        }),
+      }),
+    } as unknown as typeof s.llm;
     const held = await releaseGateStep(s, (await getEpisode(db, "doc1"))!, ctx);
-    const after = (await getEpisode(db, "doc1"))!;
+    const [row] = await db.query<{ detail: { pass: boolean; reasons: string[] } }>("SELECT detail FROM events WHERE kind = 'release_gate' ORDER BY id DESC LIMIT 1");
     await db.close();
-    return { held, release: after.qa_json?.release as { pass: boolean } | undefined };
+    return { held, reasons: row!.detail.reasons };
   };
-  assert.equal((await run([2, 3])).held, false);
-  // Half the film generic: not.
-  assert.equal((await run([1, 3])).held, true);
+  const film = (zero: number, weak: number) => Array.from({ length: 40 }, (_, n) => (n < zero ? 0 : n < zero + weak ? 1 : 3));
+  assert.deepEqual(await run(film(1, 4)), { held: false, reasons: [] });
+  const wrong = await run(film(2, 0));
+  assert.equal(wrong.held, true);
+  assert.match(wrong.reasons.join(), /5% of screen time shows the wrong thing \(allowed 3%\)/);
+  const weak = await run(film(0, 5));
+  assert.equal(weak.held, true);
+  assert.match(weak.reasons.join(), /13% of screen time shows only a generic visual/);
+  // One picture unsafe for advertisers is too many, whatever the shares.
+  const unsafe = await run(film(1, 0), 0);
+  assert.equal(unsafe.held, true);
+  assert.match(unsafe.reasons.join(), /1 shots may be unsafe for advertisers \(0:00\)/);
 });
 
-test("a film the gate rejected is cut again with its script and voice, the last review's wrong clips left out", () => {
+test("a film the gate rejected is cut again with its script and voice, its wrong media out and its bare lines open", () => {
+  const igdb = "https://images.igdb.com/igdb/image/upload/t_1080p/abc.jpg";
   const ep = {
     status: "rejected",
     lane: "longform",
     youtube_video_id: null,
     script_json: { headline: "x" },
-    qa_json: { release: { pass: false, shots: [{ index: 0, score: 0 }, { index: 1, score: 1 }, { index: 2, score: 0 }, { index: 3, score: 0 }] } },
+    last_error: "11% of screen time shows the wrong thing (allowed 0%), 10 shots",
+    qa_json: {
+      release: {
+        pass: false,
+        reasons: ["11% of screen time shows the wrong thing (allowed 0%)", "10 shots"],
+        shots: [{ index: 0, score: 0 }, { index: 1, score: 1 }, { index: 2, score: 0 }, { index: 3, score: 0 }, { index: 4, score: 0 }, { index: 5, score: 0 }, { index: 6, score: 3 }],
+      },
+    },
     assets_json: {
       audio: "voice.mp3",
-      filled: true,
+      filled: { before: 1, after: 1 },
+      graphicsPrepass: { checked: 1, muted: 0, at: "" },
       graphicsPasses: 1,
       preRenderChecked: "k",
-      longPlan: { version: 1, fps: 30, totalFrames: 1, tailFrames: 0, shots: ["clip", "clip", "image", "plate"].map((type, n) => ({ start: n, end: n + 1, segment: 0, move: "pushIn", media: { type, index: type === "clip" ? n : 0 } })) },
-      longPlanVisualInputs: { version: 1, strict: true, files: ["bad.mp4", "ok.mp4"] },
-      images: [{ file: "bad.jpg" }, { file: "fine.jpg" }],
-      clips: [{ file: "bad.mp4" }, { file: "ok.mp4" }, { file: "back.mp4" }],
+      annotations: [],
+      textDetails: [],
+      quietMoments: ["9:9"],
+      longPlan: {
+        version: 1, fps: 30, totalFrames: 1, tailFrames: 0,
+        shots: [
+          { type: "clip", index: 0 }, { type: "clip", index: 1 }, { type: "image", index: 0 }, { type: "plate", index: 0 },
+          { type: "filler", index: 4, entry: 2 }, { type: "clip", index: 2 }, { type: "clip", index: 2 },
+        ].map((media, n) => ({ start: n, end: n + 1, segment: 0, move: "pushIn", media })),
+      },
+      longPlanVisualInputs: { version: 1, strict: true, files: ["bad.mp4", "ok.mp4", "both.mp4"] },
+      images: [{ file: "bad.jpg", kind: "screenshot", sourceUrl: igdb }, { file: "fine.jpg", kind: "screenshot" }],
+      clips: [{ file: "bad.mp4", beatIndex: 1, moment: 3 }, { file: "ok.mp4", beatIndex: 1, moment: 4 }, { file: "both.mp4" }, { file: "back.mp4", beatIndex: 1 }],
       releaseRepair: { excludedFiles: ["back.mp4"], recuts: 2 },
     },
   } as unknown as Parameters<typeof recutAssets>[0];
+  const before = JSON.stringify(ep);
   const next = recutAssets(ep)!;
-  assert.deepEqual(next.releaseRepair, { excludedFiles: ["bad.mp4", "bad.jpg"], recuts: 1 });
-  assert.deepEqual(next.images!.map((i) => i.file), ["fine.jpg"]);
-  for (const k of ["longPlan", "filled", "graphicsPasses", "preRenderChecked"]) assert.equal(k in next, false, k);
-  assert.equal(next.audio as unknown, "voice.mp3");
-  assert.equal(ep.assets_json!.graphicsPasses, 1, "the row's own assets are not touched");
-  for (const no of [{ status: "failed" }, { lane: "news" }, { youtube_video_id: "v" }, { script_json: null }, { qa_json: null }, { assets_json: { ...ep.assets_json, audio: undefined } }])
-    assert.equal(recutAssets({ ...ep, ...no } as typeof ep), undefined, JSON.stringify(no));
-  const slot = new Date("2026-12-03T17:00:00Z");
-  const next1 = nextSameHour(slot, new Date("2026-12-03T06:00:00Z"), []);
-  assert.equal(next1.toISOString(), "2026-12-03T17:00:00.000Z");
-  assert.equal(nextSameHour(slot, new Date("2026-12-03T06:00:00Z"), [slot, new Date("2026-12-04T17:00:00Z")]).toISOString(), "2026-12-05T17:00:00.000Z");
-  // Too near to render: the next day.
-  assert.equal(nextSameHour(slot, new Date("2026-12-03T15:00:00Z"), []).toISOString(), "2026-12-04T17:00:00.000Z");
+  // A clip that also serves another line well stays; an earlier recut's clip comes back.
+  assert.deepEqual(next.releaseRepair, { excludedFiles: ["bad.mp4", "bad.jpg"], excludedSources: [igdb], recuts: 1 });
+  assert.ok(1 < MAX_RECUTS, "it still has a recut left");
+  assert.deepEqual(next.images!.map((x) => x.file), ["fine.jpg"]);
+  // The clips keep their places: reconstructions are stored by number.
+  assert.deepEqual(next.clips!.map((c) => [c.file, c.beatIndex]), [["bad.mp4", RETIRED_ENTRY], ["ok.mp4", 1], ["both.mp4", undefined], ["back.mp4", 1]]);
+  const moments = Array.from({ length: 5 }, () => ({ show: "" }));
+  assert.equal(coveredMoments(1, moments, next.images as never, next.clips as never).has(3), false, "its line is searched for again");
+  assert.equal(coveredMoments(1, moments, next.images as never, next.clips as never).has(4), true);
+  for (const key of ["longPlan", "filled", "graphicsPrepass", "annotations", "textDetails", "preRenderChecked"]) assert.equal(key in next, false, key);
+  assert.deepEqual(next.quietMoments, ["9:9", "2:4"], "a graphic scored 0 is left out");
+  assert.equal(JSON.stringify(ep), before, "the row's own assets are not touched");
+  const release = ep.qa_json!.release as object;
+  for (const no of [
+    { status: "failed" }, { lane: "news" }, { youtube_video_id: "v" }, { script_json: null }, { qa_json: null },
+    { assets_json: { ...ep.assets_json, audio: undefined } },
+    { last_error: null }, // the owner's own Reject
+    { last_error: "not eligible for unattended release" },
+    { qa_json: { release: { ...release, pass: true } } },
+  ])
+    assert.equal(recutAssets({ ...ep, ...no } as typeof ep), undefined, JSON.stringify(no).slice(0, 80));
+  assert.deepEqual(wrongFiles([{ index: 0, score: 0 }, { index: 1 }], ep.assets_json!), ["bad.mp4"]);
+  assert.equal(pictureKey({ sourceUrl: igdb }), "igdb:abc");
+});
+
+test("a recut takes the same local hour on a free day with time to make it", () => {
+  const at = (slot: string, now: string, taken: string[] = []) =>
+    nextSameHour(new Date(slot), new Date(now), taken.map((x) => new Date(x)), "Europe/London").toISOString();
+  assert.equal(at("2026-12-03T17:00:00Z", "2026-12-03T06:00:00Z"), "2026-12-03T17:00:00.000Z");
+  assert.equal(at("2026-12-03T17:00:00Z", "2026-12-03T06:00:00Z", ["2026-12-03T17:00:00Z", "2026-12-04T17:00:00Z"]), "2026-12-05T17:00:00.000Z");
+  assert.equal(at("2026-12-03T17:00:00Z", "2026-12-03T10:00:00Z"), "2026-12-04T17:00:00.000Z");
+  // 17:00 in summer time is 16:00 UTC; after the clocks go back it is 17:00.
+  assert.equal(at("2026-10-24T16:00:00Z", "2026-10-25T06:00:00Z"), "2026-10-25T17:00:00.000Z");
+});
+
+test("a reconstruction plays the clip it was chosen for, whatever the render's list leaves out", () => {
+  const recon = (data: object) => ({ family: "recon", style: "scope", data: { tags: [], hud: false, clipSeconds: 4, game: "x", ...data } }) as never as Parameters<typeof reconClip>[0];
+  const stored = [{ file: "a.mp4" }, { file: "b.mp4" }, { file: "c.mp4" }];
+  const played = [{ file: "b.mp4" }, { file: "c.mp4" }];
+  const clip = (f: ReturnType<typeof reconClip>) => (f?.data as { clip: number } | undefined)?.clip;
+  assert.equal(clip(reconClip(recon({ clip: 2 }), stored, played)), 1);
+  assert.equal(clip(reconClip(recon({ clip: 0, file: "c.mp4" }), stored, played)), 1, "its file, once the list is renumbered");
+  assert.equal(reconClip(recon({ clip: 0 }), stored, played), undefined, "its clip is out");
+  const other = { family: "kinetic", data: { clip: 0 } } as never as Parameters<typeof reconClip>[0];
+  assert.equal(reconClip(other, stored, played), other);
 });
 
 test("sequence evidence is reserved for observable changes with enough screen time", async () => {

@@ -379,7 +379,7 @@ import { isVisionPaused, whenVisionPaused } from "./assets/visionrelay.ts";
 import { REVIEWER_SLOT_MARGIN_MINUTES, lacksReviewer, reviewerRetryAt, reviewerWaitingSince } from "./reviewerwait.ts";
 import { clipKey } from "./qa/recut.ts";
 import { reconClip } from "./render/fillerplan.ts";
-import { NARRATOR_RETRY_MINUTES, NARRATOR_WAIT_HOURS, lacksNarrator, longUnfinished, waitingSince } from "./narratorwait.ts";
+import { NARRATOR_RETRY_MINUTES, NARRATOR_SLOT_MARGIN_MINUTES, NARRATOR_WAIT_HOURS, SHORT_NARRATOR_RETRY_MINUTES, lacksNarrator, longUnfinished, shortNarratorWaitHours, waitingSince } from "./narratorwait.ts";
 import { readRequests, requestsBlock } from "./social/requests.ts";
 import {
   buildTags,
@@ -19386,24 +19386,35 @@ export function shortCodexCapMs(
 /** True when a failure is about one video's own content (fact check, QA, clarity, spoilers), never the platform. */
 export { isContentFault } from "./faultclass.ts";
 
-/** A written long video that only lacks a voice is kept for it (src/narratorwait.ts); true when it now waits. */
+/** A written video that only lacks a voice is kept for it (src/narratorwait.ts); true when it now waits. */
 async function waitForNarrator(s: Services, ep: Episode, msg: string): Promise<boolean> {
-  if (!isLongEpisode(ep) || ep.status !== "scripted" || !lacksNarrator(msg)) return false;
+  if (ep.status !== "scripted" || !lacksNarrator(msg)) return false;
+  const long = isLongEpisode(ep);
+  const hours = long ? NARRATOR_WAIT_HOURS : shortNarratorWaitHours(ep.lane, s.cfg.shortNarratorWaitHours);
+  if (!hours) return false;
+  const minutes = long ? NARRATOR_RETRY_MINUTES : SHORT_NARRATOR_RETRY_MINUTES;
   const since = await waitingSince(s.db, ep.id);
   const now = s.now();
-  if (since && now.getTime() - since.getTime() > NARRATOR_WAIT_HOURS * 3_600_000) return false;
+  if (since && now.getTime() - since.getTime() > hours * 3_600_000) return false;
+  const retryAt = new Date(now.getTime() + minutes * 60_000);
+  if (!long && ep.slot_at && retryAt.getTime() > new Date(ep.slot_at).getTime() - NARRATOR_SLOT_MARGIN_MINUTES * 60_000) return false;
   // Its slot stays its own: a freed one would be filled by another script. LONG_RESLOT moves a late upload.
   await s.db.query(
     `UPDATE episodes SET next_attempt_at = $2, last_error = $3, updated_at = now() WHERE id = $1 AND status = 'scripted'`,
-    [ep.id, new Date(now.getTime() + NARRATOR_RETRY_MINUTES * 60_000), msg.slice(0, 2000)],
+    [ep.id, retryAt, msg.slice(0, 2000)],
   );
-  log("info", "written long video waits for a narrator", { id: ep.id });
+  log("info", long ? "written long video waits for a narrator" : "written Short waits for a narrator", { id: ep.id });
   if (!since) {
-    await logEvent(s.db, ep.id, "narrator_wait", { why: msg.slice(0, 300) });
+    // The event's time is the clock's start, so it is written with the factory's own clock.
+    await s.db.query(`INSERT INTO events (episode_id, kind, detail, created_at) VALUES ($1, 'narrator_wait', $2, $3)`, [
+      ep.id,
+      JSON.stringify({ why: msg.slice(0, 300) }),
+      now,
+    ]);
     await s
       .notify({
         level: "info",
-        content: `🎙️ "${ep.script_json?.headline ?? ep.story_json.headline}" is written and waits for a narrator ${msg.slice("no narrator available ".length, 260)}. It is tried every ${NARRATOR_RETRY_MINUTES} minutes.`,
+        content: `🎙️ "${ep.script_json?.headline ?? ep.story_json.headline}" is written and waits for a narrator ${msg.slice("no narrator available ".length, 260)}. It is tried every ${minutes} minutes.`,
       })
       .catch(() => undefined);
   }

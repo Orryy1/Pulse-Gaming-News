@@ -906,3 +906,5 @@ When ElevenLabs is held back (balance below the job plus reserve; resets 4 Dec) 
 103. Proof renders from a git worktree fail on the PC (Remotion looks for its browser under the junctioned node_modules; ENOENT, 3 Dec). Pass browserExecutable in proof harnesses, or render on the Mac (~/PulseFactory/scratch/capphrase holds a code copy that can go).
 
 104. A narration check that matches almost none of its script (Half-Life ep_20261203_617090fe, 8% on 3 Dec) still goes ahead on its second failure (src/pipeline.ts, narration check). Find out whether that take was garbled or Whisper looped ("I am the only one who can be part of this world"), by hearing a few 20 s parts again, then stop the video when the parts agree it is garbled.
+
+105. (3 Dec) Routine pictures moved to C:/PulseFactory/factory/data/routine-files (claude/test-memory). AFTER it is live: rerun windows/install-routine-files-pull.cmd's copy step (the PC runs a copy in %LOCALAPPDATA%\PulseRoutineFiles), run the puller once, check /routine/community names the new path with image_on_pc true, then run pulse-youtube-community and see the post up. The A/B thumbnail task uses the same folder.

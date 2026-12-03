@@ -153,7 +153,7 @@ import {
 } from "./youtube/branding.ts";
 import { channelPage, SERIES_BANNER_FILE } from "./channelpage.ts";
 import { getEpisode, listEpisodes, logEvent, transition } from "./episodes.ts";
-import { REWRITE_CLEARED_COLUMNS, rewriteRetry } from "./adminretry.ts";
+import { REWRITE_CLEARED_COLUMNS, rewriteRetry, revoiceRetry } from "./adminretry.ts";
 import { clearDocCheckpoint } from "./editorial/doccheckpoint.ts";
 import { outputAudit } from "./outputaudit.ts";
 import { verifyToken, signToken, safeEqual } from "./lib/crypto.ts";
@@ -1463,12 +1463,38 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
           .end(JSON.stringify({ ok: true, id: ep.id, rewrite: true, from: ep.status, slot_at: ep.slot_at }));
         return;
       }
+      // A written long video that failed only for want of a narrator is voiced from its script (src/adminretry.ts).
+      if (ep && revoiceRetry(ep)) {
+        const refuse = (error: string) =>
+          res.writeHead(409, { "content-type": "application/json" }).end(JSON.stringify({ ok: false, error }));
+        // A slot still ahead may have gone to another long video since this one failed: never take it back. A passed
+        // slot is LONG_RESLOT's, and nothing else can be given it.
+        if (ep.slot_at && new Date(ep.slot_at).getTime() > Date.now()) {
+          const [holder] = await db.query<{ id: string }>(
+            `SELECT id FROM episodes WHERE slot_at = $1 AND id <> $2 AND status NOT IN ('failed','rejected') LIMIT 1`,
+            [ep.slot_at, ep.id],
+          );
+          if (holder) return refuse(`its slot now belongs to ${holder.id}`);
+        }
+        // The 'retried' event restarts its narrator wait (src/narratorwait.ts waitingSince), so it is written first and
+        // must land. last_error stays, so no new documentary is begun while this one waits (documentaryWaiting).
+        await logEvent(db, ep.id, "retried", { after: ep.last_error ?? "", revoice: true });
+        const [moved] = await db.query<{ id: string }>(
+          `UPDATE episodes SET status = 'scripted', attempts = 0, next_attempt_at = NULL, updated_at = now() WHERE id = $1 AND status = 'failed' RETURNING id`,
+          [ep.id],
+        );
+        if (!moved) return refuse("it is no longer failed");
+        res
+          .writeHead(200, { "content-type": "application/json" })
+          .end(JSON.stringify({ ok: true, id: ep.id, revoice: true, slot_at: ep.slot_at }));
+        return;
+      }
       if (!ep || ep.status !== "failed" || !ep.assets_json?.audio) {
         res.writeHead(400, { "content-type": "application/json" }).end(
           JSON.stringify({
             ok: false,
             error:
-              "only a failed episode that was already voiced can be retried",
+              "only a failed episode that was already voiced, or a written long video that only lacked a narrator, can be retried",
           }),
         );
         return;

@@ -557,6 +557,7 @@ export function testConfig(
     deskShare: 0,
     shortSuiteShare: 0,
     mascotShare: 0,
+    captionPhrases: false,
     experimentVerdictDate: "2026-11-08",
     growthTests: false,
     shortsPerDayMax: 0,

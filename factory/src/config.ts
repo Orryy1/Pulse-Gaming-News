@@ -349,6 +349,8 @@ export interface Config {
   shortSuiteShare: number;
   /** Pip the mascot: a share of Shorts carry the code-drawn amber mascot (src/render/components/Pip.tsx). */
   mascotShare: number;
+  /** CAPTION_PHRASES (src/render/captionphrases.ts): the main Short layout's caption pages break at phrase breaks (not cutdowns or gameplay). */
+  captionPhrases: boolean;
   /** The UK day the factory first judges its experiments (src/experiments.ts), as YYYY-MM-DD. */
   experimentVerdictDate: string;
   /** The weekly retention tests on news Shorts (src/growth.ts): one thing at a time, judged by the factory. */
@@ -2105,6 +2107,7 @@ export function loadConfig(): Config {
       Math.min(1, Number(str("SHORT_SUITE_SHARE", "0.5"))),
     ),
     mascotShare: Math.max(0, Math.min(1, Number(str("MASCOT_SHARE", "0")))),
+    captionPhrases: bool("CAPTION_PHRASES", false),
     experimentVerdictDate: str("EXPERIMENT_VERDICT_DATE", "2026-11-08"),
     growthTests: bool("GROWTH_TESTS", true),
     shortsPerDayMax: Math.max(0, int("SHORTS_PER_DAY_MAX", 0)),

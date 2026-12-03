@@ -17111,6 +17111,7 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
       // The clean frame (src/render/cleanframe.ts): SHORTS_CLEAN, or the clean-frame retention test's arm or winner.
       clean: shortClean,
       mascot: assets.mascot,
+      captionPhrases: s.cfg.captionPhrases,
       heroCutFile: assets.heroCut,
       ...(seriesCover ? { seriesCover } : {}),
       renderDate: s.now().toISOString().slice(0, 10),

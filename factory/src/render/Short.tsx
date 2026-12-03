@@ -15,6 +15,7 @@ import { COLOUR, themeFor } from "./brand.ts";
 import { DISPLAY } from "./components/fonts.ts";
 import { safeScale } from "./safetransform.ts";
 import { displayWords, pageCaptions } from "./timeline.ts";
+import { phrasePages } from "./captionphrases.ts";
 import { buildPlan, STING_FRAMES, type RenderPlan } from "./plan.ts";
 import type { Word } from "../voice/elevenlabs.ts";
 import {
@@ -234,7 +235,10 @@ export const Short: React.FC<ShortProps> = (props) => {
   const upgradeOver = (f: number) =>
     [...(up.maps ?? []), ...(up.blender ?? []), ...(up.wipes ?? [])].some((m) => f >= m.from - 4 && f < m.from + m.len + 4);
   const words = props.words.length ? props.words : synthWords(props);
-  const pages = useMemo(() => pageCaptions(displayWords(words)), [words]);
+  const pages = useMemo(
+    () => (props.captionPhrases ? phrasePages : pageCaptions)(displayWords(words)),
+    [words, props.captionPhrases],
+  );
   const pipShown = useMemo(
     () =>
       props.mascot

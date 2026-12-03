@@ -182,6 +182,40 @@ export function gateStats(
   };
 }
 
+/** RELEASE_GATE_MAX_WEAK: the most screen time that may score 1 (the right game, nothing of the line). */
+export const MAX_WEAK_SHARE = 0.1;
+
+/** Share of the scored screen time at 1. */
+export function weakShareOf(shots: Array<{ seconds: number; score?: number }>): number {
+  const scored = shots.filter((x) => x.score !== undefined);
+  const all = scored.reduce((n, x) => n + x.seconds, 0);
+  return all > 0 ? scored.filter((x) => x.score === 1).reduce((n, x) => n + x.seconds, 0) / all : 0;
+}
+
+/** The files behind the shots scored 0. One shown for a looser line scores 1 and stays: the empty slate is worse. */
+export function wrongFiles(
+  shots: Array<{ index: number; score?: number }>,
+  assets: Pick<NonNullable<Episode["assets_json"]>, "longPlan" | "longPlanVisualInputs" | "clips" | "images">,
+): string[] {
+  const files = new Set<string>();
+  for (const shot of shots) {
+    if (shot.score !== 0) continue;
+    const media = assets.longPlan?.shots[shot.index]?.media;
+    if (!media) continue;
+    const file =
+      media.type === "clip"
+        ? (assets.longPlanVisualInputs?.files[media.index] ?? assets.clips?.[media.index]?.file)
+        : media.type === "image"
+          ? assets.images?.[media.index]?.file
+          : undefined;
+    if (file) files.add(file);
+  }
+  return [...files];
+}
+
+/** How many times a film that fails the gate is cut again without its wrong clips before it is rejected. */
+export const MAX_RECUTS = 2;
+
 /** Whether a documentary may go out on its own, and why not when it may not. Nothing scored: held. */
 export function gateDecision(
   stats: GateStats,
@@ -466,7 +500,7 @@ export function heldNotice(
 /** The services the gate step needs (a slice of src/pipeline.ts Services, so tests can fake it). */
 export interface GateServices {
   db: Db;
-  cfg: Pick<Config, "unattendedEditorial" | "dataDir" | "releaseGateMinMean" | "releaseGateMaxZero" | "writerNotesGuard" | "releaseGateMaxSlate" | "releaseGateMinFootage" | "releaseGateMinFootageRanking">;
+  cfg: Pick<Config, "unattendedEditorial" | "releaseGateMaxWeak" | "dataDir" | "releaseGateMinMean" | "releaseGateMaxZero" | "writerNotesGuard" | "releaseGateMaxSlate" | "releaseGateMinFootage" | "releaseGateMinFootageRanking">;
   llm: Llm;
   notify(msg: DiscordMessage): Promise<unknown>;
   now(): Date;
@@ -598,7 +632,7 @@ export async function scoreEpisode(
     stats,
     {
       minMean: s.cfg.releaseGateMinMean,
-      maxZero: s.cfg.unattendedEditorial ? 0 : s.cfg.releaseGateMaxZero,
+      maxZero: s.cfg.releaseGateMaxZero,
       maxSlate: s.cfg.releaseGateMaxSlate,
       // A documentary leans on footage; a ranking on its art; a recap reuses its Shorts and isn't held to a share.
       minFootage:
@@ -616,8 +650,14 @@ export async function scoreEpisode(
       : [],
     visuals,
   );
-  const weak = s.cfg.unattendedEditorial ? scored.filter((shot) => shot.score === 1).length : 0;
-  if (weak) reasons.push(`${weak} shots show only a generic visual for the narration`);
+  // Unattended, from 29 Nov 2026 to 3 Dec: not one shot at 0 and not one at 1. The best film ever scored has 0.3% at 0,
+  // so nothing long could go out. Both are shares of screen time now (RELEASE_GATE_MAX_ZERO, RELEASE_GATE_MAX_WEAK).
+  const weakShare = s.cfg.unattendedEditorial ? weakShareOf(scored) : 0;
+  const weak = weakShare > (s.cfg.releaseGateMaxWeak ?? MAX_WEAK_SHARE);
+  if (weak)
+    reasons.push(
+      `${Math.round(weakShare * 100)}% of screen time shows only a generic visual for the narration (allowed ${Math.round((s.cfg.releaseGateMaxWeak ?? MAX_WEAK_SHARE) * 100)}%)`,
+    );
   return {
     reviewedBy: s.cfg.unattendedEditorial ? "codex" : undefined,
     pass: pass && !weak,
@@ -651,7 +691,7 @@ export async function releaseGateStep(
     ep.script_json?.youtube.title ?? ep.script_json?.headline ?? ep.id;
   const prior = ep.qa_json?.release as GateResult | undefined;
   let result: GateResult;
-  if (prior && (!s.cfg.unattendedEditorial || (prior.reviewedBy === "codex" && prior.shots?.length && prior.shots.every((shot) => !needsSequence(shot) || shot.evidence === "sequence") && prior.shots.every((shot) => shot.score !== undefined && (!prior.pass || shot.score >= 2)))) && prior.for === (ep.qa_json?.checked_at ?? null) && prior.shots) {
+  if (prior && (!s.cfg.unattendedEditorial || (prior.reviewedBy === "codex" && prior.shots?.length && prior.shots.every((shot) => !needsSequence(shot) || shot.evidence === "sequence") && prior.shots.every((shot) => shot.score !== undefined))) && prior.for === (ep.qa_json?.checked_at ?? null) && prior.shots) {
     result = prior;
   } else {
     try {
@@ -706,22 +746,20 @@ export async function releaseGateStep(
   }
   if (s.cfg.unattendedEditorial) {
     const assets = ep.assets_json!;
-    const excluded = new Set<string>();
-    for (const shot of result.shots) {
-      if (shot.score === undefined || shot.score >= 2) continue;
-      const media = assets.longPlan?.shots[shot.index]?.media;
-      if (!media) continue;
-      const file = media.type === "clip"
-        ? assets.longPlanVisualInputs?.files[media.index] ?? assets.clips?.[media.index]?.file
-        : media.type === "image" ? assets.images?.[media.index]?.file : undefined;
-      if (file) excluded.add(file);
-    }
-    if (!assets.releaseRepair && excluded.size) {
-      const next = { ...assets, releaseRepair: { excludedFiles: [...excluded] } };
+    const excluded = new Set(wrongFiles(result.shots, assets));
+    const recuts = assets.releaseRepair ? (assets.releaseRepair.recuts ?? 1) : 0;
+    if (recuts < MAX_RECUTS && excluded.size) {
+      const next = {
+        ...assets,
+        releaseRepair: {
+          excludedFiles: [...new Set([...(assets.releaseRepair?.excludedFiles ?? []), ...excluded])],
+          recuts: recuts + 1,
+        },
+      };
       if (next.images) next.images = next.images.filter((image) => !excluded.has(image.file));
       delete next.longPlan;
       if (await transition(s.db, ep.id, "rendered", "voiced", { assets_json: next, qa_json: null }))
-        await logEvent(s.db, ep.id, "release_repair", { excludedFiles: [...excluded] });
+        await logEvent(s.db, ep.id, "release_repair", { excludedFiles: [...excluded], recut: recuts + 1 });
     } else if (await transition(s.db, ep.id, "rendered", "rejected", {
       last_error: result.reasons.join(", ") || "release quality below threshold",
     })) {

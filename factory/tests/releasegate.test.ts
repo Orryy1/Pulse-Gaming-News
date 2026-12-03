@@ -13,8 +13,8 @@ import {
   shotLine,
   worstShots,
   type GateShot,
-  type ScoredShot,
-} from "../src/qa/releaseGate.ts";
+  type ScoredShot, weakShareOf } from "../src/qa/releaseGate.ts";
+import { nextSameHour, recutAssets } from "../src/adminretry.ts";
 import { createEpisode, getEpisode, transition } from "../src/episodes.ts";
 import { clusterItems } from "../src/discovery/cluster.ts";
 import type { Llm } from "../src/editorial/llm.ts";
@@ -511,25 +511,91 @@ test("unattended review retries unavailable evidence before any release", async 
   await db.close();
 });
 
-test("unattended review replaces a wrong clip once and keeps a failed recut private", async () => {
-  const { db, s, ctx, notices } = await documentary(await tmpDir(), [0, 2]);
+test("unattended review cuts a film again without its wrong clips, twice at most, and keeps a failed one private", async () => {
+  const { db, s, ctx, notices } = await documentary(await tmpDir(), [0, 1]);
   s.cfg.unattendedEditorial = true;
   const ep = (await getEpisode(db, "doc1"))!;
   const assets = ep.assets_json!;
   assets.longPlan!.shots[0]!.media = { type: "clip", index: 0 };
-  assets.longPlanVisualInputs = { version: 1, strict: true, files: ["wrong.mp4"] };
+  assets.longPlan!.shots[1]!.media = { type: "clip", index: 1 };
+  assets.longPlanVisualInputs = { version: 1, strict: true, files: ["wrong.mp4", "generic.mp4"] };
   assert.equal(await releaseGateStep(s, ep, ctx), true);
   const recut = (await getEpisode(db, "doc1"))!;
   assert.equal(recut.status, "voiced");
-  assert.deepEqual(recut.assets_json!.releaseRepair?.excludedFiles, ["wrong.mp4"]);
+  // A generic clip stays: without it the line falls to the empty slate, which scores 0.
+  assert.deepEqual(recut.assets_json!.releaseRepair, { excludedFiles: ["wrong.mp4"], recuts: 1 });
   assert.equal(recut.assets_json!.longPlan, undefined);
-  await transition(db, ep.id, "voiced", "rendered", {
-    assets_json: { ...assets, releaseRepair: recut.assets_json!.releaseRepair },
-  });
-  assert.equal(await releaseGateStep(s, (await getEpisode(db, ep.id))!, ctx), true);
-  assert.equal((await getEpisode(db, ep.id))!.status, "rejected");
+  const again = async (repair: typeof assets.releaseRepair, files: string[]) => {
+    await transition(db, ep.id, "voiced", "rendered", {
+      assets_json: { ...assets, longPlanVisualInputs: { version: 1, strict: true, files }, releaseRepair: repair },
+    });
+    assert.equal(await releaseGateStep(s, (await getEpisode(db, ep.id))!, ctx), true);
+    return (await getEpisode(db, ep.id))!;
+  };
+  const second = await again(recut.assets_json!.releaseRepair, ["second.mp4", "generic.mp4"]);
+  assert.equal(second.status, "voiced");
+  assert.deepEqual(second.assets_json!.releaseRepair, { excludedFiles: ["wrong.mp4", "second.mp4"], recuts: 2 });
+  assert.equal((await again(second.assets_json!.releaseRepair, ["third.mp4", "generic.mp4"])).status, "rejected");
+  // A recut made before they were counted was one.
+  await db.query("UPDATE episodes SET status = 'voiced' WHERE id = 'doc1'");
+  assert.equal((await again({ excludedFiles: ["old.mp4"] }, ["third.mp4", "generic.mp4"])).status, "voiced");
   assert.equal(notices.length, 0);
   await db.close();
+});
+
+test("unattended, the gate's limits are shares of screen time: a film like the best ever made goes out", async () => {
+  // 40 shots: one wrong (2.5%), three generic (7.5%).
+  const scores = [0, 1, 1, 1, ...Array.from({ length: 36 }, () => 3)];
+  assert.equal(weakShareOf(scores.map((score) => ({ seconds: 3, score }))), 3 / 40);
+  assert.equal(weakShareOf([{ seconds: 3 }, { seconds: 1, score: 1 }, { seconds: 1, score: 2 }]), 0.5);
+  assert.equal(weakShareOf([]), 0);
+  const run = async (given: number[]) => {
+    const { db, s, ctx } = await documentary(await tmpDir(), given);
+    s.cfg.unattendedEditorial = true;
+    s.cfg.releaseGateMaxZero = 0.03;
+    const held = await releaseGateStep(s, (await getEpisode(db, "doc1"))!, ctx);
+    const after = (await getEpisode(db, "doc1"))!;
+    await db.close();
+    return { held, release: after.qa_json?.release as { pass: boolean } | undefined };
+  };
+  assert.equal((await run([2, 3])).held, false);
+  // Half the film generic: not.
+  assert.equal((await run([1, 3])).held, true);
+});
+
+test("a film the gate rejected is cut again with its script and voice, the last review's wrong clips left out", () => {
+  const ep = {
+    status: "rejected",
+    lane: "longform",
+    youtube_video_id: null,
+    script_json: { headline: "x" },
+    qa_json: { release: { pass: false, shots: [{ index: 0, score: 0 }, { index: 1, score: 1 }, { index: 2, score: 0 }, { index: 3, score: 0 }] } },
+    assets_json: {
+      audio: "voice.mp3",
+      filled: true,
+      graphicsPasses: 1,
+      preRenderChecked: "k",
+      longPlan: { version: 1, fps: 30, totalFrames: 1, tailFrames: 0, shots: ["clip", "clip", "image", "plate"].map((type, n) => ({ start: n, end: n + 1, segment: 0, move: "pushIn", media: { type, index: type === "clip" ? n : 0 } })) },
+      longPlanVisualInputs: { version: 1, strict: true, files: ["bad.mp4", "ok.mp4"] },
+      images: [{ file: "bad.jpg" }, { file: "fine.jpg" }],
+      clips: [{ file: "bad.mp4" }, { file: "ok.mp4" }, { file: "back.mp4" }],
+      releaseRepair: { excludedFiles: ["back.mp4"], recuts: 2 },
+    },
+  } as unknown as Parameters<typeof recutAssets>[0];
+  const next = recutAssets(ep)!;
+  assert.deepEqual(next.releaseRepair, { excludedFiles: ["bad.mp4", "bad.jpg"], recuts: 1 });
+  assert.deepEqual(next.images!.map((i) => i.file), ["fine.jpg"]);
+  for (const k of ["longPlan", "filled", "graphicsPasses", "preRenderChecked"]) assert.equal(k in next, false, k);
+  assert.equal(next.audio as unknown, "voice.mp3");
+  assert.equal(ep.assets_json!.graphicsPasses, 1, "the row's own assets are not touched");
+  for (const no of [{ status: "failed" }, { lane: "news" }, { youtube_video_id: "v" }, { script_json: null }, { qa_json: null }, { assets_json: { ...ep.assets_json, audio: undefined } }])
+    assert.equal(recutAssets({ ...ep, ...no } as typeof ep), undefined, JSON.stringify(no));
+  const slot = new Date("2026-12-03T17:00:00Z");
+  const next1 = nextSameHour(slot, new Date("2026-12-03T06:00:00Z"), []);
+  assert.equal(next1.toISOString(), "2026-12-03T17:00:00.000Z");
+  assert.equal(nextSameHour(slot, new Date("2026-12-03T06:00:00Z"), [slot, new Date("2026-12-04T17:00:00Z")]).toISOString(), "2026-12-05T17:00:00.000Z");
+  // Too near to render: the next day.
+  assert.equal(nextSameHour(slot, new Date("2026-12-03T15:00:00Z"), []).toISOString(), "2026-12-04T17:00:00.000Z");
 });
 
 test("sequence evidence is reserved for observable changes with enough screen time", async () => {

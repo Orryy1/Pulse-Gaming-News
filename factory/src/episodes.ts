@@ -210,7 +210,7 @@ export interface EpisodeAssets {
     name: string;
     facts: import("./assets/steam.ts").SteamFacts;
   };
-  releaseRepair?: { excludedFiles: string[] };
+  releaseRepair?: { excludedFiles: string[]; recuts?: number };
   /** The plan the pre-render check last left behind (src/qa/preRenderGate.ts planKey). */
   preRenderChecked?: string;
   longPlanVisualInputs?: { version: 1; files: string[]; strict: boolean };

@@ -1,4 +1,6 @@
+import type { Episode } from "./episodes.ts";
 import { lacksNarrator } from "./narratorwait.ts";
+import { wrongFiles, type ScoredShot } from "./qa/releaseGate.ts";
 
 /**
  * Which episodes /admin/retry?rewrite=1 writes again from their stored topic (src/server.ts). Pure, so it is tested
@@ -77,4 +79,34 @@ export function revoiceRetry(ep: RevoiceCandidate): boolean {
     ep.script_json != null &&
     lacksNarrator(ep.last_error ?? "")
   );
+}
+
+/**
+ * /admin/retry?recut=1: a long video the release gate rejected is cut again from its own script and voice
+ * (3 Dec 2026: the co-op ranking ep_20261202_8148516d, rejected at a limit no film could meet after a swapping fault
+ * had spent its one recut). Clips the last review scored 0 stay out; every file an earlier recut had dropped comes
+ * back, and each line still bare is searched for again. Undefined when the episode is not one. Pure.
+ */
+export function recutAssets(
+  ep: Pick<Episode, "status" | "lane" | "assets_json" | "qa_json" | "script_json"> & { youtube_video_id: string | null },
+): NonNullable<Episode["assets_json"]> | undefined {
+  if (ep.status !== "rejected" || ep.lane !== "longform" || ep.youtube_video_id) return undefined;
+  if (!ep.script_json || !ep.assets_json?.audio) return undefined;
+  const shots = (ep.qa_json?.release as { pass?: boolean; shots?: ScoredShot[] } | undefined)?.shots;
+  if (!shots?.length) return undefined;
+  const wrong = new Set(wrongFiles(shots, ep.assets_json));
+  const next = { ...ep.assets_json };
+  for (const k of ["longPlan", "preRenderChecked", "graphicsPasses", "filled"] as const) delete next[k];
+  if (next.images) next.images = next.images.filter((i) => !wrong.has(i.file));
+  // One recut counted: a second failure still has one left.
+  next.releaseRepair = { excludedFiles: [...wrong], recuts: 1 };
+  return next;
+}
+
+/** The same hour on the first later day no other video holds. */
+export function nextSameHour(slot: Date, now: Date, taken: Date[]): Date {
+  const held = new Set(taken.map((t) => t.getTime()));
+  let at = slot.getTime();
+  while (at < now.getTime() + 3 * 3_600_000 || held.has(at)) at += 24 * 3_600_000;
+  return new Date(at);
 }

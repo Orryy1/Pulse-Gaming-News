@@ -694,7 +694,8 @@ import {
   muteFaults,
   passDecision,
 } from "./qa/graphicscheck.ts";
-import { gateSequence, gateShots, scoreShots, releaseGateStep, type ScoredShot } from "./qa/releaseGate.ts";
+import { gateSequence, gateShots, scoreShots, releaseGateStep, shortMismatches, type ScoredShot } from "./qa/releaseGate.ts";
+import { renderedEdgeText, shotsAt } from "./qa/edgetext.ts";
 import { releaseWriterNotes, writerNoteHits } from "./editorial/writernotes.ts";
 import { guardScript, scriptSpoilers, stopForWriterNotes } from "./writerguard.ts";
 import { isContentFault, pausesEveryLane, platformAlert } from "./faultclass.ts";
@@ -12268,7 +12269,8 @@ async function gatherPeople(
     if (shown.has(c.name.toLowerCase())) continue;
     tried.push(c.name);
     const p = await s.personPortrait!(c, dir, out.length).catch(() => undefined);
-    if (p) out.push(p);
+    // "Markus Persson" and "Persson" are one person: one photo.
+    if (p && !out.some((o) => o.qid === p.qid)) out.push(p);
   }
   await logEvent(s.db, episodeId, "people_insets", {
     tried,
@@ -17252,7 +17254,13 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
     if (pictureScores.some((shot) => shot.score === undefined))
       throw new Error("Incomplete ChatGPT shot review");
   }
-  const mismatches = pictureScores.filter((shot) => shot.score! < 2);
+  const mismatches = shortMismatches(pictureScores, s.cfg.releaseGateShortMaxWeak);
+  // The weak shots the limit let through, on the record (src/qa/releaseGate.ts shortMismatches).
+  const tolerated = pictureScores.filter((shot) => shot.score === 1 && !mismatches.includes(shot));
+  if (tolerated.length)
+    await logEvent(s.db, ep.id, "weak_shots_allowed", {
+      shots: tolerated.map((shot) => ({ at: shot.start, seconds: shot.seconds, reason: shot.reason })),
+    });
   const qa = {
     technical: tech,
     vision: vision ?? null,
@@ -17291,7 +17299,13 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
       coverScreened: Boolean(coverLook),
     });
   }
-  const problems = [...tech.problems, ...visionProblems, ...entryProblems, ...frameProblems, ...adSafe,
+  // SHORT_EDGE_READ (src/qa/edgetext.ts): a source subtitle cut off along the bottom of the finished Short.
+  const edgeTimes = tech.ok && s.cfg.shortEdgeRead ? await renderedEdgeText(final, path.join(dir, "qa"), plan.fps) : [];
+  const edgeShots = shotsAt(plan.shots, plan.fps, edgeTimes).filter((x) => x.media.type === "clip");
+  const edgeProblems = edgeShots.length
+    ? [`a source subtitle is cut off along the bottom edge at ${edgeShots.slice(0, 6).map((x) => `${(x.start / plan.fps).toFixed(1)}s`).join(", ")}`]
+    : [];
+  const problems = [...tech.problems, ...visionProblems, ...entryProblems, ...frameProblems, ...edgeProblems, ...adSafe,
     ...mismatches.map((shot) => `Shot ${shot.index + 1} at ${shot.start}s: ${shot.reason}`)];
   // The check was skipped (the relay went down mid-render): held, the render kept on disk, checked again when back.
   if (
@@ -17342,13 +17356,14 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
     );
     if (banned)
       await logEvent(s.db, ep.id, "unsafe_moments_remembered", { keys: banned });
+    for (const shot of edgeShots) if (shot.media.type === "clip") off.clips.add(shot.media.index);
     // The game library remembers faulted moments too, so a fresh gather cannot pick them again.
     const libKeys = [
       ...[...off.clips].map((i) => (withoutPlan.clips ?? [])[i]?.libKey),
       ...[...off.images].map((i) => (withoutPlan.images ?? [])[i]?.libKey),
     ].filter((k): k is string => !!k);
     if (libKeys.length && script.game_title)
-      await markLibraryFaults(s.cfg.dataDir, script.game_title, libKeys, [...visionProblems, ...adSafe].join(" | "))
+      await markLibraryFaults(s.cfg.dataDir, script.game_title, libKeys, [...visionProblems, ...edgeProblems, ...adSafe].join(" | "))
         .then((n) => (n ? logEvent(s.db, ep.id, "library_faults_marked", { keys: libKeys, marked: n }) : undefined))
         .catch(() => undefined);
     for (const shot of mismatches) {

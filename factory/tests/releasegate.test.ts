@@ -13,7 +13,7 @@ import {
   shotLine,
   worstShots,
   type GateShot,
-  type ScoredShot, weakShareOf } from "../src/qa/releaseGate.ts";
+  type ScoredShot, shortMismatches, weakShareOf } from "../src/qa/releaseGate.ts";
 import { MAX_RECUTS, clipKey, nextSameHour, recutAssets, recutWithout, wrongFiles } from "../src/qa/recut.ts";
 import { coveredMoments } from "../src/assets/fill.ts";
 import { reconClip } from "../src/render/fillerplan.ts";
@@ -708,4 +708,36 @@ test("sequence evidence is reserved for observable changes with enough screen ti
   assert.equal(needsSequence({ ...sample, words: "The helicopter landed." }), true);
   assert.equal(needsSequence({ ...sample, end: 1.3 }), false);
   assert.equal(needsSequence({ ...sample, words: "The helicopter is blue." }), false);
+});
+
+test("a Short fails on wrong, unsafe, unscored or opening-weak shots, and on weak ones only over the limit", () => {
+  const shot = (start: number, seconds: number, score?: number, unsafe?: boolean) => ({ start, seconds, ...(score === undefined ? {} : { score }), ...(unsafe ? { unsafe } : {}) });
+  const good = shot(0, 40, 2);
+  // 3 s + 3 s weak of 48: two lines no footage can show. Passes.
+  assert.deepEqual(shortMismatches([good, shot(24, 3, 1), shot(40, 3, 1)]), []);
+  // 10 of 50 is at the limit, 11 of 51 over it: then every weak shot counts.
+  assert.equal(shortMismatches([good, shot(40, 10, 1)]).length, 0);
+  assert.equal(shortMismatches([good, shot(40, 5, 1), shot(45, 6, 1)]).length, 2);
+  assert.equal(shortMismatches([good, shot(40, 1, 0)]).length, 1);
+  assert.equal(shortMismatches([good, shot(40, 1, 3, true)]).length, 1);
+  assert.equal(shortMismatches([good, shot(40, 1)]).length, 1);
+  assert.equal(shortMismatches([shot(0, 1, 1), shot(1, 40, 2)]).length, 1);
+  // Another game or entry fails at any length; 3.0 s is past the opening.
+  assert.equal(shortMismatches([good, { ...shot(40, 1, 1), wrongGame: true }]).length, 1);
+  assert.equal(shortMismatches([good, { ...shot(40, 1, 3), wrongGame: true }]).length, 1);
+  assert.equal(shortMismatches([good, shot(3, 1, 1)]).length, 0);
+  // Only the wrong one is named when the weak ones are within the limit, so a retry keeps their media.
+  assert.deepEqual(shortMismatches([good, shot(40, 2, 1), shot(42, 1, 0)]).map((x) => x.start), [42]);
+  assert.equal(shortMismatches([good, shot(40, 1, 1)], 0).length, 1);
+});
+
+test("the reviewer's wrong-game flag reaches the scored shot and fails a Short", async () => {
+  const dir = await tmpDir();
+  const file = path.join(dir, "f.jpg");
+  await fs.writeFile(file, "x");
+  const llm = { structured: async () => ({ frames: [{ frame: 1, score: 1, reason: "GTA V", wrongGame: true }, { frame: 2, score: 2, reason: "ok" }] }) } as unknown as Llm;
+  const shot = (index: number): GateShot => ({ index, start: 10 + index, end: 11 + index, seconds: 1, frame: 1, words: "In GTA VI you can", chapter: "" });
+  const scored = await scoreShots([shot(0), shot(1)], { llm, frame: async () => file, headline: "h", game: "GTA VI" });
+  assert.equal(scored[0]!.wrongGame, true);
+  assert.deepEqual(shortMismatches(scored, 1).map((x) => x.index), [0]);
 });

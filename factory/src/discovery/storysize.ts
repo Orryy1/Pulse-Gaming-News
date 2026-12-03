@@ -239,7 +239,7 @@ export function newDevelopment(
 // the Short came out about the survey). A known game's articles are grouped by this.
 const SUBJECTS: ReadonlyArray<readonly [string, StoryEvent, RegExp]> = [
   ["download", "release", /pre-?loads?\b|pre-?download|download size|install size|file size|\b\d+ ?gb\b/i],
-  ["commercial", "commercial", /pre-?orders?\b|pre-?sales?\b|\bsold\b|\bsells?\b|\bsales\b|million (copies|units|players)|\$[\d.,]+ ?(million|billion|m\b|bn\b)|\brevenue\b|\bpeaks?\b|concurrent/i],
+  ["commercial", "commercial", /pre-?orders?\b|pre-?sales?\b|\bsold\b|(?<!\b(?:can|do|how to|where to) (?:you |i |we |players )?)\bsells?\b|\bsales\b|million (copies|units|players)|\$[\d.,]+ ?(million|billion|m\b|bn\b)|\brevenue\b|\bpeaks?\b|concurrent/i],
   ["survey", "other", /\bsurvey\b|\bpoll\b/i],
   ["map", "other", /\bmap\b/i],
   ["trailer", "reveal", /\btrailer|\bteaser/i],

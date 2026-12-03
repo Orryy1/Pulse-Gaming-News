@@ -1361,7 +1361,7 @@ const Backdrop: React.FC<{
       if (s.media.type === "filler")
         return (
           <Sequence key={i} from={s.start} durationInFrames={len} layout="none">
-            {filler?.(s, len) ?? <Plate theme={theme} art={plate?.(i)} />}
+            {filler?.(s, len) ?? <Plate theme={theme} />}
           </Sequence>
         );
       const img = s.media.type === "image" ? images[s.media.index] : undefined;
@@ -1693,7 +1693,7 @@ const Backdrop: React.FC<{
               ) : null}
             </>
           ) : (
-            <Plate theme={theme} art={plate?.(i)} />
+            <Plate theme={theme} art={audioOnly ? undefined : plate?.(i)} />
             ),
           )}
         </Sequence>
@@ -3210,8 +3210,10 @@ export const Long: React.FC<LongProps> = (props) => {
     };
   };
   // Each chapter's plates take its art in turn, so two in a row are not one picture.
-  const plateShots = plan.shots.flatMap((s, i) => (s.media.type === "plate" || s.media.type === "filler" ? [i] : []));
+  const plateShots = plan.shots.flatMap((s, i) => (s.media.type === "plate" ? [i] : []));
+  // A versus sets two games side by side in every chapter: either one's art could sit under the other's line.
   const plateSrc = (i: number) => {
+    if (props.guide) return undefined;
     const shot = plan.shots[i]!;
     const entry = shot.media.entry ?? entryOf(props.segments, shot.segment);
     const k = plateArt(props.images, entry, Math.max(0, plateShots.indexOf(i)));

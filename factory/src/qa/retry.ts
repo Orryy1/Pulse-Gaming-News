@@ -226,4 +226,82 @@ export function rememberUnsafe(
     });
   }
   return n;
+}/** He, she and their forms: a line about a person the narration names elsewhere. */
+const PERSON_PRONOUN = /\b(?:he|she|him|her|his|hers|himself|herself)\b/i;
+
+const escapeRe = (s: string): string =>
+  s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const lowerWords = (s: string): string[] =>
+  s.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
+
+/**
+ * The narration sentence a shot's words belong to (the one sharing most of them), so a photo pointed at a short shot
+ * is placed on its whole line, not on an earlier cut that happens to say one of its two words. Falls back to the words.
+ */
+export function sentenceOf(words: string, narration: string): string {
+  const said = new Set(lowerWords(words));
+  let best = { text: words.trim(), hits: 0 };
+  for (const sentence of narration.split(/(?<=[.!?])\s+/)) {
+    const hits = new Set(lowerWords(sentence).filter((w) => said.has(w))).size;
+    if (hits > best.hits) best = { text: sentence.trim(), hits };
+  }
+  return best.text;
+}
+
+/**
+ * SHOT_MISFIT_PERSON: each narrated shot the shot reviewer scored under 2 whose line is about a person the Short has a
+ * licensed photo of (an image of kind "photo" with the person's name as its label) gets that photo pointed at its
+ * sentence (forWords), so the retry's planner shows the person there instead of more game footage that cannot show a
+ * tweet or a sale (the Minecraft why Short, 2-3 Dec 2026). A line counts as about the person when it says their surname,
+ * or says "he"/"she" (or a form) and the narration names them somewhere. Only a free photo is taken: none already chosen
+ * for other words, tied to an entry or line (beatIndex, so a ranking never borrows another entry's person), or a "then"
+ * photo. A person the rejected shot itself showed (shownLabel) is not offered again for that line. One photo serves one
+ * line. Call after dropOffending, so a photo faulted on this render is already gone. Returns the indices re-pointed; the
+ * only change made is forWords on those photos.
+ */
+export function rebindMisfitsToPeople<
+  T extends {
+    kind: string;
+    label?: string;
+    forWords?: string;
+    then?: unknown;
+    beatIndex?: number;
+  },
+>(
+  images: T[],
+  misfits: ReadonlyArray<{ words: string; shownLabel?: string }>,
+  narration: string,
+): number[] {
+  const free = images
+    .map((im, i) => ({ im, i }))
+    .filter(
+      ({ im }) =>
+        im.kind === "photo" &&
+        !!im.label?.trim() &&
+        !im.forWords &&
+        !im.then &&
+        im.beatIndex === undefined,
+    );
+  const used = new Set<number>();
+  for (const m of misfits) {
+    const shot = m.words.replace(/\s+/g, " ").trim();
+    if (!shot) continue;
+    const line = sentenceOf(shot, narration);
+    const shown = m.shownLabel?.trim().toLowerCase();
+    const pick = free.find(({ im, i }) => {
+      if (used.has(i)) return false;
+      if (shown && im.label!.trim().toLowerCase() === shown) return false;
+      const name = im.label!.trim().split(/\s+/).pop()!;
+      if (name.length < 2) return false;
+      const said = new RegExp(`\\b${escapeRe(name)}\\b`, "i");
+      return (
+        said.test(line) || (PERSON_PRONOUN.test(line) && said.test(narration))
+      );
+    });
+    if (!pick) continue;
+    pick.im.forWords = line;
+    used.add(pick.i);
+  }
+  return [...used].sort((a, b) => a - b);
 }

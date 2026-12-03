@@ -89,6 +89,7 @@ export function testConfig(
     shortAdSafeGate: false,
     qaAdSwap: true,
     qaFlattenDepth: true,
+    shotMisfitPerson: true,
     deployWaitLong: true,
     gameDayCap: [],
     deployWaitLongMaxMinutes: 240,

@@ -677,7 +677,7 @@ import {
   underFigure,
 } from "./editorial/spoilers.ts";
 import { ccCredit } from "./render/cleanframe.ts";
-import { offendingMedia, dropOffending, rememberUnsafe, flattenDepthFaults } from "./qa/retry.ts";
+import { offendingMedia, dropOffending, rebindMisfitsToPeople, rememberUnsafe, flattenDepthFaults } from "./qa/retry.ts";
 import { CREDIT_RULE, givenSources, scrubScriptCredits } from "./editorial/credits.ts";
 import { shortSampleTimes, framesNamed } from "./qa/vision.ts";
 import {
@@ -17328,6 +17328,21 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
         ...dropped,
       });
       await logEvent(s.db, ep.id, "media_dropped", dropped);
+    }
+    // SHOT_MISFIT_PERSON (src/qa/retry.ts): a rejected line about a person is pointed at their photo for the retry. Not
+    // when faulted stills had to be kept (every still faulted), or a faulted photo could be pointed at the line.
+    if (s.cfg.shotMisfitPerson && mismatches.length && withoutPlan.images?.length && !(off.images.size && !dropped.images)) {
+      const misfits = mismatches.map((shot) => {
+        const media = plan.shots[shot.index]?.media;
+        const shownLabel = media?.type === "image" ? assets.images?.[media.index]?.label : undefined;
+        return { words: shot.words, ...(shownLabel ? { shownLabel } : {}) };
+      });
+      const rebound = rebindMisfitsToPeople(withoutPlan.images, misfits, narrationOf(script));
+      if (rebound.length) {
+        const lines = rebound.map((i) => withoutPlan.images![i]!.forWords);
+        log("info", "person photo pointed at a rejected line", { episode: ep.id, lines });
+        await logEvent(s.db, ep.id, "misfit_person_photo", { images: rebound, lines });
+      }
     }
     await s.db.query(
       `UPDATE episodes SET qa_json = $2, assets_json = $3 WHERE id = $1`,

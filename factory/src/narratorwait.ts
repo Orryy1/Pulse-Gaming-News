@@ -43,10 +43,18 @@ export async function waitingSince(db: Db, id: string): Promise<Date | undefined
   return row?.at ? new Date(row.at) : undefined;
 }
 
-/** A written documentary held for a narrator, oldest first. */
-export async function documentaryWaiting(db: Db): Promise<string | undefined> {
+/**
+ * A long video already written but not yet rendered, oldest first: it is finished before another is begun (3 Dec 2026:
+ * 92 long videos begun in 30 days, 6 published, and new rankings written while written ones waited for a voice or a
+ * render). One begun or brought back longer ago than NARRATOR_WAIT_HOURS is stuck, and holds nothing back.
+ */
+export async function longUnfinished(db: Db, now: Date): Promise<string | undefined> {
   const [row] = await db.query<{ id: string }>(
-    "SELECT id FROM episodes WHERE lane = 'longform' AND status = 'scripted' AND factcheck_json->>'doc' = 'true' AND last_error LIKE 'no narrator available%' ORDER BY created_at LIMIT 1",
+    `SELECT e.id FROM episodes e WHERE e.lane = 'longform' AND e.status IN ('scripted','voiced')
+       AND GREATEST(e.created_at, COALESCE((SELECT max(v.created_at) FROM events v WHERE v.episode_id = e.id AND v.kind = 'retried'), e.created_at))
+         > $1::timestamptz - make_interval(hours => ${NARRATOR_WAIT_HOURS})
+     ORDER BY e.created_at LIMIT 1`,
+    [now],
   );
   return row?.id;
 }

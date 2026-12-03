@@ -1,3 +1,4 @@
+import { rmSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -85,8 +86,20 @@ export async function testDb(): Promise<Db> {
   };
 }
 
+// Deleted when the test process ends: 200,000 of them, part of 44 GB, had gathered on the PC by 3 Dec 2026.
+const tmpDirs = new Set<string>();
+process.on("exit", () => {
+  for (const dir of tmpDirs)
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // A file still open on Windows: the temp folder clean-up takes it.
+    }
+});
 export async function tmpDir(): Promise<string> {
-  return fs.mkdtemp(path.join(os.tmpdir(), "pulse-test-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pulse-test-"));
+  tmpDirs.add(dir);
+  return dir;
 }
 
 export function testConfig(

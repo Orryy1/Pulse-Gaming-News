@@ -215,7 +215,7 @@ export function shortMismatches<T extends Pick<ScoredShot, "start" | "seconds" |
   return shots.filter(
     (x) =>
       x.unsafe ||
-      (x.wrongGame && (x.score ?? 0) < 2) ||
+      x.wrongGame ||
       x.score === undefined ||
       x.score < 1 ||
       (x.score < 2 && (over || x.start < SHORT_OPENING_SECONDS)),

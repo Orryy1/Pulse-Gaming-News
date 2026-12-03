@@ -1,12 +1,14 @@
 // SHORT_EDGE_READ: source subtitles cut off along the bottom of a finished Short, read by the machine's own OCR (free,
 // local, up when the PC's vision relay is not). On 2 Dec 2026 "GTA 6 Can You Sell Weapons?" went out with a swearing
 // cutscene subtitle along its bottom edge in the first four seconds: that clip came by a route with no edge screen and
-// the vision check's sampled frames fell between the lines. Nothing of Pulse's is drawn in this strip.
+// the vision check's sampled frames fell between the lines. Only times on a source
+// clip count (a still or a graphic is not swapped by a retry). Cutdowns and gameplay Shorts render elsewhere: not read.
 
 import fs from "node:fs/promises";
 import path from "node:path";
 import { runCapped } from "../lib/child.ts";
 import { FFMPEG } from "../lib/bin.ts";
+import { errorMessage, log } from "../lib/util.ts";
 import { readText, type OcrPage } from "../assets/ocr.ts";
 
 /** The strip read, as a share of the height. */
@@ -35,33 +37,40 @@ export function edgeFaults(pages: ReadonlyArray<OcrPage | undefined>): number[] 
   );
 }
 
-/** Seconds into the finished Short where a cut-off line shows. Any failure, or no OCR here: none. */
+/**
+ * Seconds into the finished Short where a cut-off line shows, exact to the frame (every fps/2th frame is read, so a cut
+ * never blames the clip before it). Any failure, or no OCR here: none, and the log says it was not read.
+ */
 export async function renderedEdgeText(
   video: string,
   dir: string,
+  fps: number,
   read: (files: string[]) => Promise<Map<string, OcrPage>> = (files) => readText(files),
 ): Promise<number[]> {
   const work = path.join(dir, "edge");
+  const step = Math.max(1, Math.round(fps * EDGE_READ_STEP));
   try {
     await fs.rm(work, { recursive: true, force: true });
     await fs.mkdir(work, { recursive: true });
     await runCapped(FFMPEG, [
       "-hide_banner", "-loglevel", "error", "-i", video,
-      "-vf", `fps=${1 / EDGE_READ_STEP},crop=iw:trunc(ih*${EDGE_READ_STRIP}/2)*2:0:ih-oh`,
-      "-q:v", "3", path.join(work, "e%03d.jpg"),
+      "-vf", `select=not(mod(n\\,${step})),crop=iw:trunc(ih*${EDGE_READ_STRIP}/2)*2:0:ih-oh`,
+      "-fps_mode", "vfr", "-q:v", "3", path.join(work, "e%03d.jpg"),
     ]);
     const files = (await fs.readdir(work)).filter((f) => f.endsWith(".jpg")).sort().map((f) => path.join(work, f));
     if (!files.length) return [];
     const pages = await read(files);
-    return edgeFaults(files.map((f) => pages.get(f))).map((i) => i * EDGE_READ_STEP);
-  } catch {
+    if (!pages.size) log("info", "Short's bottom edge not read: no picture text came back", { video });
+    return edgeFaults(files.map((f) => pages.get(f))).map((i) => (i * step) / fps);
+  } catch (err) {
+    log("warn", "Short's bottom edge not read", { video, error: errorMessage(err) });
     return [];
   } finally {
     await fs.rm(work, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
-/** The shots on screen at those times (a sample's frame may fall either side of a cut: both are taken). */
+/** The shots on screen at those times. */
 export function shotsAt<S extends { start: number; end: number }>(shots: readonly S[], fps: number, times: readonly number[]): S[] {
-  return shots.filter((s) => times.some((t) => t >= s.start / fps - 0.05 && t < s.end / fps));
+  return shots.filter((s) => times.some((t) => t * fps >= s.start - 0.01 && t * fps < s.end - 0.01));
 }

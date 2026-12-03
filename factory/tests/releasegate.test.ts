@@ -724,7 +724,7 @@ test("a Short fails on wrong, unsafe, unscored or opening-weak shots, and on wea
   assert.equal(shortMismatches([shot(0, 1, 1), shot(1, 40, 2)]).length, 1);
   // Another game or entry fails at any length; 3.0 s is past the opening.
   assert.equal(shortMismatches([good, { ...shot(40, 1, 1), wrongGame: true }]).length, 1);
-  assert.equal(shortMismatches([good, { ...shot(40, 1, 3), wrongGame: true }]).length, 0);
+  assert.equal(shortMismatches([good, { ...shot(40, 1, 3), wrongGame: true }]).length, 1);
   assert.equal(shortMismatches([good, shot(3, 1, 1)]).length, 0);
   // Only the wrong one is named when the weak ones are within the limit, so a retry keeps their media.
   assert.deepEqual(shortMismatches([good, shot(40, 2, 1), shot(42, 1, 0)]).map((x) => x.start), [42]);

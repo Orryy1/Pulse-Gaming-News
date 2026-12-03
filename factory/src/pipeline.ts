@@ -17300,9 +17300,10 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
     });
   }
   // SHORT_EDGE_READ (src/qa/edgetext.ts): a source subtitle cut off along the bottom of the finished Short.
-  const edgeTimes = tech.ok && s.cfg.shortEdgeRead ? await renderedEdgeText(final, path.join(dir, "qa")) : [];
-  const edgeProblems = edgeTimes.length
-    ? [`a source subtitle is cut off along the bottom edge at ${edgeTimes.slice(0, 6).map((t) => `${t}s`).join(", ")}`]
+  const edgeTimes = tech.ok && s.cfg.shortEdgeRead ? await renderedEdgeText(final, path.join(dir, "qa"), plan.fps) : [];
+  const edgeShots = shotsAt(plan.shots, plan.fps, edgeTimes).filter((x) => x.media.type === "clip");
+  const edgeProblems = edgeShots.length
+    ? [`a source subtitle is cut off along the bottom edge at ${edgeShots.slice(0, 6).map((x) => `${(x.start / plan.fps).toFixed(1)}s`).join(", ")}`]
     : [];
   const problems = [...tech.problems, ...visionProblems, ...entryProblems, ...frameProblems, ...edgeProblems, ...adSafe,
     ...mismatches.map((shot) => `Shot ${shot.index + 1} at ${shot.start}s: ${shot.reason}`)];
@@ -17355,17 +17356,16 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
     );
     if (banned)
       await logEvent(s.db, ep.id, "unsafe_moments_remembered", { keys: banned });
+    for (const shot of edgeShots) if (shot.media.type === "clip") off.clips.add(shot.media.index);
     // The game library remembers faulted moments too, so a fresh gather cannot pick them again.
     const libKeys = [
       ...[...off.clips].map((i) => (withoutPlan.clips ?? [])[i]?.libKey),
       ...[...off.images].map((i) => (withoutPlan.images ?? [])[i]?.libKey),
     ].filter((k): k is string => !!k);
     if (libKeys.length && script.game_title)
-      await markLibraryFaults(s.cfg.dataDir, script.game_title, libKeys, [...visionProblems, ...adSafe].join(" | "))
+      await markLibraryFaults(s.cfg.dataDir, script.game_title, libKeys, [...visionProblems, ...edgeProblems, ...adSafe].join(" | "))
         .then((n) => (n ? logEvent(s.db, ep.id, "library_faults_marked", { keys: libKeys, marked: n }) : undefined))
         .catch(() => undefined);
-    for (const shot of shotsAt(plan.shots, plan.fps, edgeTimes))
-      if (shot.media.type === "clip") off.clips.add(shot.media.index);
     for (const shot of mismatches) {
       const media = plan.shots[shot.index]!.media;
       if (media.type === "clip") off.clips.add(media.index);

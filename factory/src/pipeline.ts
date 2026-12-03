@@ -694,7 +694,7 @@ import {
   muteFaults,
   passDecision,
 } from "./qa/graphicscheck.ts";
-import { gateSequence, gateShots, scoreShots, releaseGateStep, type ScoredShot } from "./qa/releaseGate.ts";
+import { gateSequence, gateShots, scoreShots, releaseGateStep, shortMismatches, type ScoredShot } from "./qa/releaseGate.ts";
 import { releaseWriterNotes, writerNoteHits } from "./editorial/writernotes.ts";
 import { guardScript, scriptSpoilers, stopForWriterNotes } from "./writerguard.ts";
 import { isContentFault, pausesEveryLane, platformAlert } from "./faultclass.ts";
@@ -17252,7 +17252,13 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
     if (pictureScores.some((shot) => shot.score === undefined))
       throw new Error("Incomplete ChatGPT shot review");
   }
-  const mismatches = pictureScores.filter((shot) => shot.score! < 2);
+  const mismatches = shortMismatches(pictureScores, s.cfg.releaseGateShortMaxWeak);
+  // The weak shots the limit let through, on the record (src/qa/releaseGate.ts shortMismatches).
+  const tolerated = pictureScores.filter((shot) => shot.score === 1 && !mismatches.includes(shot));
+  if (tolerated.length)
+    await logEvent(s.db, ep.id, "weak_shots_allowed", {
+      shots: tolerated.map((shot) => ({ at: shot.start, seconds: shot.seconds, reason: shot.reason })),
+    });
   const qa = {
     technical: tech,
     vision: vision ?? null,

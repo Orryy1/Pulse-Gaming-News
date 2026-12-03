@@ -69,6 +69,8 @@ export interface GateShot {
 export interface ScoredShot extends GateShot {
   /** The model flagged the picture as unsafe for advertisers. */
   unsafe?: boolean;
+  /** The model says the picture is another game, or another entry of the series, than the words name. */
+  wrongGame?: boolean;
   evidence?: "sequence" | "frame";
   score?: number; // 0-3; absent when the model did not score it
   reason: string;
@@ -185,7 +187,7 @@ export function gateStats(
   };
 }
 
-/** RELEASE_GATE_MAX_WEAK: the most screen time that may score 1 (the right game, nothing of the line). */
+/** RELEASE_GATE_MAX_WEAK: the most screen time that may score 1 (loosely related or generic). */
 export const MAX_WEAK_SHARE = 0.1;
 
 /** Share of the scored screen time at 1. */
@@ -193,6 +195,31 @@ export function weakShareOf(shots: Array<{ seconds: number; score?: number }>): 
   const scored = shots.filter((x) => x.score !== undefined);
   const all = scored.reduce((n, x) => n + x.seconds, 0);
   return all > 0 ? scored.filter((x) => x.score === 1).reduce((n, x) => n + x.seconds, 0) / all : 0;
+}
+
+/** RELEASE_GATE_SHORT_MAX_WEAK: the most of a Short's scored screen time that may score 1. */
+export const SHORT_MAX_WEAK_SHARE = 0.2;
+/** A Short's opening names its subject: a weak shot that starts this early always counts. */
+export const SHORT_OPENING_SECONDS = 3;
+
+/**
+ * The shots that fail a Short: every one at 0, unsafe or of the wrong game, every unscored one, a weak one in the opening, and the rest of
+ * the weak ones only once they are over `maxWeak` of the screen time. From 29 Nov to 3 Dec 2026 one shot at 1 failed a
+ * Short, and lines no footage can show (a tweet, a payment) re-rendered the Minecraft why Short nine times.
+ */
+export function shortMismatches<T extends Pick<ScoredShot, "start" | "seconds" | "score" | "unsafe" | "wrongGame">>(
+  shots: T[],
+  maxWeak = SHORT_MAX_WEAK_SHARE,
+): T[] {
+  const over = weakShareOf(shots) > maxWeak;
+  return shots.filter(
+    (x) =>
+      x.unsafe ||
+      (x.wrongGame && (x.score ?? 0) < 2) ||
+      x.score === undefined ||
+      x.score < 1 ||
+      (x.score < 2 && (over || x.start < SHORT_OPENING_SECONDS)),
+  );
 }
 
 /** Whether a documentary may go out on its own, and why not when it may not. Nothing scored: held. */
@@ -294,6 +321,10 @@ export const GateBatchSchema = z.object({
         .boolean()
         .optional()
         .describe("True only when the picture itself is advertiser-unfriendly (its score is then 0); otherwise leave it out"),
+      wrongGame: z
+        .boolean()
+        .optional()
+        .describe("True only when the picture shows a different game, or another entry or spin-off of the series, than the one the words are about; a different update or look of the same game is not. Otherwise leave it out"),
     }),
   ),
 });
@@ -325,7 +356,7 @@ export async function scoreShots(
     kind?: string;
   },
 ): Promise<ScoredShot[]> {
-  const found = new Map<GateShot, { score: number; reason: string; unsafe?: boolean }>();
+  const found = new Map<GateShot, { score: number; reason: string; unsafe?: boolean; wrongGame?: boolean }>();
   // The PC vision relay is down and the paid fallback off: the rest are left unscored without asking again.
   let paused = false;
   const sequenceFor = (s: GateShot) => (needsSequence(s) ? deps.sequence : undefined);
@@ -338,7 +369,7 @@ export async function scoreShots(
       const sequence = sequenceFor(s);
       const file = await (sequence ?? deps.frame)(s);
       content.push({ type: "text", text: `Frame ${i + 1} of ${batch.length}` +
-        (sequence ? ". Three samples of this shot in playback order, left to right. Inspect the initial state, action and outcome. Contradicted order or numbers score 0. If the claimed change is not visible, score at most 1. Give one score for the shot." : "") });
+        (sequence ? ". Three samples of this shot in playback order, left to right. Inspect the initial state, action and outcome. Contradicted order or numbers score 0. If the words claim a visible change or action (a number moving, a landing, an overtake, one thing becoming another) and it is not visible, score at most 1; words that only order events in the story (a request, then a payment) are scored like any other line. Give one score for the shot." : "") });
       content.push({
         type: "image",
         source: {
@@ -400,6 +431,7 @@ export async function scoreShots(
       score: f ? (f.unsafe ? 0 : Math.max(0, Math.min(3, Math.round(f.score)))) : undefined,
       reason: f ? f.reason.slice(0, 200) : "not scored",
       ...(f?.unsafe ? { unsafe: true } : {}),
+      ...(f?.wrongGame ? { wrongGame: true } : {}),
     };
   });
 }

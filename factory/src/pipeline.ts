@@ -10891,7 +10891,8 @@ async function stepVoice(s: Services, ep: Episode): Promise<void> {
         `SELECT count(*) AS n FROM events WHERE episode_id = $1 AND kind = 'narration_check' AND detail->>'ok' = 'false'`,
         [ep.id],
       );
-      if (Number(prior?.n ?? 0) <= 1)
+      // Words the script never had, heard twice over, never go out: unscripted speech is unchecked speech (3 Dec 2026).
+      if (Number(prior?.n ?? 0) <= 1 || check.issues.some((x) => x.confirmed))
         throw new Error(
           `narration check failed, voicing again: ${narrationSummary(check)}`,
         );

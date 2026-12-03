@@ -56,7 +56,7 @@ import {
   technicalQa,
 } from "./qa/media.ts";
 import { visionQa } from "./qa/vision.ts";
-import { checkNarration, transcribeWords } from "./qa/narration.ts";
+import { audioSeconds, checkNarration, hearPart, relistenUnscripted, transcribeWords } from "./qa/narration.ts";
 import { YouTubeClient } from "./youtube/upload.ts";
 import { accessToken, storedRefreshToken } from "./youtube/oauth.ts";
 import { trailerFrames, officialMedia, franchisePublisher } from "./assets/officialTrailer.ts";
@@ -847,10 +847,14 @@ export function createServices(db: Db, cfg: Config): Services {
             end: w.end ?? w.start + 0.3,
           }))
         : [],
-    checkNarration: async (file, words) =>
-      cfg.whisperPython || cfg.macAsr
-        ? checkNarration(words, await speechWords(file), undefined, { names: cfg.letterWatchNames })
-        : undefined,
+    checkNarration: async (file, words) => {
+      if (!cfg.whisperPython && !cfg.macAsr) return undefined;
+      const check = checkNarration(words, await speechWords(file), undefined, { names: cfg.letterWatchNames });
+      if (check.ok) return check;
+      const seconds = await audioSeconds(file).catch(() => 0);
+      if (!seconds) return check;
+      return relistenUnscripted(check, seconds, (from, to) => hearPart(file, from, to, speechWords));
+    },
     youtube: (account = "") =>
       new YouTubeClient(() => accessToken(db, oauthConfig(cfg), account)),
     youtubeConnected: async (account = "") =>

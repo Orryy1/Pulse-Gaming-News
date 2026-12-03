@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkNarration, joinFigures, tokens } from "../src/qa/narration.ts";
+import { checkNarration, joinFigures, relistenUnscripted, tokens } from "../src/qa/narration.ts";
 
 const say = (text: string, from = 0, step = 0.35) =>
   text.split(" ").map((t, i) => ({
@@ -355,4 +355,43 @@ test("dotted letters Whisper starts with a full stop go back onto the capital be
     checkNarration(say("the AV. Club gave it a pass"), say("the A .V. gave it a pass")).ok,
     false,
   );
+});
+
+test("words heard past the end are Whisper's own; a line heard twice in its own seconds is real", async () => {
+  const script = say("the clearest sign of where the time finally ran out on PS3");
+  const end = 12 * 0.35;
+  const heard = (text: string, at: number, step: number) => [...script, ...say(text, at, step)];
+  // The Gran Turismo 5 Short, 3 Dec 2026: eight words in the last fifth of a second.
+  const ghost = checkNarration(script, heard("The bad news is that the Devices of", end - 0.2, 0.02));
+  assert.equal(ghost.ok, false);
+  let listens = 0;
+  const none = async () => (listens++, []);
+  assert.equal((await relistenUnscripted(ghost, end, none)).ok, true);
+  assert.equal(listens, 0);
+  // Room for it, but its own seconds do not say it.
+  const thanks = checkNarration(script, heard("Thank you for watching.", end, 0.25));
+  const tailOnly = async () => say("ran out on PS3");
+  assert.equal((await relistenUnscripted(thanks, end + 1.2, tailOnly)).ok, true);
+  // Nothing heard at all is an ear that failed, not a clean take.
+  assert.equal((await relistenUnscripted(thanks, end + 1.2, none)).ok, false);
+  // Heard again at the end: still a fault, but silence says the same words twice, so it never stops a video.
+  const again = await relistenUnscripted(thanks, end + 1.2, async () => say("out on PS3 thank you for watching"));
+  assert.equal(again.ok, false);
+  assert.equal(again.issues[0]!.confirmed, undefined);
+  // In the middle: never dropped, and confirmed when heard again.
+  const long = say("one clear sign of where the time ran out on PS3 and here is a lot more of the script to come after it");
+  const inserted = checkNarration(long, [...long.slice(0, 5), ...say("every player I knew left", 1.75, 0.02), ...long.slice(5)]);
+  assert.equal(inserted.issues.length, 1);
+  const mid = await relistenUnscripted(inserted, 20, async () => say("sign of every player I knew left where"));
+  assert.equal(mid.issues[0]!.confirmed, true);
+  const kept = await relistenUnscripted(inserted, 20, async () => say("sign of where the time"));
+  assert.equal(kept.ok, false);
+  assert.equal(kept.issues[0]!.confirmed, undefined);
+  // The listen failed: as it was.
+  const failed = await relistenUnscripted(thanks, end + 1.2, async () => { throw new Error("no ear"); });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.issues[0]!.confirmed, undefined);
+  // A dropped line is not unscripted speech and stays a fault.
+  const dropped = checkNarration(script, script.slice(0, 6));
+  assert.equal((await relistenUnscripted(dropped, end, none)).ok, false);
 });

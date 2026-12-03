@@ -11,6 +11,7 @@ import {
   type Services,
 } from "../src/pipeline.ts";
 import type { Llm } from "../src/editorial/llm.ts";
+import { longUnfinished } from "../src/narratorwait.ts";
 import { testDb, tmpDir, testConfig } from "./helpers.ts";
 
 const PLAN = {
@@ -175,4 +176,34 @@ test("a Saturday long ranking is picked from Friday 11:00 even with every demand
   } finally {
     console.log = orig;
   }
+});
+
+// 3 Dec 2026: 92 long videos begun in 30 days, 6 published.
+test("no ranking is begun while a written long video is unfinished; a stuck, published or failed one holds nothing back", async () => {
+  const { db, s, asked } = await rig(["sat"], "2026-11-20T12:00:00Z");
+  const put = (status: string, at: string) =>
+    db.query(
+      `INSERT INTO episodes (id, story_hash, status, story_json, lane, created_at) VALUES ('ep_old', 'h_old', $1, '{"headline":"Ranking EVERY Halo Game","items":[]}', 'longform', $2)
+       ON CONFLICT (id) DO UPDATE SET status = $1, created_at = $2`,
+      [status, at],
+    );
+  for (const status of ["scripted", "voiced"]) {
+    await put(status, "2026-11-19T12:00:00Z");
+    assert.equal(await maybeSelectLongform(s), undefined, status);
+  }
+  // Begun five days ago but brought back yesterday: still being finished.
+  await put("voiced", "2026-11-15T12:00:00Z");
+  await db.query("INSERT INTO events (episode_id, kind, detail, created_at) VALUES ('ep_old', 'retried', '{}', '2026-11-19T12:00:00Z')");
+  assert.equal(await maybeSelectLongform(s), undefined);
+  assert.deepEqual(asked, [], "no topic is asked for");
+  // Five days with nothing: stuck, so the lane goes on.
+  await db.query("DELETE FROM events");
+  assert.equal(await longUnfinished(db, s.now()), undefined);
+  for (const status of ["failed", "rejected", "published", "selected"]) {
+    await put(status, "2026-11-19T12:00:00Z");
+    assert.equal(await longUnfinished(db, s.now()), undefined, status);
+  }
+  await put("failed", "2026-11-19T12:00:00Z");
+  assert.ok(await maybeSelectLongform(s));
+  await db.close();
 });

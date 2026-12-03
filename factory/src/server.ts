@@ -1512,7 +1512,7 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
           if (holder) return refuse(`its slot now belongs to ${holder.id}`);
         }
         // The 'retried' event restarts its narrator wait (src/narratorwait.ts waitingSince), so it is written first and
-        // must land. last_error stays, so no new documentary is begun while this one waits (documentaryWaiting).
+        // must land. last_error stays, and no new long video is begun while this one waits (longUnfinished).
         await logEvent(db, ep.id, "retried", { after: ep.last_error ?? "", revoice: true });
         const [moved] = await db.query<{ id: string }>(
           `UPDATE episodes SET status = 'scripted', attempts = 0, next_attempt_at = NULL, updated_at = now() WHERE id = $1 AND status = 'failed' RETURNING id`,

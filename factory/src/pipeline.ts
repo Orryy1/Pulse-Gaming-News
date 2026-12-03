@@ -379,7 +379,7 @@ import { isVisionPaused, whenVisionPaused } from "./assets/visionrelay.ts";
 import { REVIEWER_SLOT_MARGIN_MINUTES, lacksReviewer, reviewerRetryAt, reviewerWaitingSince } from "./reviewerwait.ts";
 import { clipKey } from "./qa/recut.ts";
 import { reconClip } from "./render/fillerplan.ts";
-import { NARRATOR_RETRY_MINUTES, NARRATOR_SLOT_MARGIN_MINUTES, NARRATOR_WAIT_HOURS, SHORT_NARRATOR_RETRY_MINUTES, documentaryWaiting, lacksNarrator, shortNarratorWaitHours, waitingSince } from "./narratorwait.ts";
+import { NARRATOR_RETRY_MINUTES, NARRATOR_SLOT_MARGIN_MINUTES, NARRATOR_WAIT_HOURS, SHORT_NARRATOR_RETRY_MINUTES, lacksNarrator, longUnfinished, shortNarratorWaitHours, waitingSince } from "./narratorwait.ts";
 import { readRequests, requestsBlock } from "./social/requests.ts";
 import {
   buildTags,
@@ -4487,10 +4487,10 @@ export async function maybeSelectDocumentary(
       return quiet(`${why.reason}; no free evening to bank one into`, extra);
     banked = true;
   }
-  // A documentary already written is voiced before another is begun; one planned for its date still goes ahead.
+  // A long video already written is finished before another is begun; one planned for its date still goes ahead.
   if (!plannedDoc && !everyTopic) {
-    const waiting = await documentaryWaiting(db);
-    if (waiting) return quiet("a written documentary is waiting for a narrator", { waiting });
+    const waiting = await longUnfinished(db, now);
+    if (waiting) return quiet("a written long video is not finished yet", { waiting });
   }
   const covered = (
     await db.query<{ franchise: string }>(
@@ -6134,6 +6134,10 @@ export async function maybeSelectLongform(
         : undefined,
     });
   }
+  // A long video already written is finished before another is begun (src/narratorwait.ts).
+  const unfinished = await longUnfinished(db, now);
+  if (unfinished)
+    return quiet("a written long video is not finished yet", { slot: due.toISOString(), unfinished });
   // GTA_GUIDES (src/gtaguide.ts): a share of the long slots goes to a post-launch GTA 6 guide list, decided per slot.
   // Off (the default), gtaGuideSlot is false and nothing here runs. No guide topic left: the ranking takes the slot.
   // VERSUS_LONG (src/versus.ts): a share of the long slots goes to a then-vs-now versus, decided per slot before the

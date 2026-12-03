@@ -298,7 +298,7 @@ test("preRenderGate: scores planned source shots and swaps a wrong one, kept onl
   const input = (): Parameters<typeof runPreRenderGate>[0] => ({
     plan,
     words,
-    windows: [{ entry: 0, segment: 0, moment: 0, start: 0, end: 12, at: 0 }],
+    windows: [{ entry: 0, segment: 0, moment: 1, start: 0, end: 12, at: 0 }],
     chapters: [{ game: "Half-Life 2", year: 2004 }],
     pool: {
       episodeDir: dir,

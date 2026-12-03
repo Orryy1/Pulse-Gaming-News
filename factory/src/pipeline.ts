@@ -8251,8 +8251,11 @@ async function adjudicateRanking(
 interface LongRepairHooks {
   draft: () => import("./editorial/longform.ts").LongformScript;
   set: (d: import("./editorial/longform.ts").LongformScript) => void;
-  /** Mend before the first rewrite too: nothing but the fact-check is wrong with this draft. */
-  early?: boolean;
+  /**
+   * Mend before the first rewrite too: nothing but the fact-check is wrong with this draft. What the mend leaves must
+   * pass the same checks (`problemsOf` empty), and no sentence is cut whole yet; else the rewrite goes ahead.
+   */
+  early?: { problemsOf: (d: import("./editorial/longform.ts").LongformScript) => string[] };
 }
 
 const blockersOf = (c: { issues: Array<{ severity: string; quote: string; problem: string }> }) =>
@@ -8274,6 +8277,8 @@ async function repairLongRanking(
   const ctx = speakContext(longformToScript(start).say_as);
   const speak = (t: string) => speakable(t, ctx);
   const recheck = async (d: typeof start) => {
+    const style = long.early?.problemsOf(d) ?? [];
+    if (style.length) return { passed: false, left: [] as string[], summary: `style: ${style[0]}` };
     const c = await factCheckRanking(s.llm, longformToScript(d), factList);
     const left = blockersOf(c);
     return { passed: c.verdict !== "fail" && !left.length, left, summary: c.summary };
@@ -8340,6 +8345,7 @@ async function repairLongRanking(
       unrepaired: first.unrepaired,
     });
   }
+  if (long.early) return mend(from, open);
   // The last resort: cut the blocked sentences rather than lose the whole video (never past the 15% cap of the
   // draft as it stood before any repair).
   const baseWords = longWords(start);
@@ -8616,17 +8622,18 @@ async function stepScriptLongform(s: Services, ep: Episode): Promise<void> {
           named: preFeedback,
         });
     }
-    const problems = [
-      ...validateLongform(draft, rules, {
+    const problemsOf = (d: NonNullable<typeof draft>): string[] => [
+      ...validateLongform(d, rules, {
         argues: s.cfg.longArgues === "fix",
         openingCap: s.cfg.longArgues === "fix" || s.cfg.longOpeningContract === "fix",
       }),
-      ...writerTitleProblems(s.cfg, draft.youtube.title),
+      ...writerTitleProblems(s.cfg, d.youtube.title),
       // RANKING_STANCE (src/stance.ts): the ranking's title takes a side, and nothing past Part 2.
       ...(s.cfg.rankingStance
-        ? stanceProblems(draft.youtube.title).filter((p) => !writerTitleProblems(s.cfg, draft!.youtube.title).includes(p))
+        ? stanceProblems(d.youtube.title).filter((p) => !writerTitleProblems(s.cfg, d.youtube.title).includes(p))
         : []),
     ];
+    const problems = problemsOf(draft);
     const factual = await adjudicateRanking(
       s,
       ep,
@@ -8645,7 +8652,7 @@ async function stepScriptLongform(s: Services, ep: Episode): Promise<void> {
             set: (d) => {
               draft = d;
             },
-            early: !problems.length,
+            ...(attempt === 0 && !problems.length ? { early: { problemsOf } } : {}),
           }
         : undefined,
     );

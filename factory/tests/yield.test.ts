@@ -265,6 +265,13 @@ test("a narration goes on from the take it lost, in the same run and in the next
       synthesiseLocal(text, out, { ...opts, baseUrl: b.url }),
       /socket hang up|ECONNRESET/,
     );
+    // The same take ending a second run is the line's fault, not a wait.
+    await assert.rejects(
+      synthesiseLocal(text, out, { ...opts, baseUrl: b.url }),
+      /dies on take 3 of 3: "Eleven/,
+    );
+    // Another script's takes are cleared.
+    await fs.writeFile(path.join(dir, "takes", "kept_0123456789abcdef.mp3"), "x");
   } finally {
     b.srv.close();
   }
@@ -275,6 +282,7 @@ test("a narration goes on from the take it lost, in the same run and in the next
       c.asked.map((t) => t.split(" ")[0]),
       ["Eleven"],
     );
+    assert.deepEqual((await fs.readdir(path.join(dir, "takes"))).filter((f) => f.startsWith("kept")), []);
     assert.equal(n.words.length, 15);
   } finally {
     c.srv.close();

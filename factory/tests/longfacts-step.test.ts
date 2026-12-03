@@ -53,11 +53,23 @@ const BLOCK = (rank: number) => ({
   problem: `False: G${rank}'s guards have no such sight.`,
 });
 
+const FILL = (who: string, n: number) =>
+  Array.from({ length: n }, (_, i) => `${who} keeps its own quiet pace through part ${"abcdefghijklmnopqrstuvwxyz"[i]} and you feel that in the way each long night ends.`).join(" ");
+const fullNarration = (rank: number) => `Number ${rank} is G${rank}, from 2010. It holds up well for its age. ${LINE(rank)} ${FILL(`G${rank}`, 7)} So what comes next, and can anything below beat G${rank}? Wait until you see the next one, because it split our list in two.`;
+const fullPlan = {
+  ...plan,
+  intro: { ...plan.intro, narration: `${plan.intro.narration} ${FILL("Zelda", 3)}` },
+  outro: { ...plan.outro, narration: `${plan.outro.narration} ${FILL("Zelda", 3)}` },
+  entries: Array.from({ length: 10 }, (_, i) => ({ ...plan.entries[0]!, rank: 10 - i, game_title: `G${10 - i}` })),
+};
+
 /** The fake model: the writer sites, and a fact-check that answers from a queue (each answer once). */
 function services(
   db: Services["db"],
   cfg: Services["cfg"],
   checks: Array<Record<string, unknown>>,
+  /** A full-length ranking with nothing but the fact-check wrong, and the mend's edits (src/longmend.ts). */
+  full?: { edits: Array<{ find: string; replace: string }> },
 ) {
   const sites: Array<{ site: string; content: string; system: string }> = [];
   const llm = {
@@ -69,14 +81,15 @@ function services(
         system: String(o.system ?? ""),
       });
       if (content.includes("YOUR DRAFT")) return { edits: [] };
+      if (content.includes("THE CHECKER BLOCKED")) return { edits: full?.edits ?? [] };
       switch (o.site) {
         case "longform.plan":
-          return plan;
+          return full ? fullPlan : plan;
         case "longform.write": {
           const rank = Number(content.match(/Write entry #(\d+)/)?.[1] ?? 1);
           return {
             year: 2010,
-            narration: narration(rank),
+            narration: full ? fullNarration(rank) : narration(rank),
             footage: { want: "gameplay", keywords: ["x"] },
             claims: [],
           };
@@ -114,7 +127,7 @@ function services(
   return { s, sites };
 }
 
-async function run(discipline: boolean, failures = 2) {
+async function run(discipline: boolean, failures = 2, full?: Parameters<typeof services>[3]) {
   const db = await testDb();
   const data = await tmpDir();
   const cfg = testConfig(data, {
@@ -131,6 +144,7 @@ async function run(discipline: boolean, failures = 2) {
     db,
     cfg,
     Array.from({ length: failures }, () => fail(2)),
+    full,
   );
   const topic = {
     theme: "Zelda",
@@ -270,9 +284,34 @@ test("LONG_FACT_DISCIPLINE on: when the re-check after the cut still fails, the 
     assert.equal(ep.status, "failed");
     assert.match(ep.last_error ?? "", /fact-check still failing after a rewrite/);
     const outcomes = events.filter((e) => e.kind === "fact_repair").map((e) => e.data.outcome);
-    assert.deepEqual(outcomes, ["not_repairable", "cut_recheck_failed"]);
+    // The last thing tried, rewording the lines (src/longmend.ts), has no edits to offer here.
+    assert.deepEqual(outcomes, ["not_repairable", "cut_recheck_failed", "mend_not_possible"]);
     assert.equal(ep.script_json, null);
   } finally {
     await db.close();
+  }
+});
+
+// 3 Dec 2026: a rewrite writes every entry again, about two hours, and its new lines bring new faults.
+test("a draft with nothing but its fact-check wrong is mended before any rewrite; a mend that breaks a style rule is not taken", async () => {
+  const edits = [{ find: "Guards in G2 could see exactly what you did from any distance", replace: "For me, the guards in G2 notice too much from any distance" }];
+  const one = await run(true, 1, { edits });
+  try {
+    assert.equal(one.ep.status, "scripted", one.ep.last_error ?? "");
+    assert.equal(one.sites.filter((x) => x.site === "longform.plan").length, 1, "no rewrite");
+    const out = one.events.filter((e) => e.kind === "fact_repair").map((e) => e.data.outcome);
+    assert.deepEqual(out, ["not_repairable", "mended"]);
+    const said = JSON.stringify(one.ep.script_json);
+    assert.ok(said.includes("For me, the guards in G2 notice too much") && !said.includes("Guards in G2 could see exactly"));
+  } finally {
+    await one.db.close();
+  }
+  // The mend would leave the entry far under its length: the rewrite goes ahead as before.
+  const cut = await run(true, 1, { edits: [{ find: FILL("G2", 7), replace: "" }] });
+  try {
+    assert.ok(cut.sites.filter((x) => x.site === "longform.plan").length > 1, "the rewrite ran");
+    assert.deepEqual(cut.events.filter((e) => e.kind === "fact_repair").map((e) => e.data.outcome), ["not_repairable", "mend_recheck_failed"]);
+  } finally {
+    await cut.db.close();
   }
 });

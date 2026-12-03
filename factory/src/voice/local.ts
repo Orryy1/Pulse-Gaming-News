@@ -383,6 +383,14 @@ export async function synthesiseLocal(
   // waited for and the narration goes on from there, in this run or the next.
   let reconnects = 0;
   const kept: string[] = [];
+  // Takes of a script that has since changed, and the mark of the take the last run stopped on.
+  const wanted = new Set(takes.map((t) => takeKey(t, opts)));
+  for (const f of await fs.readdir(dir)) {
+    const key = f.match(/^kept_([0-9a-f]+)\.(?:mp3|json)$/)?.[1];
+    if (key && !wanted.has(key)) await fs.rm(path.join(dir, f), { force: true });
+  }
+  const stuckFile = path.join(dir, "kept_stuck.txt");
+  const stuckBefore = await fs.readFile(stuckFile, "utf8").catch(() => "");
   for (const [i, take] of takes.entries()) {
     const key = takeKey(take, opts);
     let got = await keptTake(dir, key);
@@ -394,7 +402,16 @@ export async function synthesiseLocal(
         await fs.writeFile(path.join(dir, `kept_${key}.json`), JSON.stringify({ alignment: made.alignment } satisfies KeptTake));
         got = { file, alignment: made.alignment };
       } catch (err) {
-        if (!CONNECTION_LOST.test(errorMessage(err)) || ++reconnects > MAX_RECONNECTS) throw err;
+        if (!CONNECTION_LOST.test(errorMessage(err))) throw err;
+        if (++reconnects > MAX_RECONNECTS) {
+          // The same take ended the last run too: the line is the trouble, so this is a fault, not a wait.
+          if (stuckBefore === key) {
+            await fs.rm(stuckFile, { force: true });
+            throw new Error(`local voice server dies on take ${i + 1} of ${takes.length}: "${take.slice(0, 80)}"`);
+          }
+          await fs.writeFile(stuckFile, key);
+          throw err;
+        }
         log("warn", "local voice server went away; carrying on from this take", {
           take: i,
           of: takes.length,
@@ -421,6 +438,7 @@ export async function synthesiseLocal(
   }
   await stitch(files, outPath);
   // Whole: a narration the checks send back is voiced afresh, never from these takes.
+  await fs.rm(stuckFile, { force: true });
   for (const key of new Set(kept))
     for (const ext of ["mp3", "json"]) await fs.rm(path.join(dir, `kept_${key}.${ext}`), { force: true });
   return {

@@ -112,7 +112,7 @@ test("wave4: LocalFirstRouter routes mechanical sites to 4090, keeps creative on
     system: "map shots",
     content: "beats",
     schema: OutSchema,
-    site: "doc.shots",
+    site: "dub.translate",
   });
   assert.equal(shots.source, "4090-precision");
   assert.equal(precisionCalls, 1);
@@ -135,9 +135,15 @@ test("wave4: LocalFirstRouter routes mechanical sites to 4090, keeps creative on
     system: "check",
     content: "verify",
     schema: OutSchema,
-    site: "factcheck",
+    site: "gameplay",
   });
   assert.equal(rgOnPace.source, "cloud");
+
+  // What to make, what is shown for a line and the fact checks never go to the 9B, hot or not (3 Dec 2026).
+  const was = precisionCalls;
+  for (const site of ["selection", "longform.topic", "longform.shots", "doc.shots", "quote.short", "factcheck.ranking", "vision", "releasegate"])
+    await router.llm.structured({ system: "s", content: "c", schema: OutSchema, site });
+  assert.equal(precisionCalls, was);
 
   // 5. Same elastic site when Codex circuit trips ("hot") -> auto-offloads to 4090!
   gov.codex.trip("usage limit");
@@ -145,7 +151,7 @@ test("wave4: LocalFirstRouter routes mechanical sites to 4090, keeps creative on
     system: "check",
     content: "verify",
     schema: OutSchema,
-    site: "factcheck",
+    site: "gameplay",
   });
   assert.equal(rgHot.source, "4090-precision");
 
@@ -163,7 +169,7 @@ test("wave4: LocalFirstRouter routes mechanical sites to 4090, keeps creative on
     system: "map",
     content: "beats",
     schema: OutSchema,
-    site: "doc.shots",
+    site: "dub.translate",
   });
   assert.equal(yielded.source, "cloud");
   assert.equal(routerGuarded.snapshot().gpuGuardYields, 1);
@@ -182,10 +188,26 @@ test("wave4: LocalFirstRouter routes mechanical sites to 4090, keeps creative on
     system: "map",
     content: "beats",
     schema: OutSchema,
-    site: "doc.shots",
+    site: "dub.translate",
   });
   assert.equal(rescued.source, "cloud");
   assert.equal(routerFallback.snapshot().localFirstFallbacks, 1);
+
+  // 8. Two timeouts in a row rest the local calls: the third goes straight to the cloud.
+  let tries = 0;
+  const routerBusy = createLocalFirstRouter(cloudStub, {
+    enabled: true,
+    precisionLlm: {
+      async structured() {
+        tries++;
+        throw new Error("This operation was aborted");
+      },
+    },
+    fastLlm: fastStub,
+  });
+  for (let i = 0; i < 4; i++)
+    await routerBusy.llm.structured({ system: "s", content: "c", schema: OutSchema, site: "dub.translate" });
+  assert.equal(tries, 2);
   assert.ok(new ProviderCircuitBreaker("codex"));
 });
 

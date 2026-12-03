@@ -6,6 +6,7 @@
 import type { Llm } from "./editorial/llm.ts";
 import { EditsSchema, applyEdits } from "./editorial/revise.ts";
 import { sentencesOf, type LongformScript } from "./editorial/longform.ts";
+import { RANK_LINE, parseBlocker } from "./factrepair.ts";
 import { cardCarries } from "./longrepair.ts";
 import { errorMessage, log } from "./lib/util.ts";
 
@@ -72,13 +73,29 @@ export function realignMoments<
       from = same + 1;
       return;
     }
-    // Reworded: it stands where the next old sentence that is gone stood, if one is left before the next kept one.
+    // Reworded: it stands on the lost sentence it shares most words with, before the next one kept.
     const next =
       now
         .slice(n + 1)
         .map((x) => was.indexOf(x, from))
         .find((i) => i >= 0) ?? was.length;
     if (from < next) {
+      const words = new Set(s.toLowerCase().match(/[a-z0-9']+/g) ?? []);
+      const shared = (i: number) =>
+        (was[i]!.toLowerCase().match(/[a-z0-9']+/g) ?? []).filter((w) =>
+          words.has(w),
+        ).length;
+      // As many lost sentences must stay free as reworded ones still to place.
+      const toPlace = now
+        .slice(n + 1)
+        .findIndex((x) => was.indexOf(x, from) >= 0);
+      const after = toPlace < 0 ? now.length - n - 1 : toPlace;
+      const last = Math.max(from, next - 1 - after);
+      for (let i = from + 1, best = shared(from); i <= last; i++)
+        if (shared(i) > best) {
+          best = shared(i);
+          from = i;
+        }
       const m = moments[from]!;
       const g = m.graphic;
       const card = [g.primary, g.secondary, ...g.items].join(" ");
@@ -112,6 +129,8 @@ export function realignMoments<
 export function settleMend(
   before: LongformScript,
   edited: LongformScript,
+  /** The checker blocked the title itself: the one case it may change. */
+  titleBlocked = false,
 ): LongformScript | undefined {
   if (edited.entries.length !== before.entries.length) return undefined;
   const entries = edited.entries.map((e, i) => {
@@ -132,19 +151,32 @@ export function settleMend(
       })),
       b.game_title,
     );
-    return { ...e, game_title: b.game_title, rank: b.rank, narration, moments };
+    return { ...b, narration, moments };
   });
+  // Only what is spoken, the cards, the title and the description can change; everything else is the draft's own.
   const out: LongformScript = {
-    ...edited,
-    intro: { ...edited.intro, narration: tidy(edited.intro.narration) },
+    ...before,
+    intro: { ...before.intro, narration: tidy(edited.intro.narration) },
     entries,
-    outro: { ...edited.outro, narration: tidy(edited.outro.narration) },
+    outro: { ...before.outro, narration: tidy(edited.outro.narration) },
     youtube: {
-      ...edited.youtube,
-      title: tidy(edited.youtube.title) || before.youtube.title,
+      ...before.youtube,
+      title:
+        (titleBlocked && tidy(edited.youtube.title)) || before.youtube.title,
       description: edited.youtube.description.trim(),
     },
   };
+  // The line that announces a place stays word for word.
+  const announces = (t: string) =>
+    sentencesOf(t).filter((x) => RANK_LINE.test(x));
+  if (
+    out.entries.some(
+      (e, i) =>
+        announces(before.entries[i]!.narration).slice(0, 1).join() !==
+        announces(e.narration).slice(0, 1).join(),
+    )
+  )
+    return undefined;
   if (
     out.entries.some(
       (e) =>
@@ -174,14 +206,27 @@ export async function mendLongDraft(
       maxTokens: 6000,
     });
     // An edit that names no text of the script is left out; the check afterwards says what is still wrong.
-    const usable = r.edits.filter(
-      (e) =>
-        e.find.trim().split(/\s+/).length >= 2 &&
-        applyEdits(draft, [e]) !== undefined,
+    // One after another: an edit another has already swallowed is skipped, and the rest still land.
+    let edited = draft;
+    let landed = 0;
+    for (const e of r.edits ?? []) {
+      if (e.find.trim().split(/\s+/).length < 2) continue;
+      const next = applyEdits(edited, [e]);
+      if (!next) continue;
+      edited = next;
+      landed++;
+    }
+    if (!landed) return undefined;
+    const title = draft.youtube.title.toLowerCase();
+    return settleMend(
+      draft,
+      edited,
+      blockers.some(
+        (b) =>
+          /\btitle\b/i.test(b) ||
+          (parseBlocker(b)?.quote.toLowerCase() ?? "").includes(title),
+      ),
     );
-    const edited = usable.length ? applyEdits(draft, usable) : undefined;
-    if (!edited) return undefined;
-    return settleMend(draft, edited);
   } catch (err) {
     log("warn", "long fact mend failed", { error: errorMessage(err) });
     return undefined;

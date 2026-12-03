@@ -460,6 +460,35 @@ test("budgetView passes only the guard's fields from the orchestrator's file", (
   assert.deepEqual(budgetView(null), {});
 });
 
+// 1 Dec 2026: with Codex at its weekly limit every frame check died on the relay; six finished Shorts were lost in a day.
+test("with Codex out, a call with pictures goes to Max, pictures and all, even from a CODEX_CALLS step", async () => {
+  const next = fakeNext();
+  const cli = fakeRun([ok({ title: 1 }), ok({ title: "seen", score: 2 })]);
+  let out = true;
+  const llm = createMaxLlm(next.llm, {
+    ...base,
+    run: cli.run,
+    viaCodex: true,
+    codexSites: ["*"],
+    codexOut: () => out,
+  });
+  const content = [
+    { type: "image" as const, source: { type: "base64" as const, media_type: "image/png" as const, data: "AAAA" } },
+    { type: "text" as const, text: "what is this" },
+  ];
+  assert.deepEqual(await llm.structured({ ...call, site: "vision", content }), { title: "seen", score: 2 });
+  assert.deepEqual(cli.seen[0]!.content, content);
+  assert.equal((cli.seen[1]!.content as unknown[]).length, 3, "the second ask says what was wrong");
+  assert.ok(cliArgs(cli.seen[0]!, "/s").includes("--input-format"));
+  assert.equal(next.calls.length, 0);
+  await llm.structured({ ...call, site: "doc.chapter" });
+  assert.equal(next.calls.length, 1, "a text call from a CODEX_CALLS step is routed as before");
+  out = false;
+  await llm.structured({ ...call, site: "vision", content });
+  assert.equal(next.calls.length, 2);
+  assert.equal(cli.seen.length, 2);
+});
+
 test("the CLI's flags and environment: no tools, no settings, never the API key", () => {
   const args = cliArgs(
     { model: "claude-opus-5-5", effort: "medium", jsonSchema: "{}" },
@@ -746,5 +775,5 @@ test("CODEX_CALLS steps stay on Codex and skip Max unless MAX_FOR_CODEX_SITES", 
   assert.equal((await noCodex.structured(call)).title, "max");
   assert.equal(loadConfig().maxForCodexSites, false);
   const services = fs.readFileSync(path.join(import.meta.dirname, "../src/services.ts"), "utf8");
-  assert.match(services, /codexSites: cfg\.codexCalls,\s*forCodexSites: cfg\.maxForCodexSites,/);
+  assert.match(services, /codexSites: cfg\.codexCalls,\s*codexOut: \(\) => governor\.codex\.isOpen\(\),\s*forCodexSites: cfg\.maxForCodexSites,/);
 });

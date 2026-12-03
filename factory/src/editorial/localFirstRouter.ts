@@ -17,7 +17,11 @@ import { createLocalLlm } from "./localLlm.ts";
 import { computeWeeklyPace, type WeeklyPaceState } from "./quotaPacer.ts";
 import type { WeekReading } from "./maxplan.ts";
 
-/** Zero-quality-loss mechanical, classification, shot-mapping, reply & translation sites -> permanent Local-First. */
+/**
+ * Mechanical sites -> permanent Local-First. 3 Dec 2026: what to make (selection, the topic picks), what is shown for
+ * each line (the shot lists, explainers, quotes) and the fact checks went back to the strong models: they decide how
+ * good a video is, the local model is a 9B, and no before/after was ever shown for them.
+ */
 export const PERMANENT_LOCAL_SITES = [
   "scenematch",
   "footagelook",
@@ -25,34 +29,22 @@ export const PERMANENT_LOCAL_SITES = [
   "sceneindex.speakers",
   "spoiler.reveal",
   "streamasks.extract",
-  "doc.shots",
-  "longform.shots",
-  "doc.photos",
   "community.reply",
   "reply.write",
-  "quote.short",
-  "quote.long",
   "dub.translate",
   "translate.localize",
-  "short.explainers",
   "pipeline",
-  "selection",
-  "longform.topic",
-  "evergreen.topic",
-  "bigstories",
 ];
 
 /** High-precision vision & grounded-checking sites -> Codex/Claude when on_pace/surplus, RTX 4090 when hot/circuit-open. */
 export const ELASTIC_OVERFLOW_SITES = [
-  "releasegate",
-  "vision",
+  // Not "vision" or "releasegate": the last look at a finished video goes to Max when Codex is out (3 Dec 2026).
   "gameplay",
-  "factcheck",
-  "factcheck.ranking",
-  "doc.check",
-  "titles.long",
-  "packaging.titlefirst",
 ];
+
+/** After this many local timeouts in a row, the GPU is busy with something else: local calls rest this long. */
+export const LOCAL_TIMEOUTS_IN_ROW = 2;
+export const LOCAL_REST_MS = 20 * 60_000;
 
 /** Fast bulk vision sites that run 5x faster on qwen3-vl:8b without losing accuracy. */
 const FAST_VISION_SITES = new Set(["scenematch", "footagelook"]);
@@ -150,6 +142,9 @@ export function createLocalFirstRouter(
       fetchFn: opts.fetchFn,
     });
 
+  // 3 Dec 2026: sixteen calls in a day each waited out the two-minute limit on a busy GPU before the cloud was asked.
+  let timeouts = 0;
+  let restUntil = 0;
   let guardCache: { at: number; blocked: boolean } = { at: 0, blocked: false };
   let readingCache: { at: number; reading?: WeekReading } = { at: 0 };
   let lastPace: WeeklyPaceState = computeWeeklyPace({
@@ -229,6 +224,11 @@ export function createLocalFirstRouter(
         return cloud.structured(o);
       }
 
+      if (Date.now() < restUntil) {
+        stats.cloudCalls++;
+        return cloud.structured(o);
+      }
+
       if (await isGpuGuarded()) {
         stats.gpuGuardYields++;
         stats.cloudCalls++;
@@ -246,12 +246,20 @@ export function createLocalFirstRouter(
 
       try {
         const result = await target.structured(o);
+        timeouts = 0;
         stats.localFirstHits++;
         stats.bySite[site] = (stats.bySite[site] ?? 0) + 1;
         return result;
       } catch (err) {
         stats.localFirstFallbacks++;
         stats.cloudCalls++;
+        const message = (err as Error)?.message ?? String(err);
+        timeouts = /abort|timed? ?out/i.test(message) ? timeouts + 1 : 0;
+        if (timeouts >= LOCAL_TIMEOUTS_IN_ROW) {
+          timeouts = 0;
+          restUntil = Date.now() + LOCAL_REST_MS;
+          log("warn", "local-first RTX 4090 resting: calls time out", { minutes: LOCAL_REST_MS / 60_000 });
+        }
         log("warn", "local-first RTX 4090 call fell back to cloud", {
           site,
           error: (err as Error)?.message?.slice(0, 180) ?? String(err),

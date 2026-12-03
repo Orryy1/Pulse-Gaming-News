@@ -337,6 +337,7 @@ export function createServices(db: Db, cfg: Config): Services {
     viaCodex: routed !== claude,
     // CODEX_CALLS steps stay on Codex unless MAX_FOR_CODEX_SITES.
     codexSites: cfg.codexCalls,
+    codexOut: () => governor.codex.isOpen(),
     forCodexSites: cfg.maxForCodexSites,
     bin: cfg.claudeBin,
     tmpRoot: path.join(cfg.dataDir, "tmp", "max"),

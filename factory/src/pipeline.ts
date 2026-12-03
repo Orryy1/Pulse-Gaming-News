@@ -695,6 +695,7 @@ import {
   passDecision,
 } from "./qa/graphicscheck.ts";
 import { gateSequence, gateShots, scoreShots, releaseGateStep, shortMismatches, type ScoredShot } from "./qa/releaseGate.ts";
+import { renderedEdgeText, shotsAt } from "./qa/edgetext.ts";
 import { releaseWriterNotes, writerNoteHits } from "./editorial/writernotes.ts";
 import { guardScript, scriptSpoilers, stopForWriterNotes } from "./writerguard.ts";
 import { isContentFault, pausesEveryLane, platformAlert } from "./faultclass.ts";
@@ -12268,7 +12269,8 @@ async function gatherPeople(
     if (shown.has(c.name.toLowerCase())) continue;
     tried.push(c.name);
     const p = await s.personPortrait!(c, dir, out.length).catch(() => undefined);
-    if (p) out.push(p);
+    // "Markus Persson" and "Persson" are one person: one photo.
+    if (p && !out.some((o) => o.qid === p.qid)) out.push(p);
   }
   await logEvent(s.db, episodeId, "people_insets", {
     tried,
@@ -17297,7 +17299,12 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
       coverScreened: Boolean(coverLook),
     });
   }
-  const problems = [...tech.problems, ...visionProblems, ...entryProblems, ...frameProblems, ...adSafe,
+  // SHORT_EDGE_READ (src/qa/edgetext.ts): a source subtitle cut off along the bottom of the finished Short.
+  const edgeTimes = tech.ok && s.cfg.shortEdgeRead ? await renderedEdgeText(final, path.join(dir, "qa")) : [];
+  const edgeProblems = edgeTimes.length
+    ? [`a source subtitle is cut off along the bottom edge at ${edgeTimes.slice(0, 6).map((t) => `${t}s`).join(", ")}`]
+    : [];
+  const problems = [...tech.problems, ...visionProblems, ...entryProblems, ...frameProblems, ...edgeProblems, ...adSafe,
     ...mismatches.map((shot) => `Shot ${shot.index + 1} at ${shot.start}s: ${shot.reason}`)];
   // The check was skipped (the relay went down mid-render): held, the render kept on disk, checked again when back.
   if (
@@ -17357,6 +17364,8 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
       await markLibraryFaults(s.cfg.dataDir, script.game_title, libKeys, [...visionProblems, ...adSafe].join(" | "))
         .then((n) => (n ? logEvent(s.db, ep.id, "library_faults_marked", { keys: libKeys, marked: n }) : undefined))
         .catch(() => undefined);
+    for (const shot of shotsAt(plan.shots, plan.fps, edgeTimes))
+      if (shot.media.type === "clip") off.clips.add(shot.media.index);
     for (const shot of mismatches) {
       const media = plan.shots[shot.index]!.media;
       if (media.type === "clip") off.clips.add(media.index);

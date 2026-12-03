@@ -1208,6 +1208,8 @@ export interface Config {
   releaseGateMaxWeak?: number;
   /** RELEASE_GATE_SHORT_MAX_WEAK: the same for a Short (src/qa/releaseGate.ts shortMismatches). */
   releaseGateShortMaxWeak?: number;
+  /** SHORT_EDGE_READ (default on): a source subtitle cut off at the bottom of a finished Short fails it (src/qa/edgetext.ts). */
+  shortEdgeRead?: boolean;
   releaseGateMinMean: number; // 0-3, the time-weighted mean a documentary needs to go out on its own
   releaseGateMaxZero: number; // 0-1, the share of screen time that may show the wrong thing
   /** A code reload (data/admin/reload-requested, src/reload.ts) never happens this close before a slot. */
@@ -2639,6 +2641,7 @@ export function loadConfig(): Config {
     releaseGate: bool("RELEASE_GATE", true),
     unattendedEditorial: bool("UNATTENDED_EDITORIAL", false),
     releaseGateMaxWeak: ((n) => (Number.isFinite(n) && n >= 0 && n <= 1 ? n : 0.1))(Number(str("RELEASE_GATE_MAX_WEAK", "0.1"))),
+    shortEdgeRead: bool("SHORT_EDGE_READ", true),
     releaseGateShortMaxWeak: ((n) => (Number.isFinite(n) && n >= 0 && n <= 1 ? n : 0.2))(Number(str("RELEASE_GATE_SHORT_MAX_WEAK", "0.2"))),
     releaseGateMinMean: Number(str("RELEASE_GATE_MIN_MEAN", "2.0")) || 2.0,
     releaseGateMaxZero: Math.max(

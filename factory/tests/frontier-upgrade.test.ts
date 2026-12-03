@@ -257,7 +257,7 @@ test("localLlm: parses structured JSON with think-block stripping, enforces allo
   assert.deepEqual(seenCounts, [8, 4]);
 });
 
-test("preRenderGate: scores planned source shots and swaps score 0/1 shots before rendering", async () => {
+test("preRenderGate: scores planned source shots and swaps a wrong one, kept only when the new picture scores better", async () => {
   const dir = await tmpDir();
   const fakeImg = path.join(dir, "frame.jpg");
   await fs.writeFile(fakeImg, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
@@ -278,18 +278,24 @@ test("preRenderGate: scores planned source shots and swaps score 0/1 shots befor
     { text: "Portal", start: 7.0, end: 8.5 },
   ];
 
+  let asked = 0;
+  let swapScore = 3;
   const llm = {
     async structured<S extends z.ZodType>() {
+      asked++;
       return {
-        frames: [
-          { frame: 1, score: 3, reason: "exact Half-Life gameplay" },
-          { frame: 2, score: 0, reason: "wrong game screenshot" },
-        ],
+        frames:
+          asked === 1
+            ? [
+                { frame: 1, score: 3, reason: "exact Half-Life gameplay" },
+                { frame: 2, score: 0, reason: "wrong game screenshot" },
+              ]
+            : [{ frame: 1, score: swapScore, reason: "the new picture" }],
       } as z.infer<S>;
     },
   };
 
-  const res = await runPreRenderGate({
+  const input = (): Parameters<typeof runPreRenderGate>[0] => ({
     plan,
     words,
     windows: [{ entry: 0, segment: 0, moment: 0, start: 0, end: 12, at: 0 }],
@@ -310,25 +316,71 @@ test("preRenderGate: scores planned source shots and swaps score 0/1 shots befor
     game: "Half-Life 2",
     extractFrame: async () => fakeImg,
   });
+  const res = await runPreRenderGate(input());
 
   assert.equal(res.swaps.length, 1);
   assert.equal(res.swaps[0]!.shotIndex, 1);
-  assert.deepEqual(res.swaps[0]!.to, { type: "clip", index: 1, entry: 0 });
-  assert.deepEqual(res.plan.shots[1]!.media, { type: "clip", index: 1, entry: 0 });
+  assert.deepEqual(res.swaps[0]!.to, { type: "clip", index: 1 });
+  assert.deepEqual(res.plan.shots[1]!.media, { type: "clip", index: 1 });
   assert.equal(res.unresolvedBadShots, 0);
   assert.equal(res.readyToRender, true);
 
-  // Direct unit check on repairPlanShots chapter isolation
-  const isolated = repairPlanShots(
-    plan,
-    [{ index: 1, start: 6, end: 12, seconds: 6, frame: 270, words: "Portal", chapter: "", score: 0, reason: "wrong" }],
-    {
-      clips: [{ file: "c0.mp4", entry: 0 }, { file: "other_chapter.mp4", entry: 1 }],
-      images: [{ file: "i0.jpg", entry: 0 }, { file: "i1_same.jpg", entry: 0 }],
-    },
-  );
-  assert.deepEqual(isolated.swaps[0]!.to, { type: "image", index: 1, entry: 0 });
+  // A new picture no better than the old one: the swap is undone and said to be unresolved.
+  asked = 0;
+  swapScore = 0;
+  const worse = await runPreRenderGate(input());
+  assert.equal(worse.swaps.length, 0);
+  assert.deepEqual(worse.plan.shots[1]!.media, plan.shots[1]!.media);
+  assert.equal(worse.unresolvedBadShots, 1);
+  assert.equal(worse.readyToRender, false);
   await fs.rm(dir, { recursive: true, force: true });
+});
+
+// 3 Dec 2026, the co-op ranking: 132 swaps from any game, because the plan puts no chapter on a clip.
+test("repairPlanShots: only media of the shot's own chapter, under the planner's rules", () => {
+  const shot = (start: number, end: number, media: LongPlan["shots"][number]["media"]) => ({ start, end, segment: 0, media, move: "pushIn" as const });
+  const plan: LongPlan = {
+    version: 1,
+    fps: 30,
+    totalFrames: 360,
+    tailFrames: 0,
+    // As the planner makes them: no entry on a clip or an image.
+    shots: [shot(0, 90, { type: "clip", index: 0 }), shot(90, 180, { type: "filler", index: 0, entry: 1 }), shot(180, 270, { type: "plate", index: 0 }), shot(270, 360, { type: "clip", index: 0 })],
+  };
+  const bad = (index: number, entry?: number, moment?: number) => ({
+    index, start: 0, end: 3, seconds: 3, frame: 1, words: "x", chapter: "", score: 0, reason: "wrong game",
+    ...(entry === undefined ? {} : { entry }), ...(moment === undefined ? {} : { moment }),
+  });
+  const used = { file: "used.mp4", entry: 1, durationSeconds: 10, span: { source: "v", from: 0, to: 10 } };
+  const run = (clips: Parameters<typeof repairPlanShots>[2]["clips"], images: Parameters<typeof repairPlanShots>[2]["images"] = [], at = bad(0, 1, 4)) =>
+    repairPlanShots(plan, [at], { clips: [used, ...clips], images });
+  const ok = { file: "ok.mp4", entry: 1, durationSeconds: 5 };
+  assert.deepEqual(run([{ ...ok, entry: 2 }, { ...ok, entry: undefined }, ok]).swaps[0]?.to, { type: "clip", index: 3 });
+  const never: Array<[string, Parameters<typeof repairPlanShots>[2]["clips"][number]]> = [
+    ["another chapter", { ...ok, entry: 2 }],
+    ["no chapter", { ...ok, entry: undefined }],
+    ["too short", { ...ok, durationSeconds: 2.9 }],
+    ["another sentence's", { ...ok, moment: 7 }],
+    ["stock", { ...ok, stock: true }],
+    ["the hook's", { ...ok, role: "hook" }],
+    ["a found cutscene", { ...ok, cutsceneMatch: { targetKey: "beat:1#m4" } }],
+    ["a moment already shown", { ...ok, span: { source: "v", from: 5, to: 12 } }],
+  ];
+  for (const [why, clip] of never) {
+    const r = run([clip]);
+    assert.equal(r.swaps.length, 0, why);
+    assert.equal(r.unresolved, 1, why);
+  }
+  assert.equal(run([{ ...ok, moment: 3 }]).swaps.length, 1, "the sentence just gone");
+  assert.equal(run([], [{ file: "a.jpg", entry: 1, kind: "screenshot" }]).swaps.length, 1);
+  for (const im of [{ entry: 2, kind: "screenshot" }, { entry: 1, kind: "photo" }, { entry: 1, kind: "portrait" }, { entry: 1, kind: "capsule" }, { entry: 1, kind: "screenshot", named: "Judy" }])
+    assert.equal(run([], [{ file: "a.jpg", ...im }]).swaps.length, 0, JSON.stringify(im));
+  // A graphic, a plate and a shot outside every chapter stay as planned.
+  for (const at of [bad(1, 1, 4), bad(2, 1, 4), bad(0)]) assert.equal(run([ok], [], at).swaps.length, 0);
+  // The plan handed in is never changed.
+  assert.deepEqual(plan.shots[0]!.media, { type: "clip", index: 0 });
+  // A versus film keeps each line's own game.
+  assert.equal(run([{ ...ok, old: true }]).swaps.length, 0);
 });
 
 test("retentionBoost: replaces static take holds (>3s) and reduces still-picture drop-off risk", () => {

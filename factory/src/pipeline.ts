@@ -15494,14 +15494,24 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
         chapters,
         pool: {
           episodeDir: dir,
-          clips: (assets.clips ?? []).map((c) => ({
+          // The render's own lists: the plan's indexes count in these, never in the unfiltered assets.
+          clips: clips.map((c) => ({
             file: c.file,
             entry: c.beatIndex,
             durationSeconds: c.durationSeconds,
+            moment: c.moment,
+            role: c.role,
+            stock: c.stock,
+            cutsceneMatch: c.cutsceneMatch,
+            span: c.span,
+            ...(script.gta_guide?.versus ? { old: oldGameFile(c.file) } : {}),
           })),
-          images: (assets.images ?? []).map((img) => ({
+          images: images.map((img) => ({
             file: img.file,
             entry: img.beatIndex,
+            moment: img.moment,
+            kind: img.kind,
+            named: img.named,
           })),
         },
         llm: s.llm,

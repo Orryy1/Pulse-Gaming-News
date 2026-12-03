@@ -412,6 +412,44 @@ test("semantic: the embedder asks its process once and answers again from the ca
   assert.equal(spawned, 1, "cached answers start no process");
 });
 
+// 3 Dec 2026: eight turns of one process stood in the PC's queue ahead of the backup narrator.
+test("semantic: work asked for while a turn is waited for shares it, and the turn is given back once, after the last", async () => {
+  const dir = await tmpDir();
+  const script = path.join(dir, "worker.cjs");
+  await fs.writeFile(script, FAKE_WORKER);
+  let asked = 0;
+  let released = 0;
+  let grant: () => void = () => undefined;
+  const e = new Embedder({
+    python: "unused",
+    model: "fake/model",
+    cacheDir: path.join(dir, "cache"),
+    idleSeconds: 5,
+    lease: () => {
+      asked++;
+      return new Promise<() => void>((resolve) => (grant = () => resolve(() => void released++)));
+    },
+    spawnWorker: () => spawn(process.execPath, [script], { stdio: ["pipe", "pipe", "pipe"] }),
+  });
+  try {
+    await e.info();
+    const work = ["a", "bb", "ccc", "dddd"].map((x) => e.texts([x]));
+    for (let i = 0; i < 50 && !asked; i++) await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(asked, 1);
+    grant();
+    for (const v of await Promise.all(work)) assert.equal(v?.length, 1);
+    assert.deepEqual([asked, released], [1, 1]);
+    const later = e.texts(["eeeee"]);
+    for (let i = 0; i < 50 && asked < 2; i++) await new Promise((r) => setTimeout(r, 20));
+    grant();
+    await later;
+    assert.deepEqual([asked, released], [2, 2], "the next piece of work takes a turn of its own");
+  } finally {
+    e.close();
+  }
+});
+
 test("semantic: an embedder whose model cannot start answers undefined and never throws", async () => {
   const dir = await tmpDir();
   const e = new Embedder({

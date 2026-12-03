@@ -223,10 +223,31 @@ export class Embedder {
     return Array.isArray(msg.vectors) ? msg.vectors : [];
   }
 
+  /** The GPU turn the work under way shares, and how much of it there is. */
+  private shared: { release: Promise<(() => void) | undefined>; users: number } | undefined;
+
+  /**
+   * One turn at a time for this process: whoever asks while one is waited for or held shares it. 3 Dec 2026: the library
+   * server asked for a turn of its own for each of the Mac's retries, every two minutes, and eight of them stood in the
+   * PC's queue ahead of the backup narrator.
+   */
   private async turn<T>(work: () => Promise<T>): Promise<T> {
-    let release: (() => void) | undefined;
+    const mine = (this.shared ??= { release: this.acquire(), users: 0 });
+    mine.users++;
+    const release = await mine.release;
     try {
-      release = this.o.lease
+      return await work();
+    } finally {
+      if (--mine.users === 0) {
+        if (this.shared === mine) this.shared = undefined;
+        release?.();
+      }
+    }
+  }
+
+  private async acquire(): Promise<(() => void) | undefined> {
+    try {
+      return this.o.lease
         ? await this.o.lease()
         : await leaseStrict(await loadOrch(), "gpu", {
             project: "pulse",
@@ -239,11 +260,7 @@ export class Embedder {
         log("warn", "semantic: no orchestrator turn, going ahead", {
           error: errorMessage(err),
         });
-    }
-    try {
-      return await work();
-    } finally {
-      release?.();
+      return undefined;
     }
   }
 

@@ -22,6 +22,40 @@ export interface Verdict {
   why: string;
 }
 
+/** The whole wait for one routine page: under the tasks' two-minute command limit. */
+export const PAGE_BUDGET_MS = 90_000;
+
+/**
+ * One routine page, asked again when the network fails (the PC-to-Mac link drops now and then: "fetch failed" ended
+ * the 20:32 A/B run on 2 Dec 2026 with the factory up). Waits 5, 15 and 30 s between tries, all inside PAGE_BUDGET_MS.
+ * An answer of any status is an answer: never asked again. A try that ran out of its own time ends it too.
+ */
+export async function fetchRetry<T>(
+  get: (timeoutMs: number) => Promise<T>,
+  o: {
+    waits?: number[];
+    budgetMs?: number;
+    sleep?: (ms: number) => Promise<void>;
+    clock?: () => number;
+  } = {},
+): Promise<T> {
+  const waits = o.waits ?? [5_000, 15_000, 30_000];
+  const clock = o.clock ?? Date.now;
+  const sleep =
+    o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const end = clock() + (o.budgetMs ?? PAGE_BUDGET_MS);
+  for (let i = 0; ; i++) {
+    try {
+      return await get(Math.max(1, end - clock()));
+    } catch (err) {
+      const wait = waits[i];
+      const timedOut = (err as Error)?.name === "TimeoutError";
+      if (timedOut || wait === undefined || clock() + wait >= end) throw err;
+      await sleep(wait);
+    }
+  }
+}
+
 type J = Record<string, unknown>;
 const arr = (x: unknown): J[] => (Array.isArray(x) ? (x as J[]) : []);
 

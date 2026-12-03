@@ -9,6 +9,7 @@ import path from "node:path";
 import {
   abtestWork,
   communityWork,
+  fetchRetry,
   premiereWork,
   relatedWork,
   throttle,
@@ -22,10 +23,17 @@ const DIR =
   process.env.STUDIO_GATE_DIR ?? "D:\\pulse-data\\handsoff\\studio-gate";
 const kind = process.argv[2] as RoutineKind;
 
+const get = (p: string) =>
+  // The body is read inside the try, so a link that drops halfway is asked again too; it is parsed outside.
+  fetchRetry(async (ms) => {
+    const r = await fetch(`${BASE}${p}`, { signal: AbortSignal.timeout(ms) });
+    return { ok: r.ok, status: r.status, text: await r.text() };
+  });
+
 async function page(p: string): Promise<Record<string, unknown>> {
-  const r = await fetch(`${BASE}${p}`, { signal: AbortSignal.timeout(90_000) });
+  const r = await get(p);
   if (!r.ok) throw new Error(`${p}: HTTP ${r.status}`);
-  return (await r.json()) as Record<string, unknown>;
+  return JSON.parse(r.text) as Record<string, unknown>;
 }
 
 async function main(): Promise<void> {
@@ -58,11 +66,9 @@ async function main(): Promise<void> {
           error: e.message,
         })),
         page("/routine/viewers"),
-        fetch(`${BASE}/routine/export?days=3`, {
-          signal: AbortSignal.timeout(90_000),
-        })
+        get("/routine/export?days=3")
           .then((r) =>
-            r.ok ? (r.json() as Promise<Record<string, unknown>[]>) : [],
+            r.ok ? (JSON.parse(r.text) as Record<string, unknown>[]) : [],
           )
           .catch(() => []),
       ]);

@@ -172,3 +172,21 @@ test("age check and the setting's default", () => {
     else process.env.DEMAND_STALE_DAYS = saved;
   }
 });
+
+test("an old reading of 0 is unknown, not a figure (a page that failed to load read as 0)", async () => {
+  const { db, cache, setClock } = await seeded();
+  const later = new Date(t0.getTime() + 3 * day);
+  setClock(later);
+  const paused = async () => {
+    throw new Error(PAUSED);
+  };
+  const cands = [
+    { name: "Grand Theft Auto III", source: "seed" },
+    { name: "Bully", source: "seed" },
+  ];
+  assert.equal((await cache.getAged?.("Bully", 7 * 24))?.views, 0, "the stored figure is 0");
+  const on = await demandFor(cands, { search: paused, cache, lookups: 12, minViews: 20_000, now: later, staleDays: 7 });
+  assert.equal(on.has("Bully"), false);
+  assert.equal(on.get("Grand Theft Auto III")?.stale, true);
+  await db.close();
+});

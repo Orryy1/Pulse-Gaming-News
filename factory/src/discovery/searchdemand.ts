@@ -336,7 +336,9 @@ export async function demandFor(
     if (found.has(k)) continue;
     const old =
       staleHours > 0 && o.cache.getAged ? await o.cache.getAged(name, staleHours).catch(() => undefined) : undefined;
-    if (old) {
+    // An old figure of 0 is as likely a page that did not load as a topic nobody wants (Doom, 14 Nov 2026), so it is
+    // unknown rather than a reading that sinks the topic.
+    if (old && old.views > 0) {
       found.set(k, { ...old, stale: true });
       tally.stale++;
     } else tally.unknown++;

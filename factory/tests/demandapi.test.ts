@@ -210,7 +210,7 @@ test("the day's allowance: 8 new topics, de-duplicated, cached a week, older rea
   };
   // An older reading of Game 11 from 9 days ago (past the week's cache, within DEMAND_STALE_DAYS).
   await cache.set("Game 11", {
-    ...scoreDemand("Game 11", [], 20_000, new Date(t0.getTime() - 9 * day)),
+    ...scoreDemand("Game 11", [{ videoId: vid(1), views: 40_000, channel: "c", title: "Game 11 review" }], 20_000, new Date(t0.getTime() - 9 * day)),
   });
   const lines: string[] = [];
   t.mock.method(
@@ -297,7 +297,7 @@ test("a failed batch counts as unknown or older, logs one warning, and nothing e
   const cache = dbDemandCache(db, () => t0);
   await cache.set(
     "Halo",
-    scoreDemand("Halo", [], 20_000, new Date(t0.getTime() - 8 * day)),
+    scoreDemand("Halo", [{ videoId: vid(1), views: 40_000, channel: "c", title: "Halo review" }], 20_000, new Date(t0.getTime() - 8 * day)),
   );
   let pages = 0;
   const lines: string[] = [];

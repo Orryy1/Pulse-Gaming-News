@@ -43,6 +43,7 @@ import {
   jobOf,
   recordUsage,
   type Llm,
+  type LlmContent,
   type StructuredOptions,
   type Tier,
 } from "./llm.ts";
@@ -158,6 +159,8 @@ export interface MaxRequest {
   effort: "low" | "medium" | "high";
   /** The JSON Schema the answer must match, as text. */
   jsonSchema: string;
+  /** Pictures and text in the caller's order, sent as one streamed user message instead of `input`. */
+  content?: LlmContent;
   maxTokens?: number;
   timeoutMs: number;
 }
@@ -261,11 +264,12 @@ export function cliJsonSchema(schema: z.ZodType): string {
  * model, no tools, nothing loaded from settings, no session kept.
  */
 export function cliArgs(
-  req: Pick<MaxRequest, "model" | "effort" | "jsonSchema">,
+  req: Pick<MaxRequest, "model" | "effort" | "jsonSchema" | "content">,
   systemFile: string,
 ): string[] {
   return [
     "-p",
+    ...(req.content ? ["--input-format", "stream-json"] : []),
     "--output-format",
     "stream-json",
     "--verbose",
@@ -418,7 +422,11 @@ export async function runClaudeCli(
           );
       });
       child.stdin?.on("error", () => undefined);
-      child.stdin?.end(req.input);
+      child.stdin?.end(
+        req.content
+          ? `${JSON.stringify({ type: "user", message: { role: "user", content: req.content } })}\n`
+          : req.input,
+      );
     });
     return parseStream(stdout);
   } finally {
@@ -453,6 +461,8 @@ export interface MaxOptions {
   viaCodex?: boolean;
   /** CODEX_CALLS: with Codex below and forCodexSites off, these steps skip Max and stay on Codex as today. */
   codexSites?: string[];
+  /** True while Codex refuses everything (its weekly limit): a call with pictures then goes to Max, which can see too. */
+  codexOut?: () => boolean;
   /** MAX_FOR_CODEX_SITES (default off): Max answers the CODEX_CALLS steps too, before Codex. */
   forCodexSites?: boolean;
   /** CLAUDE_BIN: the CLI (default "claude"). */
@@ -546,12 +556,17 @@ export function createMaxLlm(next: Llm, opts: MaxOptions): Llm {
       o: StructuredOptions<S>,
     ): Promise<z.infer<S>> {
       // Pictures, and a WRITER_SPLIT call meant for Codex: routed exactly as before.
-      if (imagesOf(o.content).length > 0 || routeHintNow() === "codex")
+      // With Codex out, pictures go to Max: on 1 Dec 2026 they had only the API (no allowance) and the PC's relay left,
+      // and every Short's frame check died on a dropped connection, six finished Shorts in a day.
+      const pictures = imagesOf(o.content).length > 0;
+      const codexOut = opts.codexOut?.() ?? false;
+      if (pictures ? !codexOut : routeHintNow() === "codex")
         return next.structured(o);
       const site = siteOf(o.site);
       // A CODEX_CALLS step stays on Codex (its weekly allowance is lost if unused), unless MAX_FOR_CODEX_SITES. Without
       // Codex below it would only reach the API key, so Max takes it then.
       if (
+        !pictures &&
         opts.viaCodex &&
         !opts.forCodexSites &&
         siteListed(site, opts.codexSites ?? [])
@@ -593,6 +608,16 @@ export function createMaxLlm(next: Llm, opts: MaxOptions): Llm {
             input: attempt
               ? `${input}\n\nYour previous reply was not valid: ${lastError}\nReply again with one JSON object matching the schema.`
               : input,
+            ...(pictures && typeof o.content !== "string"
+              ? {
+                  content: attempt
+                    ? ([
+                        ...o.content,
+                        { type: "text", text: `Your previous reply was not valid: ${lastError}\nReply again with one JSON object matching the schema.` },
+                      ] as LlmContent)
+                    : o.content,
+                }
+              : {}),
             model,
             effort,
             jsonSchema,

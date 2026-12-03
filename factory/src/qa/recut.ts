@@ -16,18 +16,22 @@ interface Script {
 /** How many times a film that fails the gate is cut again before it is rejected. */
 export const MAX_RECUTS = 2;
 
-type ShotScore = Pick<ScoredShot, "index" | "score" | "unsafe">;
+type ShotScore = Pick<ScoredShot, "index" | "score" | "unsafe"> & { seconds?: number };
 
 /** A clip by any of its names: the render plays a copy with its sound mixed in (clip_3.sound.mp4) under another name. */
 export const clipKey = (file: string): string => file.replace(/(?:\.(?:sound|sfx))?\.[a-z0-9]+$/i, "");
 
-/** The media behind the shots scored 0. One that also serves another line well (2 or 3) stays, unless it is unsafe. */
+/**
+ * The media behind the shots scored 0. One that serves another line well (2 or 3) for longer stays, unless it is unsafe:
+ * a clip filed under the wrong game looked right once and wrong once (a dungeon fight as Deep Rock, 3 Dec 2026).
+ */
 export function wrongFiles(
   shots: ShotScore[],
   assets: Pick<Assets, "longPlan" | "longPlanVisualInputs" | "clips" | "images">,
 ): string[] {
-  const wrong = new Set<string>();
-  const good = new Set<string>();
+  const wrong = new Map<string, number>();
+  const good = new Map<string, number>();
+  const add = (to: Map<string, number>, file: string, s: ShotScore) => to.set(file, (to.get(file) ?? 0) + (s.seconds ?? 1));
   const unsafe = new Set<string>();
   const stored = new Map((assets.clips ?? []).map((c) => [clipKey(c.file), c.file]));
   for (const shot of shots) {
@@ -38,9 +42,9 @@ export function wrongFiles(
     const file = played ? (stored.get(clipKey(played)) ?? played) : media?.type === "image" ? assets.images?.[media.index]?.file : undefined;
     if (!file) continue;
     if (shot.unsafe) unsafe.add(file);
-    (shot.score === 0 ? wrong : good).add(file);
+    add(shot.score === 0 ? wrong : good, file, shot);
   }
-  return [...wrong].filter((f) => unsafe.has(f) || !good.has(f));
+  return [...wrong.keys()].filter((f) => unsafe.has(f) || wrong.get(f)! >= (good.get(f) ?? 0));
 }
 
 /** What the review scored 0: files, and fillers drawn for a line ("entry:moment"). */

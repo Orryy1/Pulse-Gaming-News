@@ -10,7 +10,7 @@ import type { Llm, Tier } from "./llm.ts";
 import { errorMessage, log } from "../lib/util.ts";
 import { voiceTagsField } from "../voice/tags.ts";
 
-const EditsSchema = z.object({
+export const EditsSchema = z.object({
   edits: z.array(
     z.object({
       find: z

@@ -15,6 +15,7 @@ import {
   type GateShot,
   type ScoredShot, shortMismatches, weakShareOf } from "../src/qa/releaseGate.ts";
 import { MAX_RECUTS, clipKey, nextSameHour, recutAssets, recutWithout, wrongFiles } from "../src/qa/recut.ts";
+import { plateArt } from "../src/render/plateart.ts";
 import { coveredMoments } from "../src/assets/fill.ts";
 import { reconClip } from "../src/render/fillerplan.ts";
 import { pictureKey } from "../src/render/stillcap.ts";
@@ -610,7 +611,7 @@ test("a film the gate rejected is cut again with its script and voice, its wrong
       release: {
         pass: false,
         reasons: ["11% of screen time shows the wrong thing (allowed 0%)", "10 shots"],
-        shots: [{ index: 0, score: 0 }, { index: 1, score: 1 }, { index: 2, score: 0 }, { index: 3, score: 0 }, { index: 4, score: 0 }, { index: 5, score: 0 }, { index: 6, score: 3 }],
+        shots: [{ index: 0, score: 0 }, { index: 1, score: 1 }, { index: 2, score: 0 }, { index: 3, score: 0 }, { index: 4, score: 0 }, { index: 5, score: 0, seconds: 2 }, { index: 6, score: 3, seconds: 5 }],
       },
     },
     assets_json: {
@@ -668,8 +669,9 @@ test("a film the gate rejected is cut again with its script and voice, its wrong
   assert.deepEqual(wrongFiles([{ index: 0, score: 0 }, { index: 1 }], ep.assets_json!), ["bad.mp4"]);
   assert.equal(pictureKey({ sourceUrl: igdb }), "igdb:abc");
   // One good line keeps a file; an unsafe picture has none.
-  const twice = (unsafe?: boolean) => wrongFiles([{ index: 5, score: 0, ...(unsafe ? { unsafe } : {}) }, { index: 6, score: 3 }], ep.assets_json!);
-  assert.deepEqual([twice(), twice(true)], [[], ["both.mp4"]]);
+  const twice = (wrong: number, good: number, unsafe?: boolean) =>
+    wrongFiles([{ index: 5, score: 0, seconds: wrong, ...(unsafe ? { unsafe } : {}) }, { index: 6, score: 3, seconds: good }], ep.assets_json!);
+  assert.deepEqual([twice(4, 7), twice(7, 4), twice(4, 7, true)], [[], ["both.mp4"], ["both.mp4"]]);
   assert.deepEqual(["a/x.mp4", "a/x.sound.mp4", "a/x.sfx.mp4"].map(clipKey), ["a/x", "a/x", "a/x"]);
   assert.notEqual(clipKey("a/x.mp4"), clipKey("a/x_2.mp4"));
   // A second recut keeps the first's exclusions, and a stock clip is not fetched again.
@@ -740,4 +742,13 @@ test("the reviewer's wrong-game flag reaches the scored shot and fails a Short",
   const scored = await scoreShots([shot(0), shot(1)], { llm, frame: async () => file, headline: "h", game: "GTA VI" });
   assert.equal(scored[0]!.wrongGame, true);
   assert.deepEqual(shortMismatches(scored, 1).map((x) => x.index), [0]);
+});
+
+test("a line with nothing to show stands on its own chapter's art, a different one each time", () => {
+  const im = (o: object) => ({ kind: "screenshot", aspect: 16 / 9, beatIndex: 1, ...o });
+  const images = [im({ beatIndex: 0 }), im({ kind: "photo" }), im({ moment: 2 }), im({ kind: "hero" }), im({}), im({ kind: "capsule", aspect: 0.7 }), im({ named: "Judy" }), im({ credit: "someone" }), im({ aspect: 0.6 })];
+  // Loose art first, the hero before a screenshot; a picture pinned to a line last.
+  assert.deepEqual([0, 1, 2, 3].map((n) => plateArt(images, 1, n)), [3, 4, 2, 3]);
+  assert.equal(plateArt(images, undefined, 0), undefined);
+  assert.equal(plateArt(images, 5, 0), undefined);
 });

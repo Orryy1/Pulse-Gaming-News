@@ -435,7 +435,9 @@ test("a closing line finds a chapter's shot by its names, never by an everyday l
   assert.equal(find("Something to think about."), undefined, "capitalised only for opening the sentence");
   assert.deepEqual(find("Back to Pandora tonight."), { type: "image", index: 0 });
   assert.deepEqual(find("I still prefer DOOM Pandora."), { type: "image", index: 0 }, "a name after a name in capitals");
-  assert.deepEqual(find("We could loot something together."), { type: "image", index: 0 }, "two shared words still do");
+  assert.equal(find("We could loot something together."), undefined, "two everyday words");
+  assert.deepEqual(find("We could loot something together.", false), { type: "image", index: 0 }, "the opening's rule is unchanged");
+  assert.deepEqual(previewShot("The placing I'm least sure of is It Takes Two.", [["Cody and May in It Takes Two"]], new Set(), images, [], [], undefined, true), { type: "image", index: 0 }, "a short name");
   // The opening is unchanged.
   assert.deepEqual(find("Play something good this week.", false), { type: "image", index: 0 });
 });

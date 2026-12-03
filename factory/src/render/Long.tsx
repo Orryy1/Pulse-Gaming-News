@@ -85,6 +85,7 @@ import {
   usefulGraphic,
 } from "./longplan.ts";
 import { bannerUntil } from "./outro.ts";
+import { plateArt } from "./plateart.ts";
 import {
   FlashPunch,
   GrainVignette,
@@ -898,7 +899,26 @@ const Clip: React.FC<{
   );
 };
 
-const Plate: React.FC<{ theme: string }> = ({ theme }) => (
+const Plate: React.FC<{ theme: string; art?: string }> = ({ theme, art }) => {
+  const frame = useCurrentFrame();
+  return art ? (
+    <AbsoluteFill style={{ backgroundColor: COLOUR.ink, overflow: "hidden" }}>
+      <Img
+        src={art}
+        style={{
+          width: "100%",
+          height: "100%",
+          objectFit: "cover",
+          filter: "blur(10px) brightness(0.62) saturate(1.05)",
+          // A slow push, so the card lives while the line is read over it.
+          transform: `scale(${1.08 + Math.min(frame, 300) * 0.0002})`,
+        }}
+      />
+      <AbsoluteFill
+        style={{ background: "radial-gradient(90% 80% at 50% 45%, rgba(11,11,14,0) 40%, rgba(11,11,14,0.55) 100%)" }}
+      />
+    </AbsoluteFill>
+  ) : (
   <AbsoluteFill
     style={{
       background: `radial-gradient(120% 70% at 50% 30%, #1a1a22 0%, ${COLOUR.ink} 70%)`,
@@ -921,7 +941,8 @@ const Plate: React.FC<{ theme: string }> = ({ theme }) => (
       {theme}
     </div>
   </AbsoluteFill>
-);
+  );
+};
 
 /**
  * The detail's label (Game Maker's Toolkit style): once the camera has pushed in, an amber box draws itself
@@ -1306,11 +1327,14 @@ const Backdrop: React.FC<{
   gameLevel?: (f: number) => number;
   /** An audio-only proof render (LongProps.audioOnly): only the clips' sound, no pictures. */
   audioOnly?: boolean;
+  /** Per shot index: the chapter's own art for a line with nothing to show (src/render/plateart.ts). */
+  plate?: (shot: number) => string | undefined;
 }> = ({
   plan,
   images,
   clips,
   theme,
+  plate,
   describe,
   focusFor,
   retro,
@@ -1669,7 +1693,7 @@ const Backdrop: React.FC<{
               ) : null}
             </>
           ) : (
-            <Plate theme={theme} />
+            <Plate theme={theme} art={audioOnly ? undefined : plate?.(i)} />
             ),
           )}
         </Sequence>
@@ -3185,6 +3209,16 @@ export const Long: React.FC<LongProps> = (props) => {
       year: v?.items?.[0],
     };
   };
+  // Each chapter's plates take its art in turn, so two in a row are not one picture.
+  const plateShots = plan.shots.flatMap((s, i) => (s.media.type === "plate" ? [i] : []));
+  // A versus sets two games side by side in every chapter: either one's art could sit under the other's line.
+  const plateSrc = (i: number) => {
+    if (props.guide) return undefined;
+    const shot = plan.shots[i]!;
+    const entry = shot.media.entry ?? entryOf(props.segments, shot.segment);
+    const k = plateArt(props.images, entry, Math.max(0, plateShots.indexOf(i)));
+    return k === undefined ? undefined : props.images[k]!.src;
+  };
   const describe = (media: { type: string; index: number }) => {
     if (media.type === "image") {
       const im = props.images[media.index];
@@ -4568,6 +4602,7 @@ export const Long: React.FC<LongProps> = (props) => {
   return (
     <AbsoluteFill style={{ backgroundColor: COLOUR.ink }}>
       <Backdrop
+        plate={plateSrc}
         plan={plan}
         images={props.images}
         clips={props.clips}

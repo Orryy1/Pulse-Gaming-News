@@ -17,6 +17,7 @@ import { openSession, growFromSteam, growFromResearch, growFromArticles } from "
 import { applyFixes as applyVaultFixes, type Fix as VaultFix } from "./factvault/check.ts";
 import { repairBlockers } from "./factrepair.ts";
 import { longWords, repairLongform } from "./longrepair.ts";
+import { MEND_ROUNDS, mendLongDraft } from "./longmend.ts";
 import { disciplineChapter, docFactLine } from "./docfacts.ts";
 import { countedTitle, disciplineLongform, preFlagFeedback, titleClaimsEvery } from "./editorial/longfacts.ts";
 import { pickThumbImage, shortThumbArm, thumbWords } from "./shortthumb.ts";
@@ -8225,8 +8226,12 @@ async function adjudicateRanking(
     if (!blockers.length && before > 0) return [];
   }
   if (check.verdict !== "fail" && !blockers.length) return [];
-  if (attempt === 0)
+  if (attempt === 0) {
+    // A rewrite writes every entry again, about two hours, and its new lines bring new faults: a draft whose only faults
+    // are these lines is mended first (3 Dec 2026).
+    if (long?.early && blockers.length && (await repairLongRanking(s, ep, long, blockers, factList))) return [];
     return blockers.length ? blockers : [`Fact-check failed: ${check.summary}`];
+  }
   // FACT_REPAIR (src/factrepair.ts): one or two lines still wrong after the rewrite are mended without a model
   // and the mended script is checked again; only a clean second check saves the episode.
   // LONG_FACT_DISCIPLINE (src/longrepair.ts): a long ranking is mended on its structured draft, with the last resort
@@ -8246,6 +8251,11 @@ async function adjudicateRanking(
 interface LongRepairHooks {
   draft: () => import("./editorial/longform.ts").LongformScript;
   set: (d: import("./editorial/longform.ts").LongformScript) => void;
+  /**
+   * Mend before the first rewrite too: nothing but the fact-check is wrong with this draft. What the mend leaves must
+   * pass the same checks (`problemsOf` empty), and no sentence is cut whole yet; else the rewrite goes ahead.
+   */
+  early?: { problemsOf: (d: import("./editorial/longform.ts").LongformScript) => string[] };
 }
 
 const blockersOf = (c: { issues: Array<{ severity: string; quote: string; problem: string }> }) =>
@@ -8267,9 +8277,40 @@ async function repairLongRanking(
   const ctx = speakContext(longformToScript(start).say_as);
   const speak = (t: string) => speakable(t, ctx);
   const recheck = async (d: typeof start) => {
+    const style = long.early?.problemsOf(d) ?? [];
+    if (style.length) return { passed: false, left: [] as string[], summary: `style: ${style[0]}` };
     const c = await factCheckRanking(s.llm, longformToScript(d), factList);
     const left = blockersOf(c);
     return { passed: c.verdict !== "fail" && !left.length, left, summary: c.summary };
+  };
+  // After both: the writer rewords the blocked lines, up to three rounds, each checked again (src/longmend.ts).
+  const mend = async (at: typeof start, left: string[]): Promise<boolean> => {
+    let d = at;
+    for (let round = 1; round <= MEND_ROUNDS; round++) {
+      const next = await mendLongDraft(s.llm, d, left);
+      if (!next) {
+        await logEvent(s.db, ep.id, "fact_repair", { outcome: "mend_not_possible", long: true, round, blockers: left });
+        return false;
+      }
+      const r = await recheck(next);
+      await logEvent(s.db, ep.id, "fact_repair", {
+        outcome: r.passed ? "mended" : "mend_recheck_failed",
+        long: true,
+        round,
+        blockers: left,
+        left: r.left,
+        summary: r.summary,
+      });
+      if (r.passed) {
+        long.set(next);
+        log("info", "long fact-check blockers mended", { id: ep.id, round, lines: left.length });
+        return true;
+      }
+      if (!r.left.length) return false;
+      d = next;
+      left = r.left;
+    }
+    return false;
   };
   const first = repairLongform(start, blockers, speak);
   let from = start;
@@ -8304,6 +8345,7 @@ async function repairLongRanking(
       unrepaired: first.unrepaired,
     });
   }
+  if (long.early) return mend(from, open);
   // The last resort: cut the blocked sentences rather than lose the whole video (never past the 15% cap of the
   // draft as it stood before any repair).
   const baseWords = longWords(start);
@@ -8315,7 +8357,7 @@ async function repairLongRanking(
       blockers: open,
       unrepaired: last.unrepaired,
     });
-    return false;
+    return mend(from, open);
   }
   const r2 = await recheck(last.draft);
   await logEvent(s.db, ep.id, "fact_repair", {
@@ -8330,7 +8372,7 @@ async function repairLongRanking(
     id: ep.id,
     repairs: last.repairs.map((x) => `${x.kind}: ${x.quote}`),
   });
-  if (!r2.passed) return false;
+  if (!r2.passed) return r2.left.length ? mend(last.draft, r2.left) : false;
   long.set(last.draft);
   return true;
 }
@@ -8580,17 +8622,18 @@ async function stepScriptLongform(s: Services, ep: Episode): Promise<void> {
           named: preFeedback,
         });
     }
-    const problems = [
-      ...validateLongform(draft, rules, {
+    const problemsOf = (d: NonNullable<typeof draft>): string[] => [
+      ...validateLongform(d, rules, {
         argues: s.cfg.longArgues === "fix",
         openingCap: s.cfg.longArgues === "fix" || s.cfg.longOpeningContract === "fix",
       }),
-      ...writerTitleProblems(s.cfg, draft.youtube.title),
+      ...writerTitleProblems(s.cfg, d.youtube.title),
       // RANKING_STANCE (src/stance.ts): the ranking's title takes a side, and nothing past Part 2.
       ...(s.cfg.rankingStance
-        ? stanceProblems(draft.youtube.title).filter((p) => !writerTitleProblems(s.cfg, draft!.youtube.title).includes(p))
+        ? stanceProblems(d.youtube.title).filter((p) => !writerTitleProblems(s.cfg, d.youtube.title).includes(p))
         : []),
     ];
+    const problems = problemsOf(draft);
     const factual = await adjudicateRanking(
       s,
       ep,
@@ -8609,6 +8652,7 @@ async function stepScriptLongform(s: Services, ep: Episode): Promise<void> {
             set: (d) => {
               draft = d;
             },
+            ...(attempt === 0 && !problems.length ? { early: { problemsOf } } : {}),
           }
         : undefined,
     );

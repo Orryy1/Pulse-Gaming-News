@@ -16,5 +16,7 @@ if not exist venv\Scripts\activate.bat (
     exit /b 1
 )
 call venv\Scripts\activate.bat
+REM 3 Dec 2026: the server died in python311.dll partway through every long narration; this writes where to its log.
+set PYTHONFAULTHANDLER=1
 if not exist logs mkdir logs
 python -m uvicorn server:app --host 0.0.0.0 --port %PORT% --log-level info >> "logs\server_%PORT%.log" 2>&1

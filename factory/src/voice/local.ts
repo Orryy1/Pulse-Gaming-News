@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 // Client for the Codex local voice server (tts_server/, VoxCPM 2 + WhisperX
 // alignment, "Liam" voice) on this PC. It speaks the same /with-timestamps
 // contract as ElevenLabs, but VoxCPM is only stable for short takes on
@@ -12,7 +13,7 @@ import http from "node:http";
 import https from "node:https";
 import path from "node:path";
 import { FFMPEG } from "../lib/bin.ts";
-import { fetchWithTimeout, FatalError, log } from "../lib/util.ts";
+import { errorMessage, fetchWithTimeout, FatalError, log } from "../lib/util.ts";
 import {
   wordsFromAlignment,
   type Alignment,
@@ -27,6 +28,8 @@ export interface LocalVoiceOptions {
   baseUrl: string; // e.g. http://127.0.0.1:8765
   voiceId: string; // tts_server/voices.json key; Liam is TX3LPaxmHKxFdv7VOQHJ
   speakingRate: number;
+  /** How long to wait before asking a server that went away again (20 s). */
+  reconnectMs?: number;
   startScript?: string; // windows\start-liam.bat (or tts_server\start.bat), launched with the port if the server is down
   maxWordsPerTake?: number;
 }
@@ -284,6 +287,31 @@ async function longestSilence(file: string, until: number): Promise<number> {
   return max;
 }
 
+/** Liam's process has gone, not refused: the PC's relay starts it again on the next request. */
+export const CONNECTION_LOST = /socket hang up|ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|EHOSTUNREACH/;
+/** How many times one narration waits out a voice server that went away. */
+export const MAX_RECONNECTS = 6;
+const KEPT_TAKES_MS = 7 * 86_400_000;
+
+/** A finished take kept beside the narration until all of them are in, so a lost server costs one take, not all. */
+interface KeptTake {
+  alignment: Alignment;
+}
+
+const takeKey = (text: string, opts: LocalVoiceOptions, outPath: string) =>
+  createHash("sha1").update(JSON.stringify([path.basename(outPath), text, opts.voiceId, opts.speakingRate])).digest("hex").slice(0, 16);
+
+async function keptTake(dir: string, key: string): Promise<{ file: string; alignment: Alignment } | undefined> {
+  const file = path.join(dir, `kept_${key}.mp3`);
+  try {
+    const { alignment } = JSON.parse(await fs.readFile(path.join(dir, `kept_${key}.json`), "utf8")) as KeptTake;
+    if (!alignment?.characters?.length || !((await fs.stat(file)).size > 0)) return undefined;
+    return { file, alignment };
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Synthesises one take and keeps only the audio that the aligner matched to
  * the text. VoxCPM occasionally stalls for seconds mid-take or keeps talking
@@ -351,8 +379,57 @@ export async function synthesiseLocal(
   const files: string[] = [];
   const words: Word[] = [];
   let offset = 0;
+  // 3 Dec 2026: Liam's process crashed partway through every long narration (about twenty takes in), and each crash
+  // threw away every take made so far. A take made is kept until the narration is whole; a server that goes away is
+  // waited for and the narration goes on from there, in this run or the next.
+  let reconnects = 0;
+  const kept: string[] = [];
+  // Takes nobody came back for within a week go (another narration of this folder may still be waiting for its own).
+  // Then the mark of the take the last run stopped on.
+  const wanted = new Set(takes.map((t) => takeKey(t, opts, outPath)));
+  for (const f of await fs.readdir(dir)) {
+    const key = f.match(/^kept_([0-9a-f]+)\.(?:mp3|json)$/)?.[1];
+    if (!key || wanted.has(key)) continue;
+    const st = await fs.stat(path.join(dir, f)).catch(() => undefined);
+    if (st && Date.now() - st.mtimeMs > KEPT_TAKES_MS) await fs.rm(path.join(dir, f), { force: true });
+  }
+  const stuckFile = path.join(dir, "kept_stuck.txt");
+  const stuckBefore = await fs.readFile(stuckFile, "utf8").catch(() => "");
   for (const [i, take] of takes.entries()) {
-    const { file, alignment } = await synthTakeChecked(take, i, dir, opts);
+    const key = takeKey(take, opts, outPath);
+    let got = await keptTake(dir, key);
+    while (!got) {
+      try {
+        const made = await synthTakeChecked(take, i, dir, opts);
+        const file = path.join(dir, `kept_${key}.mp3`);
+        await fs.rename(made.file, file);
+        await fs.writeFile(path.join(dir, `kept_${key}.json`), JSON.stringify({ alignment: made.alignment } satisfies KeptTake));
+        got = { file, alignment: made.alignment };
+      } catch (err) {
+        if (!CONNECTION_LOST.test(errorMessage(err))) throw err;
+        if (++reconnects > MAX_RECONNECTS) {
+          // A server that is simply off says so here, and the video waits for it.
+          await ensureLocalVoice(opts);
+          // It is up, and the same take ended the last run too: the line is the trouble, so this is a fault, not a wait.
+          if (stuckBefore === key) {
+            await fs.rm(stuckFile, { force: true });
+            throw new Error(`local voice server dies on take ${i + 1} of ${takes.length}: "${take.slice(0, 80)}"`);
+          }
+          await fs.writeFile(stuckFile, key);
+          throw err;
+        }
+        log("warn", "local voice server went away; carrying on from this take", {
+          take: i,
+          of: takes.length,
+          reconnects,
+          error: errorMessage(err),
+        });
+        await new Promise((r) => setTimeout(r, opts.reconnectMs ?? 20_000));
+        await ensureLocalVoice(opts);
+      }
+    }
+    const { file, alignment } = got;
+    kept.push(key);
     files.push(file);
     const duration =
       (await decodedSeconds(file)) ||
@@ -366,6 +443,10 @@ export async function synthesiseLocal(
     offset += duration + GAP_SECONDS;
   }
   await stitch(files, outPath);
+  // Whole: a narration the checks send back is voiced afresh, never from these takes.
+  await fs.rm(stuckFile, { force: true });
+  for (const key of new Set(kept))
+    for (const ext of ["mp3", "json"]) await fs.rm(path.join(dir, `kept_${key}.${ext}`), { force: true });
   return {
     audioPath: outPath,
     words,

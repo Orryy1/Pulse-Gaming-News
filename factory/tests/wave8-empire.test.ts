@@ -174,7 +174,8 @@ test("wave8: sponsorKit renders Orr Media Network multi-channel bundles cleanly"
   assert.match(html, /@LodgeBetweenQuests/);
   assert.match(html, /orryy\.com/);
   assert.match(html, /Brand Safety/);
-  assert.ok(PERMANENT_LOCAL_SITES.includes("short.explainers"));
+  // Which explainers a Short gets is a judgement: not the 9B, since 3 Dec 2026 (tests/wave4-localfirst.test.ts).
+  assert.ok(!PERMANENT_LOCAL_SITES.includes("short.explainers"));
 });
 
 test("wave9: createLocalLlm routes creative sites to 27B model and cascades cleanly to 9B on HTTP 500", async () => {

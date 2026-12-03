@@ -43,3 +43,11 @@ Interim readings (not verdicts):
 
 - **1 and 2, decided 3 Dec (friend pass, expressive narration): failed.** Average viewed 56.6% (12 to 23 Nov) and 58.1% (24 Nov to 2 Dec) against 62.1%; subscribers per 1,000 about 0.29 against 0.37. FRIEND_PASS=documentary (off for Shorts). Narrator and tone kept, owner's choice.
 - **Started 3 Dec: no GTA search Shorts** (SEARCH_PER_DAY=0, SEARCH_PER_DAY_LAUNCH=0). Pass: median views a Short, 7-day readings, above 100 over 20 Shorts; judge 17 Dec.
+
+### 3 Dec 2026 (weekly cycle)
+
+- **1 and 2. Friend pass and expressive narration: failed, reverted** by this morning's daily review (numbers above). Checked on the Mac: FRIEND_PASS=documentary.
+- **4. Instagram 3 a day: passed, kept.** 47 Reels from 11 to 27 Nov, 72-hour median 152 against 143.5. Marginal: the 2 to 10 Nov 72-hour median was 148.
+- **5. Fandom and why (interim):** 0.21 subscribers per 1,000 Shorts views (5 on 24,356, published 12 to 30 Nov) against 0.8. Judge 10 Dec.
+- **Guardrail tripped, nothing started.** Median per Short 86 (26 Nov to 3 Dec, 23 Shorts) against 152 (19 to 25 Nov, 22); 72-hour medians on 30 Nov 100 against 210. GTA 6 Shorts read 39 (9) against 97 (13); the rest 392.5 (14) against 256 (9). Total views level (7,274 against 7,288 on public counts; the older week has had longer). The friend pass is the revert. GAME_DAY_CAP and the search stop are newer but cut the Shorts that cause the fall, so they stay on.
+- **Pip and the OPEN_MOTION split wait** for the guardrail to clear. OPEN_MOTION also needs a new reason: the 30 Nov retention model (154 Shorts) reads opening on moving footage as 16 points worse, against the still-picture finding of 18 points worse. The two must be reconciled before it is built.

@@ -14,6 +14,23 @@ The owner's goal, 4 Nov 2026: never miss a story, world-class videos in every fo
 
 Numbers: `/admin/channel-report?days=7` on the Mac, 11 Nov 21:00 (YouTube Analytics lags about 2 days, so 138 of 305 listed videos have rows) and `data/logs/alert_digest.md`.
 
+## Week to 3 Dec (weekly cycle)
+
+Public counts read 3 Dec 11:20; YouTube Analytics from Monday 30 Nov (28 days). The live channel report was not read this week (permission refused), so there is no fresh 7-day watch-hour or hold figure.
+
+| Measure | 26 Nov to 3 Dec | 19 to 25 Nov |
+| --- | --- | --- |
+| Shorts published (public) | 23 | 22 |
+| Views on them so far | 7,274 | 7,288 |
+| Median per Short | 86 | 152 |
+| GTA 6 Shorts, median (number) | 39 (9) | 97 (13) |
+| All other Shorts, median (number) | 392.5 (14) | 256 (9) |
+
+28 days to 30 Nov: YouTube Shorts 51,942 views, 13 subscribers (0.25 per 1,000), 140 comments; long videos 2,345 views on 5; Instagram 41,909; TikTok 93,236; Facebook 0. Channel: 57 subscribers (54 on 26 Nov, so about 0.4 a day against about 14 a day needed for 1,000). Long: Metal Gear ranked 881 views, GTA 5 list 10. Output also lost 11 Shorts to writer outages (30 Nov to 2 Dec) and long videos to a release check nothing could pass from 29 Nov.
+
+**Weakest:** (1) GTA 6 Shorts, median 39; (2) subscribers, 0.25 per 1,000 Shorts views; (3) long videos, two in seven days.
+**Wins:** (1) other Shorts up to a median of 392.5; (2) Silksong cherry clue 2,700, Call of Duty 4 1,300, Bloons TD 6 buy-wait-skip 1,100; (3) Metal Gear ranked 881, the best new long video since San Andreas.
+
 ## Week to 26 Nov (weekly cycle)
 
 YouTube, 19 to 26 Nov against 12 to 19 Nov (channel report on the Mac; Analytics lags about 2 days):

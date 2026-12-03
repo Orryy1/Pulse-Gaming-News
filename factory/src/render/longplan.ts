@@ -470,7 +470,7 @@ export function previewShot(
   const mine = previewWords(sentence);
   if (!mine.size) return undefined;
   const named = new Set(
-    [...sentence.matchAll(/(?<=[a-z0-9,;:'’"”)] +["“'‘(]?)[A-Z][A-Za-z0-9]+/g)].map((m) => m[0].toLowerCase()),
+    [...sentence.matchAll(/(?<=[A-Za-z0-9,;:'’"”)] +["“'‘(]?)[A-Z][A-Za-z0-9]+/g)].map((m) => m[0].toLowerCase()),
   );
   let best: { e: number; k: number; score: number } | undefined;
   for (const [e, list] of shows.entries())
@@ -1345,7 +1345,8 @@ export function buildLongPlan(input: LongPlanInput): LongPlan {
             clips,
             clipUsed,
             (k) => !atCap(k),
-            seg.kind === "take",
+            // A ranking's closing only: a documentary's own film is what its closing is about.
+            seg.kind === "take" && segments.some((x) => x.visual?.kind === "rank"),
           ),
         };
       });

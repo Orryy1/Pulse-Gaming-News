@@ -434,6 +434,7 @@ test("a closing line finds a chapter's shot by its names, never by an everyday l
   assert.equal(find("Play something good this week."), undefined);
   assert.equal(find("Something to think about."), undefined, "capitalised only for opening the sentence");
   assert.deepEqual(find("Back to Pandora tonight."), { type: "image", index: 0 });
+  assert.deepEqual(find("I still prefer DOOM Pandora."), { type: "image", index: 0 }, "a name after a name in capitals");
   assert.deepEqual(find("We could loot something together."), { type: "image", index: 0 }, "two shared words still do");
   // The opening is unchanged.
   assert.deepEqual(find("Play something good this week.", false), { type: "image", index: 0 });

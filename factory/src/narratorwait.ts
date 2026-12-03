@@ -13,6 +13,13 @@ const UNAVAILABLE =
   /^(?:ElevenLabs is not configured|ElevenLabs has -?\d+ characters left this month|ElevenLabs balance unknown\b.*|local voice server is not running at \S+(?: \(its start script only runs on Windows\))?|local voice server did not become ready within \d+ minutes)$/;
 
 /**
+ * The backup voice going away partway costs nothing but time, and its finished takes are kept (src/voice/local.ts), so
+ * it waits too, as long as no paid voice was reached (3 Dec 2026: three crashes of Liam ended two written videos).
+ */
+const LOCAL_LOST =
+  /^(?:socket hang up|(?:read|connect|write) E[A-Z]+\b.*|fetch failed \([A-Z_]+\)|local voice timed out: no answer within \d+ minutes)$/;
+
+/**
  * A step's failure that is only the lack of a voice (pure): every provider unavailable. narrate() folds every provider's
  * error into one line, so a take that failed partway, a refused key or a wrong server reads much the same; those go
  * through the ordinary three tries, or a fault after the narration was paid for would buy it again for days.
@@ -21,7 +28,10 @@ export function lacksNarrator(message: string): boolean {
   const m = message.match(/^no narrator available \((.*)\)$/s);
   if (!m) return false;
   const parts = m[1]!.split(/; (?=(?:elevenlabs|local): )/);
-  return parts.every((p) => UNAVAILABLE.test(p.replace(/^(?:elevenlabs|local): /, "").trim()));
+  return parts.every((p) => {
+    const why = p.replace(/^(?:elevenlabs|local): /, "").trim();
+    return UNAVAILABLE.test(why) || (p.startsWith("local: ") && LOCAL_LOST.test(why));
+  });
 }
 
 /** Since when an episode has waited, undefined when it has not. */

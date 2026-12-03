@@ -17,7 +17,8 @@ import { junkSourceReason } from "../src/assets/footagefirst.ts";
 import { retroRemasterChapters } from "../src/retrostep.ts";
 import { brollShotAtPlace, shotAtPlace } from "../src/sceneindex/lookup.ts";
 import { emptySceneIndex, type SceneIndex } from "../src/sceneindex/schema.ts";
-import { buildLongPlan } from "../src/render/longplan.ts";
+import { buildLongPlan, previewShot } from "../src/render/longplan.ts";
+import { bannerUntil } from "../src/render/outro.ts";
 import type { Segment } from "../src/render/timeline.ts";
 import {
   movingShare,
@@ -365,20 +366,89 @@ function timeline(n: number) {
   return { words, segments, duration: t + 6 };
 }
 
-test("strict sentence visuals never borrow the next sentence's footage or use generic B-roll as evidence", () => {
+test("strict sentence visuals never borrow the next sentence's footage, stock or another chapter's", () => {
   const { words, segments, duration } = timeline(2);
   const plan = buildLongPlan({
     segments, words, durationSeconds: duration, images: [],
     clips: [
       { durationSeconds: 6, beatIndex: 0, moment: 1 },
-      { durationSeconds: 6, beatIndex: 0 },
+      { durationSeconds: 6, beatIndex: 0, stock: true },
+      { durationSeconds: 6, beatIndex: 1 },
+      { durationSeconds: 6, beatIndex: 0, cutsceneMatch: { targetKey: "beat:0#m1", how: "caption" } },
+      { durationSeconds: 6, beatIndex: 0, role: "hook" },
     ],
-    variant: 0, momentCounts: [2], movingFirst: true, strictMomentVisuals: true,
+    variant: 0, momentCounts: [2], movingFirst: true, strictMomentVisuals: true, lastResort: true,
   });
   const cuts = plan.shots.filter(({ segment }) => segment === 1);
   assert.equal(cuts[0]?.media.type, "plate", "the first sentence has no matched visual");
   assert.ok(cuts.some(({ media }) => media.type === "clip" && media.index === 0));
-  assert.ok(cuts.every(({ media }) => media.type !== "clip" || media.index !== 1));
+  assert.ok(cuts.every(({ media }) => media.type !== "clip" || media.index === 0));
+});
+
+// 3 Dec 2026: the co-op ranking showed blank cards for 20 seconds of a chapter that had unplayed clips of its own game.
+test("strict sentence visuals: the chapter's own loose footage, then a still once more, come before a blank card", () => {
+  const { words, segments, duration } = timeline(8);
+  type More = { clips?: object[]; images?: object[]; cap?: number; off?: boolean; extra?: object };
+  const build = (more: More) =>
+    buildLongPlan({
+      segments, words, durationSeconds: duration,
+      images: (more.images ?? []) as never,
+      clips: (more.clips ?? []) as never,
+      variant: 0, momentCounts: [8], movingFirst: true, strictMomentVisuals: true, stillMaxShows: more.cap ?? 2, lastResort: !more.off, ...more.extra,
+    }).shots.filter(({ segment }) => segment === 1);
+  const types = (more: More) => new Set(build(more).map((x) => x.media.type));
+  const loose = Array.from({ length: 24 }, () => ({ durationSeconds: 6, beatIndex: 0 }));
+  assert.deepEqual([...types({})], ["plate"], "nothing at all: the card");
+  assert.deepEqual([...types({ clips: loose, off: true })], ["plate"], "the plan that measures the gaps shows them");
+  const filled = build({ clips: loose });
+  assert.ok(filled.every(({ media }) => media.type === "clip"), JSON.stringify(filled.map((x) => x.media.type)));
+  const played = filled.map(({ media }) => media.index);
+  assert.equal(new Set(played).size, played.length, "no clip twice");
+  // This chapter is the outro's too: two of its clips are kept for it.
+  assert.ok(!build({ clips: loose.slice(0, 3) }).some(({ media }) => media.type === "clip" && media.index > 0));
+  // Not under a line naming a real person.
+  assert.deepEqual([...types({ clips: loose, extra: { noStockOn: [Array(8).fill(true)] } })], ["plate"]);
+  // Nor one a reconstruction stages, or of a moment a later line's own clip shows.
+  const recon = build({ clips: loose, extra: { momentFillers: [Array.from({ length: 8 }, (_, k) => (k === 7 ? { family: "recon", data: { clip: 0, tags: [], hud: false, clipSeconds: 6, game: "x" } } : undefined))] } });
+  assert.ok(!recon.some(({ media }) => media.type === "clip" && media.index === 0));
+  const twin = build({
+    clips: [
+      { durationSeconds: 6, beatIndex: 0, span: { source: "v", from: 0, to: 6 } },
+      { durationSeconds: 6, beatIndex: 0, moment: 6, span: { source: "v", from: 3, to: 9 } },
+      ...loose,
+    ],
+  });
+  assert.ok(!twin.some(({ media }) => media.type === "clip" && media.index === 0));
+  assert.ok(twin.some(({ media }) => media.type === "clip" && media.index === 1), "the line keeps its own clip");
+  // A still comes back once, a minute later at the least; a guide's (cap 1) never.
+  const art = ["a", "b"].map((f) => ({ kind: "screenshot", aspect: 16 / 9, beatIndex: 0, file: f + ".jpg" }));
+  const shows = (more: More) => [0, 1].map((k) => build(more).filter(({ media }) => media.type === "image" && media.index === k).length);
+  assert.ok(shows({ images: art, cap: 2 }).every((n) => n <= 3));
+  assert.deepEqual(shows({ images: art, cap: 1 }), shows({ images: art, cap: 1, off: true }));
+});
+
+test("a closing line finds a chapter's shot by its names, never by an everyday long word", () => {
+  const images = [{ beatIndex: 0, moment: 0, kind: "screenshot" }, { beatIndex: 1, moment: 0, kind: "screenshot" }];
+  const shows = [["something to loot together in Pandora"], ["a pickaxe swinging in Hoxxes"]];
+  const find = (line: string, names = true) => previewShot(line, shows, new Set(), images, [], [], undefined, names);
+  assert.equal(find("Play something good this week."), undefined);
+  assert.equal(find("Something to think about."), undefined, "capitalised only for opening the sentence");
+  assert.deepEqual(find("Back to Pandora tonight."), { type: "image", index: 0 });
+  assert.deepEqual(find("I still prefer DOOM Pandora."), { type: "image", index: 0 }, "a name after a name in capitals");
+  assert.deepEqual(find("We could loot something together."), { type: "image", index: 0 }, "two shared words still do");
+  // The opening is unchanged.
+  assert.deepEqual(find("Play something good this week.", false), { type: "image", index: 0 });
+});
+
+test("the winner's banner goes when another entry's picture comes up", () => {
+  const shot = (start: number, media: object) => ({ start, end: start + 30, media: media as never });
+  const images = [{ beatIndex: 0 }, { beatIndex: 1 }, {}];
+  const clips = [{ beatIndex: 0 }, { beatIndex: 1 }];
+  const own = [shot(100, { type: "image", index: 1 }), shot(130, { type: "clip", index: 1 }), shot(160, { type: "plate", index: 0 }), shot(190, { type: "image", index: 2 })];
+  assert.equal(bannerUntil(own, images, clips, 1, 100), undefined);
+  assert.equal(bannerUntil([...own, shot(220, { type: "clip", index: 0 })], images, clips, 1, 100), 120);
+  assert.equal(bannerUntil([shot(0, { type: "image", index: 0 }), ...own], images, clips, 1, 100), undefined, "before the outro is no matter");
+  assert.equal(bannerUntil([shot(90, { type: "filler", index: 0, entry: 0 })], images, clips, 1, 100), 0);
 });
 
 test("LONG_MOVING_FIRST: unplayed footage comes before stills, and a still with footage to come is a brief accent", () => {

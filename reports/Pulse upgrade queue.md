@@ -904,3 +904,5 @@ When ElevenLabs is held back (balance below the job plus reserve; resets 4 Dec) 
 (3 Dec, engine) Half of item 48 done: CAPTION_PHRASES (phrase-break captions) merged. STILL OPEN from 48: OPEN_MOTION (first cut by 2.5 s) and no reused shots.
 102. SHORT_PARALLAX_SHARE=1 although its test missed the pass mark (see the 3 Dec verdict). Daily review: compare edge-fault retries and retention with stills drawn flat, and keep or set to 0.
 103. Proof renders from a git worktree fail on the PC (Remotion looks for its browser under the junctioned node_modules; ENOENT, 3 Dec). Pass browserExecutable in proof harnesses, or render on the Mac (~/PulseFactory/scratch/capphrase holds a code copy that can go).
+
+104. A narration check that matches almost none of its script (Half-Life ep_20261203_617090fe, 8% on 3 Dec) still goes ahead on its second failure (src/pipeline.ts, narration check). Find out whether that take was garbled or Whisper looped ("I am the only one who can be part of this world"), by hearing a few 20 s parts again, then stop the video when the parts agree it is garbled.

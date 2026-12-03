@@ -1,7 +1,7 @@
 @echo off
 title Pulse routine files (PC)
 rem One tap on the PC: every 10 minutes, fetch the pictures the Studio browser routines attach (A/B test
-rem thumbnails, community post pictures) from the factory on the Mac mini into C:\PulseFactory\routine-files.
+rem thumbnails, community post pictures) from the factory on the Mac mini into C:\PulseFactory\factory\data\routine-files (the routines' chats may upload from there).
 rem Safe to run again: it replaces the task and the script copy. Undo: schtasks /Delete /TN "Pulse routine files" /F
 setlocal
 set "DEST=%LOCALAPPDATA%\PulseRoutineFiles"

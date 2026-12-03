@@ -622,6 +622,13 @@ export interface Config {
    * gather picks it (src/qa/retry.ts, src/assets/screencache.ts). Off: those faults drop nothing, as before 14 Nov 2026.
    */
   qaAdSwap: boolean;
+  /**
+   * SHOT_MISFIT_PERSON (default on, a bug fix): a narrated shot the shot reviewer scored under 2 whose line is about a
+   * person the Short has a licensed photo of (named, or "he"/"she" with the name said elsewhere) shows that photo on the
+   * retry, instead of more game footage that cannot show a tweet or a sale (src/qa/retry.ts rebindMisfitsToPeople).
+   * 2-3 Dec 2026: the Minecraft why Short failed twice on "he went on Twitter and asked a corporation to buy that stake".
+   */
+  shotMisfitPerson: boolean;
   qaFlattenDepth: boolean; // QA_FLATTEN_DEPTH: an edge fault on a layered still renders it flat on the retry (src/qa/retry.ts)
   /**
    * CREDIT_SCRUB (default on): before a Short's fact check, a credit to an outlet or document the writer was not given
@@ -2321,6 +2328,7 @@ export function loadConfig(): Config {
     shortAdSafeGate: bool("SHORT_AD_SAFE_GATE", false),
     qaAdSwap: bool("QA_AD_SWAP", true),
     qaFlattenDepth: bool("QA_FLATTEN_DEPTH", true),
+    shotMisfitPerson: bool("SHOT_MISFIT_PERSON", true),
     creditScrub: bool("CREDIT_SCRUB", true),
     strandFrames: bool("STRAND_FRAMES", false),
     shortTitleGameFirst: bool("SHORT_TITLE_GAME_FIRST", false),

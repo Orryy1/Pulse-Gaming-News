@@ -1,12 +1,23 @@
 // A written long video waits for a narrator (2 Dec 2026). Two Cyberpunk documentaries were written the same day, each
 // failed three times because ElevenLabs was short and the PC's voice was off for Orryy's render, and nearly six hours of
 // Codex went on them. A script that only lacks a voice is kept, its tries unspent, and no new documentary is picked while
-// one waits. Shorts never wait: their slot is minutes away.
+// one waits.
+// 3 Dec 2026: Shorts wait too (SHORT_NARRATOR_WAIT_HOURS, 0 = off). With ElevenLabs spent and the PC's voice queued for
+// memory, each Short spent its three tries within the hour and was lost. A refilled slot could not be voiced either, so
+// a slot does not end the wait; the upload step already re-slots a late Short or holds stale news for the owner.
 import type { Db } from "./db.ts";
 
 /** How long a written long video waits: past it, it fails as before. The longest gap is a quiet weekend for the PC. */
 export const NARRATOR_WAIT_HOURS = 96;
 export const NARRATOR_RETRY_MINUTES = 30;
+export const SHORT_NARRATOR_RETRY_MINUTES = 15;
+/** Breaking news is not worth voicing much later than this. */
+export const BREAKING_NARRATOR_WAIT_HOURS = 3;
+
+/** How long a Short in this lane waits for a narrator (pure); 0 = it does not. */
+export function shortNarratorWaitHours(lane: string, setting: number): number {
+  return lane === "news_breaking" ? Math.min(setting, BREAKING_NARRATOR_WAIT_HOURS) : setting;
+}
 
 /** What each provider says when it has no voice to give, before anything is bought or rendered. */
 const UNAVAILABLE =

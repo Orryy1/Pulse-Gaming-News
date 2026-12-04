@@ -998,12 +998,12 @@ def _encode_mp3(audio: np.ndarray, sample_rate: int, target_format: str = "mp3_4
     target_sr = int(parts[1]) if len(parts) > 1 else 44_100
     bitrate = f"{parts[2]}k" if len(parts) > 2 else "128k"
 
-    # Resample if needed (linear is fine here, MP3 lossy compression dominates)
+    # Resample if needed. 4 Dec 2026: filtered (48 kHz VoxCPM 2 output to 44.1 kHz), not sample picking, which aliased.
     if sample_rate != target_sr:
-        ratio = target_sr / sample_rate
-        new_len = int(len(audio) * ratio)
-        idx = np.linspace(0, len(audio) - 1, new_len).astype(np.int64)
-        audio = audio[idx]
+        from math import gcd
+        from scipy.signal import resample_poly
+        g = gcd(int(target_sr), int(sample_rate))
+        audio = resample_poly(audio, int(target_sr) // g, int(sample_rate) // g).astype(np.float32)
 
     # Float32 [-1,1] -> int16
     audio_i16 = np.clip(audio, -1.0, 1.0)

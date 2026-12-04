@@ -20,6 +20,7 @@ artifacts. The pipeline-supplied speaking_rate is multiplied by BASE_SPEED
 """
 
 import logging
+import threading
 import os
 from pathlib import Path
 from typing import Optional
@@ -32,7 +33,7 @@ log = logging.getLogger("voxcpm")
 
 
 class VoxCPMEngine:
-    SAMPLE_RATE = 16_000  # VoxCPM 2 AudioVAE native output
+    SAMPLE_RATE = 16_000  # placeholder: load() sets the real output rate (48 kHz for VoxCPM 2)
 
     def __init__(
         self,
@@ -51,15 +52,20 @@ class VoxCPMEngine:
         self.inference_timesteps = int(inference_timesteps)
         self._model = None
         self._model_path = model_path or "openbmb/VoxCPM2"
-        # Multiplied with the per-call speaking_rate so the operator can set a
-        # global pace floor. VoxCPM 2 default voice ≈ 50 WPM, so 2.6x lands
-        # near 130 WPM (Pulse Gaming target). Sleep niches should set ~1.0-1.4.
-        self.base_speed = float(os.getenv("BASE_SPEED", "2.6"))
+        # Multiplied with the per-call speaking_rate. 4 Dec 2026: the old "50 WPM, use 2.6" was measured on audio
+        # labelled 16 kHz that was really 48 kHz (three times too slow); the clone's natural pace needs 1.0.
+        self.base_speed = float(os.getenv("BASE_SPEED", "1.0"))
+        self._load_lock = threading.Lock()
 
     def load(self):
-        """Lazy-load model on first synth call."""
+        """Lazy-load model on first synth call (one loader at a time, so prewarm and a first take never load twice)."""
         if self._model is not None:
             return
+        with self._load_lock:
+            if self._model is None:
+                self._load_locked()
+
+    def _load_locked(self):
 
         log.info(f"Loading VoxCPM 2 from {self._model_path} on {self.device}...")
         try:

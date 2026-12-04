@@ -100,10 +100,12 @@ class Aligner:
         """Linear resample to 16 kHz - good enough for forced alignment."""
         if src_sr == 16_000:
             return audio.astype(np.float32)
-        ratio = 16_000 / src_sr
-        new_len = int(len(audio) * ratio)
-        idx = np.linspace(0, len(audio) - 1, new_len).astype(np.int64)
-        return audio[idx].astype(np.float32)
+        # 4 Dec 2026: filtered resample. VoxCPM 2 gives 48 kHz; picking every third sample folded the top half of the
+        # spectrum into the band WhisperX aligns on.
+        from math import gcd
+        from scipy.signal import resample_poly
+        g = gcd(16_000, int(src_sr))
+        return resample_poly(audio, 16_000 // g, int(src_sr) // g).astype(np.float32)
 
     @staticmethod
     def _fallback_even(text: str, total_dur: float) -> Dict:

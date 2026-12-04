@@ -14,7 +14,7 @@
     "alias": "christopher",
     "channel": "sleepy-stories",
     "ref_voice_path": "voices/sleepy_christopher.wav",
-    "base_speed": 1.4,
+    "base_speed": 1.0,
     "cfg_value": 2.0,
     "inference_timesteps": 20,
     "notes": "Christopher \u2014 calm documentary narration, 85-95 WPM target. Needs 15-30s clean clone ref (not yet extracted)."

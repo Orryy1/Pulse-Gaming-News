@@ -1,8 +1,9 @@
 // Pulse apps, "PulseCalendar" (owner, 30 Oct 2026): a date the way a viewer meets one now. A Pulse OS phone
 // (./handset.tsx) rises, a finger taps Calendar on the home screen and the Pulse Calendar app opens on the
 // month the sentence names: a true month grid (the weekdays worked out from the real date, weeks from Sunday),
-// the day ringed when the source gives one, otherwise the month's title lit, and the event (the graphic's
-// secondary) dropping onto the day as a chip, then listed under the grid with the date as the source writes it.
+// the day ringed when the source gives one, otherwise the month's title lit with the event (the graphic's
+// secondary) dropping in as a chip; either way the event is listed under the grid with the date as the source
+// writes it.
 // The camera pushes in so the grid can be read. Only for dates from 2012 on (the era rule in ./apps.ts); an
 // older date gets the Pulse wall calendar of its period (./PulseCalendarPaper.tsx). Tagged ILLUSTRATION.
 import React from "react";
@@ -137,7 +138,7 @@ export const PulseCalendar: React.FC<GfxProps> = ({
   const monthName = MONTHS[date.month]!;
 
   // The beats: rise 0-18, tap Calendar 24, the app opens 32-48, push in 48-68, the day is ringed (or the
-  // title lit) 56-70, the event drops 70, the agenda row slides in 82: all landed by DRAWN_BY.
+  // title lit) 56-70, a month's event chip drops 70, the agenda row slides in 82: all landed by DRAWN_BY.
   const tapAt = 24;
   const rise = spring({
     frame,
@@ -165,30 +166,21 @@ export const PulseCalendar: React.FC<GfxProps> = ({
     config: { damping: 18, stiffness: 160, mass: 0.7 },
   });
 
-  // The ringed day's cell, and where its chip lands: under the day, or over it in the last two weeks.
+  // The ringed day's cell. A month without a day takes the event chip under its title.
   const idx = date.day !== undefined ? grid.lead + date.day - 1 : -1;
   const row = Math.floor(idx / 7);
   const cx = L.pad + (idx % 7) * L.cellW + L.cellW / 2;
   const cy = L.gridTop + row * L.cellH + L.cellH / 2;
   const chipW = Math.min(screen.w - 32, what.length * 15 + 44);
   const chipH = 54;
-  const above = date.day !== undefined && row >= grid.rows - 2;
-  const chipLeft =
-    date.day !== undefined
-      ? Math.max(16, Math.min(screen.w - 16 - chipW, cx - chipW / 2))
-      : 26;
-  const chipTop =
-    date.day !== undefined
-      ? above
-        ? cy - 30 - 14 - chipH
-        : cy + 30 + 14
-      : screen.status + 122;
+  const chipLeft = 26;
+  const chipTop = screen.status + 122;
   const ringR = 27;
   const ringC = 2 * Math.PI * ringR;
 
   // The camera pushes in x1.42 (as PhoneStory does), or as far as keeps the screen from its status bar to the
-  // agenda row inside the frame, about that region's middle; a day's number then reads at 37-40 px, the chip
-  // at 34-37.
+  // agenda row inside the frame, about that region's middle; a day's number then reads at 37-40 px, a month's
+  // chip at 34-37.
   const region = L.agendaTop + 96;
   const push = Math.min(1.42, 1040 / region);
   const scale = 1 + (push - 1) * zoom;
@@ -383,8 +375,9 @@ export const PulseCalendar: React.FC<GfxProps> = ({
               />
             </svg>
           )}
-          {/* The event chip drops from the top of the screen onto the day, a pointer to the day. */}
-          {what && frame >= 80 && (
+          {/* A month without a day: the event chip drops from the top of the screen under its title. A ringed day carries no chip: one sat over the next week's dates (4 Dec 2026, "Xbox arrival" over
+              19-22), and the agenda row under the grid already says what happened that day. */}
+          {what && date.day === undefined && frame >= 80 && (
             <div
               style={{
                 position: "absolute",
@@ -406,21 +399,6 @@ export const PulseCalendar: React.FC<GfxProps> = ({
                 opacity: interpolate(drop, [0, 0.3], [0, 1], clamp),
               }}
             >
-              {date.day !== undefined && (
-                <div
-                  style={{
-                    position: "absolute",
-                    left: cx - chipLeft - 11,
-                    [above ? "bottom" : "top"]: -10,
-                    width: 0,
-                    height: 0,
-                    borderLeft: "11px solid transparent",
-                    borderRight: "11px solid transparent",
-                    [above ? "borderTop" : "borderBottom"]:
-                      `11px solid ${COLOUR.amber}`,
-                  }}
-                />
-              )}
               {what}
             </div>
           )}

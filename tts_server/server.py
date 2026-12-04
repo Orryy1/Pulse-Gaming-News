@@ -942,6 +942,12 @@ def synth_tts(req: TTSRequest):
     return _synth("__default__", req)
 
 
+# 4 Dec 2026: FastAPI runs these sync endpoints on a thread pool, so the Mac's Shorts and long videos voiced at the
+# same time on one shared VoxCPM model. Overlapping takes came out as nonsense ("I am", "I love you" on repeat, 30 s
+# gaps) and sometimes crashed the process ("socket hang up" on the Mac). One take at a time; the others queue here.
+_synth_lock = threading.Lock()
+
+
 def _synth(voice_id: str, req: TTSRequest) -> TTSResponse:
     text = req.text.strip()
     if not text:
@@ -949,15 +955,16 @@ def _synth(voice_id: str, req: TTSRequest) -> TTSResponse:
 
     rate = (req.voice_settings.speaking_rate if req.voice_settings else None) or 1.0
 
-    engine = _get_engine(voice_id)
     alias = VOICES_MAP.get(voice_id, {}).get("alias", voice_id)
-    log.info(f"Synth [{alias}]: '{text[:60]}...' (rate={rate})")
+    with _synth_lock:
+        engine = _get_engine(voice_id)
+        log.info(f"Synth [{alias}]: '{text[:60]}...' (rate={rate})")
 
-    try:
-        audio_f32 = engine.synth(text, speaking_rate=rate, seed=req.seed)
-    except Exception as e:
-        log.exception("Synth failed")
-        raise HTTPException(500, f"Synth failed: {e}")
+        try:
+            audio_f32 = engine.synth(text, speaking_rate=rate, seed=req.seed)
+        except Exception as e:
+            log.exception("Synth failed")
+            raise HTTPException(500, f"Synth failed: {e}")
 
     sample_rate = engine.SAMPLE_RATE
 

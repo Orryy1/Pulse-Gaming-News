@@ -2,6 +2,10 @@
 
 Ranked list the weekly improvement task (Thursdays 11:00) works from. Top item first. Each entry says why, what to build and how we'll know it worked.
 
+## Done 4 Dec (engine): Steam refusals and the unlisted Half-Life 2 episodes (STEAM_LOOKUP_RETRY=20,60)
+
+Judge 11 Dec (improvement log). Still open: games with no Steam trailers (Half-Life, Blue Shift) still get stills only; YouTube search 429s and paused signed-in fetching also starve long chapters. Mention insets, game library and web game data still use the lookup without retries.
+
 ## Weekly ranking, 3 Dec (weekly cycle)
 
 Nothing started: the guardrail tripped (see Pulse experiments.md). Scout evidence is public counts picked by views, so treat it as leads.

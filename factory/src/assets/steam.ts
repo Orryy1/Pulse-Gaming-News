@@ -223,26 +223,101 @@ export function bestMatch(
   return bestScore >= 0.75 ? best : undefined;
 }
 
+/**
+ * Games whose own store page Steam's search no longer lists, though the page and its trailers still answer by id:
+ * Valve folded the Half-Life 2 episodes into Half-Life 2 (Half-Life ranking, 4 Dec 2026).
+ */
+const UNLISTED: Array<[name: string, id: number]> = [
+  ["Half-Life 2: Episode One", 380],
+  ["Half-Life 2: Episode Two", 420],
+];
+
+export interface SteamLookupOptions {
+  /** STEAM_LOOKUP_RETRY: the waits before asking Steam again after a refusal. Empty: one try, as before. */
+  retrySeconds?: number[];
+  fetch?: typeof fetchWithTimeout;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+/** After a lookup that stayed refused through every wait, later ones ask once for this long. */
+const COOL_OFF_MS = 5 * 60_000;
+let coolUntil = 0;
+/** However many lookups are refused, the whole process waits at most this long in any quarter of an hour. */
+const WAIT_BUDGET_MS = 5 * 60_000;
+const WAIT_WINDOW_MS = 15 * 60_000;
+let windowStart = 0;
+let waited = 0;
+
+/** A rate limit, a server fault or no answer: Steam has not said whether it has the game. */
+async function steamGet(url: string, o: SteamLookupOptions): Promise<Response> {
+  const get = o.fetch ?? fetchWithTimeout;
+  const now = o.now ?? Date.now;
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const waits = now() < coolUntil ? [] : (o.retrySeconds ?? []);
+  for (let i = 0; ; i++) {
+    let res: Response | undefined;
+    let fault: unknown;
+    try {
+      res = await get(url);
+    } catch (err) {
+      fault = err;
+    }
+    const refused = !res || res.status === 403 || res.status === 429 || res.status >= 500;
+    if (!refused) return res!;
+    const wait = waits[i];
+    if (wait === undefined) {
+      if (o.retrySeconds?.length) {
+        if (waits.length) coolUntil = now() + COOL_OFF_MS;
+        log("warn", "steam lookup refused", { url, status: res?.status, error: fault ? errorMessage(fault) : undefined });
+      }
+      if (!res) throw fault;
+      return res;
+    }
+    if (now() - windowStart >= WAIT_WINDOW_MS) {
+      windowStart = now();
+      waited = 0;
+    }
+    if (waited + wait * 1000 > WAIT_BUDGET_MS) {
+      log("warn", "steam lookup refused, no waiting time left", { url, status: res?.status });
+      if (!res) throw fault;
+      return res;
+    }
+    waited += wait * 1000;
+    await sleep(wait * 1000);
+  }
+}
+
 export async function findSteamApp(
   term: string,
+  o: SteamLookupOptions = {},
 ): Promise<SteamApp | undefined> {
   if (!term.trim()) return undefined;
-  const search = await fetchWithTimeout(
+  const search = await steamGet(
     `https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(term)}&cc=us&l=english`,
+    o,
   );
   if (!search.ok) return undefined;
-  const found = bestMatch(
-    term,
-    ((await search.json()) as { items?: StoreSearchItem[] }).items ?? [],
-  );
+  const asked = nameWords(term).join(" ");
+  const unlisted = o.retrySeconds?.length
+    ? UNLISTED.find(([name]) => nameWords(name).join(" ") === asked)
+    : undefined;
+  const found =
+    bestMatch(
+      term,
+      ((await search.json()) as { items?: StoreSearchItem[] }).items ?? [],
+    ) ?? (unlisted ? { id: unlisted[1], name: unlisted[0] } : undefined);
   if (!found) return undefined;
-  const res = await fetchWithTimeout(
+  const res = await steamGet(
     `https://store.steampowered.com/api/appdetails?appids=${found.id}&cc=us&l=english`,
+    o,
   );
   const details = res.ok
     ? (((await res.json()) as Record<string, any>)[String(found.id)]?.data ??
       {})
     : {};
+  // A page asked for by its id has to name the game itself: Steam's search did not vouch for it.
+  if (unlisted && found.id === unlisted[1] && !sameGame(term, String(details.name ?? ""))) return undefined;
   return { appId: found.id, name: details.name ?? found.name, details };
 }
 

@@ -309,6 +309,8 @@ export interface Config {
   maxProducing: number; // episodes allowed mid-production at once (waiting ones never block)
   /** WHY_SLOT_SEAT: a Why slot that is due may start one Short past maxProducing (src/whyseat.ts). */
   whySlotSeat: boolean;
+  /** SAME_STORY_GUARD (src/samestory.ts): an approved Short whose story is already going out is dropped before upload. */
+  sameStoryGuard: boolean;
   /** LONG_RESLOT: a long video finished over LONG_RESLOT_GRACE_HOURS after its slot publishes when its planned hour next comes round; slot_at is unchanged (src/longreslot.ts). */
   longReslot: boolean;
   longReslotGraceHours: number;
@@ -2066,6 +2068,7 @@ export function loadConfig(): Config {
     slotGraceMinutes: int("SLOT_GRACE_MINUTES", 30),
     maxProducing: int("MAX_PRODUCING", 2),
     whySlotSeat: bool("WHY_SLOT_SEAT", true),
+    sameStoryGuard: bool("SAME_STORY_GUARD", true),
     longReslot: bool("LONG_RESLOT", true),
     longReslotGraceHours: int("LONG_RESLOT_GRACE_HOURS", 3),
     minUploadGapMinutes: int("MIN_UPLOAD_GAP_MINUTES", 60),

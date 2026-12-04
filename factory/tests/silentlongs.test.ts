@@ -11,7 +11,7 @@ import {
   type Services,
 } from "../src/pipeline.ts";
 import type { Llm } from "../src/editorial/llm.ts";
-import { longUnfinished } from "../src/narratorwait.ts";
+import { failedChecks, longUnfinished } from "../src/narratorwait.ts";
 import { testDb, tmpDir, testConfig } from "./helpers.ts";
 
 const PLAN = {
@@ -205,5 +205,21 @@ test("no ranking is begun while a written long video is unfinished; a stuck, pub
   }
   await put("failed", "2026-11-19T12:00:00Z");
   assert.ok(await maybeSelectLongform(s));
+  await db.close();
+});
+
+// 4 Dec 2026: a ranking brought back after the backup voice garbled it three times must not go out on its next bad take.
+test("a narration's earlier bad takes don't count once it is brought back", async () => {
+  const { db } = await rig(["sat"], "2026-11-20T12:00:00Z");
+  await db.query("INSERT INTO episodes (id, story_hash, status, story_json, lane) VALUES ('ep_hl', 'h_hl', 'scripted', '{}', 'longform')");
+  const put = (kind: string, detail: object, at: string) =>
+    db.query("INSERT INTO events (episode_id, kind, detail, created_at) VALUES ('ep_hl', $1, $2, $3)", [kind, JSON.stringify(detail), at]);
+  for (const at of ["2026-11-19T01:00:00Z", "2026-11-19T02:00:00Z"]) await put("narration_check", { ok: false }, at);
+  await put("narration_check", { ok: true }, "2026-11-19T02:30:00Z");
+  assert.equal(await failedChecks(db, "ep_hl"), 2);
+  await put("retried", { revoice: true }, "2026-11-19T03:00:00Z");
+  assert.equal(await failedChecks(db, "ep_hl"), 0);
+  await put("narration_check", { ok: false }, "2026-11-19T04:00:00Z");
+  assert.equal(await failedChecks(db, "ep_hl"), 1);
   await db.close();
 });

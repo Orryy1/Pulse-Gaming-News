@@ -1,4 +1,5 @@
 import { lacksNarrator } from "./narratorwait.ts";
+import { sentencesOf } from "./editorial/longform.ts";
 
 /**
  * Which episodes /admin/retry?rewrite=1 writes again from their stored topic (src/server.ts). Pure, so it is tested
@@ -81,4 +82,75 @@ export function revoiceRetry(ep: RevoiceCandidate): boolean {
     ep.script_json != null &&
     (lacksNarrator(ep.last_error ?? "") || BAD_TAKES.test(ep.last_error ?? ""))
   );
+}
+
+/**
+ * /admin/edit (src/server.ts): a long video's written script corrected line by line before it is voiced (4 Dec 2026:
+ * the Cyberpunk 2077 documentary read in full had an unanswered question, two empty "case" lines and a description
+ * promising a chapter it no longer had; writing it again would cost hours and bring new faults).
+ * - Only a script /admin/retry can then voice as written (revoiceRetry): failed, never voiced, never uploaded. A
+ *   "scripted" one may be in the voice step, which writes its own copy back, so it is never edited.
+ * - Edits apply one after another, each found exactly once (as written, no unescaping) in the script as it stands.
+ * - Each edit keeps its string's sentence count, so every sentence outside it keeps its place and its picture.
+ * - Nothing is emptied, and on-screen words (a moment's emphasis, a card's main line) the edited text spoke stay spoken.
+ * Pure.
+ */
+export function scriptEdit(
+  ep: RevoiceCandidate & { youtube_video_id?: string | null },
+  edits: unknown,
+): { ok: true; script: unknown } | { ok: false; why: string } {
+  if (ep.lane !== "longform") return { ok: false, why: "only a long video's script is edited here" };
+  if (!revoiceRetry(ep) || ep.youtube_video_id)
+    return { ok: false, why: "only a failed long video waiting to be voiced as written can be edited" };
+  if (
+    !Array.isArray(edits) ||
+    !edits.length ||
+    edits.some((e) => typeof e?.find !== "string" || typeof e?.replace !== "string" || e.find.trim().length < 8)
+  )
+    return { ok: false, why: "edits must be a list of { find, replace } with a find of 8 characters or more" };
+  const shown = new Set<string>();
+  const cards = (v: unknown): void => {
+    if (Array.isArray(v)) v.forEach(cards);
+    else if (v && typeof v === "object") {
+      const o = v as Record<string, unknown>;
+      if (typeof o.emphasis === "string" && o.emphasis.trim().length > 2) shown.add(o.emphasis.trim());
+      const g = o.graphic as { primary?: unknown } | undefined;
+      if (typeof g?.primary === "string" && g.primary.trim().length > 2) shown.add(g.primary.trim());
+      Object.values(o).forEach(cards);
+    }
+  };
+  cards(ep.script_json);
+  let script: unknown = ep.script_json;
+  for (const e of edits as Array<{ find: string; replace: string }>) {
+    const n = stringsOf(script).reduce((sum, x) => sum + (x.split(e.find).length - 1), 0);
+    if (n !== 1) return { ok: false, why: `"${e.find.slice(0, 60)}" appears ${n} times, not once` };
+    let was = "";
+    let now = "";
+    const walk = (v: unknown): unknown => {
+      if (typeof v === "string") {
+        if (!v.includes(e.find)) return v;
+        was = v;
+        now = v.split(e.find).join(e.replace);
+        return now;
+      }
+      if (Array.isArray(v)) return v.map(walk);
+      if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+      return v;
+    };
+    script = walk(script);
+    if (was.trim() && !now.trim()) return { ok: false, why: `a line would be emptied: "${was.slice(0, 60)}"` };
+    if (sentencesOf(was).length !== sentencesOf(now).length)
+      return { ok: false, why: `a sentence count would change, so its pictures would slip: "${e.replace.slice(0, 80)}"` };
+    const lost = [...shown].find((t) => was.includes(t) && !now.includes(t));
+    if (lost) return { ok: false, why: `"${lost}" is on screen with this line and would no longer be spoken` };
+  }
+  return { ok: true, script };
+}
+
+/** Every string in a script, in order. */
+function stringsOf(v: unknown, out: string[] = []): string[] {
+  if (typeof v === "string") out.push(v);
+  else if (Array.isArray(v)) v.forEach((x) => stringsOf(x, out));
+  else if (v && typeof v === "object") Object.values(v).forEach((x) => stringsOf(x, out));
+  return out;
 }

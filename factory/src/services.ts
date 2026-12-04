@@ -590,6 +590,8 @@ export function createServices(db: Db, cfg: Config): Services {
         scope,
         fillSeconds: fill?.seconds,
         textCheck: fill?.textCheck,
+        // LONG_HARVEST: a long video's chapter cuts its trailers end to end, shown whole (no Short edge check).
+        ...(fill?.harvest ? { harvest: fill.harvest, edgeText: false } : {}),
       }),
     trailerFrames: (trailer, dir, gameTitle, count, textCheck) =>
       trailerFrames({ episodeDir: dir, gameTitle, ytdlp: cfg.ytdlpPath }, trailer, count, textCheck),

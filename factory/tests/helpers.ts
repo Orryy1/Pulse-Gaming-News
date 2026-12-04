@@ -861,6 +861,12 @@ export function testConfig(
     longStillMaxShows: 2,
     longMinMovingShare: 0.5,
     longEntryClipTargets: 24,
+    // LONG_HARVEST_FACTOR, LONG_MOVING_FILL and LONG_MOVING_MIN are off here: their own tests turn them on.
+    longHarvestFactor: 0,
+    longHarvestClipSeconds: 8,
+    longMovingFill: false,
+    longMovingMin: 0,
+    longMovingRounds: 2,
     steamEditions: true,
     storeTrailers: false,
     storeTrailersStores: ["playstation", "xbox", "epic", "nintendo"],

@@ -871,6 +871,33 @@ export function dropShuffles(issues: NarrationIssue[]): NarrationIssue[] {
 
 /** This many words the script never had are worth a second listen; fewer is Whisper splitting a word. */
 export const UNSCRIPTED_WORDS = 3;
+
+/**
+ * Faults heard again at the same place in the next take, marked confirmed (4 Dec 2026: the Iron Man disc Short went out
+ * with "collect" spoken before "Disc collectors" in both takes, once as "Disc" heard as "collect. This", once as an
+ * extra "collect."; one word was too short for the relisten above). An extra word (nothing meant there) of four letters
+ * or more, heard in the previous take's fault within `windowS` seconds, is the voice's own. A word heard in place of
+ * one meant never is: Whisper mishears the same name the same way every take. Pure.
+ */
+export function heardAgain(
+  now: readonly NarrationIssue[],
+  before: readonly NarrationIssue[],
+  windowS = 2.5,
+): NarrationIssue[] {
+  const extra = (x: NarrationIssue) => {
+    const meant = new Set(x.meant.split(/s+/).flatMap(tokens));
+    return x.heard
+      .split(/s+/)
+      .flatMap(tokens)
+      .filter((t) => t.length >= 4 && !meant.has(t));
+  };
+  return now.map((x) => {
+    if (x.confirmed || x.meant.trim()) return x;
+    const mine = extra(x);
+    const again = mine.length > 0 && before.some((b) => Math.abs(b.at - x.at) <= windowS && extra(b).some((t) => mine.includes(t)));
+    return again ? { ...x, confirmed: true } : x;
+  });
+}
 /** No voice speaks faster: a line with less audio left than this needs was never said. */
 export const MAX_WORDS_PER_SECOND = 7;
 

@@ -77,6 +77,20 @@ export async function longUnfinished(db: Db, now: Date): Promise<string | undefi
 }
 
 /** Takes of this episode the narration check found fault with, since it was last brought back by hand. */
+/** The faults of the failed narration check before the latest one, since the last retry (src/qa/narration.ts heardAgain). */
+export async function earlierFaults(db: Db, id: string): Promise<Array<{ at: number; meant: string; heard: string }>> {
+  const rows = await db.query<{ issues: unknown }>(
+    `SELECT detail->'issues' AS issues FROM events WHERE episode_id = $1 AND kind = 'narration_check' AND detail->>'ok' = 'false'
+       AND created_at > COALESCE((SELECT max(created_at) FROM events WHERE episode_id = $1 AND kind = 'retried'), '-infinity')
+     ORDER BY created_at DESC, id DESC LIMIT 2`,
+    [id],
+  );
+  const issues = rows[1]?.issues;
+  return Array.isArray(issues)
+    ? issues.filter((x) => typeof x?.at === "number" && typeof x?.heard === "string").map((x) => ({ at: x.at, meant: String(x.meant ?? ""), heard: x.heard }))
+    : [];
+}
+
 export async function failedChecks(db: Db, id: string): Promise<number> {
   const [row] = await db.query<{ n: string | number }>(
     `SELECT count(*) AS n FROM events WHERE episode_id = $1 AND kind = 'narration_check' AND detail->>'ok' = 'false'

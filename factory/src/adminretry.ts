@@ -56,7 +56,8 @@ export const REWRITE_CLEARED_COLUMNS = [
 ] as const;
 
 /**
- * A written long video that failed only because no narrator was free (3 Dec 2026: the Cyberpunk 2077 documentary
+ * A written long video that failed only because no narrator was free, or whose takes came out wrong (4 Dec 2026: the
+ * Half-Life ranking ep_20261203_617090fe, garbled three times by the backup voice's overlapping takes) (3 Dec 2026: the Cyberpunk 2077 documentary
  * ep_20261202_c59c3b05 failed three times on 2 Dec while ElevenLabs was short and the PC's voice gave way to an Orryy
  * render, before src/narratorwait.ts kept such scripts waiting). /admin/retry puts it back to "scripted" with its
  * script and slot, so it is voiced as written rather than written again. Pure.
@@ -69,12 +70,15 @@ export interface RevoiceCandidate {
   last_error: string | null;
 }
 
+/** The narration itself came out wrong (src/pipeline.ts): the words are sound, so they are voiced again, not written again. */
+const BAD_TAKES = /^narration check failed/;
+
 export function revoiceRetry(ep: RevoiceCandidate): boolean {
   return (
     ep.status === "failed" &&
     ep.lane === "longform" &&
     !ep.assets_json?.audio &&
     ep.script_json != null &&
-    lacksNarrator(ep.last_error ?? "")
+    (lacksNarrator(ep.last_error ?? "") || BAD_TAKES.test(ep.last_error ?? ""))
   );
 }

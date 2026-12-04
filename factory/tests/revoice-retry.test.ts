@@ -19,3 +19,11 @@ test("anything else is not", () => {
   assert.equal(revoiceRetry({ ...base, last_error: "no narrator available (elevenlabs: 401 Unauthorized)" }), false);
   assert.equal(revoiceRetry({ ...base, last_error: null }), false);
 });
+
+// 4 Dec 2026: the Half-Life ranking, garbled three times by the backup voice.
+test("so is one whose takes came out wrong", () => {
+  const last_error = 'narration check failed, voicing again: 0:00 "Nine games" came out as "I am the only"';
+  assert.equal(revoiceRetry({ ...base, last_error }), true);
+  assert.equal(revoiceRetry({ ...base, last_error, lane: "why" }), false);
+  assert.equal(revoiceRetry({ ...base, last_error: "the script failed: narration check failed" }), false);
+});

@@ -427,7 +427,7 @@ export function createServices(db: Db, cfg: Config): Services {
           },
         },
       ),
-    findGame: findSteamApp,
+    findGame: (term) => findSteamApp(term, { retrySeconds: cfg.steamLookupRetry }),
     gameFacts: steamFacts,
     fetchArt: (app, dir, maxScreens) => fetchSteamArt(app, dir, maxScreens),
     // Commons, then Openverse (Flickr and other archives) and Pixabay photos when switched on, interleaved; a slow

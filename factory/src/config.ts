@@ -1875,6 +1875,13 @@ export interface Config {
    */
   steamEditions: boolean;
   /**
+   * STEAM_LOOKUP_RETRY: seconds to wait before asking Steam's store again when it refuses (403, 429, a server fault),
+   * e.g. "20,60". Without it a refusal read as "not on Steam" and the game lost its trailers and screenshots
+   * (Half-Life 2 chapter, 4 Dec 2026, a long video stopped on the empty slate). Also finds the pages Steam's search
+   * no longer lists (the Half-Life 2 episodes). Empty (the default): off.
+   */
+  steamLookupRetry?: number[];
+  /**
    * STORE_TRAILERS: official trailers straight from the platform stores' own public product data and CDNs (Microsoft
    * Store, PlayStation, Epic Games Store, Nintendo eShop), for games not on Steam or short of Steam footage, after the
    * game library and before any YouTube search (src/assets/storetrailers.ts). Polite by construction: robots.txt, an
@@ -2951,6 +2958,11 @@ export function loadConfig(): Config {
     longMinMovingShare: Math.min(0.9, Math.max(0, Number(str("LONG_MIN_MOVING_SHARE", "0.5")) || 0)),
     longEntryClipTargets: Math.min(40, Math.max(1, int("LONG_ENTRY_CLIP_TARGETS", 24))),
     steamEditions: bool("STEAM_EDITIONS", true),
+    steamLookupRetry: str("STEAM_LOOKUP_RETRY", "")
+      .split(",")
+      .map(Number)
+      .filter((n) => n > 0 && n <= 120)
+      .slice(0, 3),
     storeTrailers: bool("STORE_TRAILERS", false),
     storeTrailersStores: str("STORE_TRAILERS_STORES", "playstation,xbox,epic,nintendo")
       .split(",")

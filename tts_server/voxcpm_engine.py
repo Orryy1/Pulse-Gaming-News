@@ -75,7 +75,11 @@ class VoxCPMEngine:
                 device=self.device,
                 load_denoiser=load_denoiser,
             )
-            log.info(f"VoxCPM 2 loaded (load_denoiser={load_denoiser}).")
+            # 4 Dec 2026: VoxCPM 2 decodes at 48 kHz (audio_vae out_sample_rate), not the 16 kHz it encodes at.
+            # Labelled 16 kHz, every take played three times too slow and low: the Mac's narration check heard
+            # "I am" and "I love you" on repeat, and base_speed had been raised to hide the slowness.
+            self.SAMPLE_RATE = int(getattr(self._model.tts_model, "sample_rate", self.SAMPLE_RATE))
+            log.info(f"VoxCPM 2 loaded (load_denoiser={load_denoiser}, output {self.SAMPLE_RATE} Hz).")
         except ImportError as e:
             raise RuntimeError(
                 "voxcpm package not installed. Run setup.bat first.\n"

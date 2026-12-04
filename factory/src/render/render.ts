@@ -19,7 +19,7 @@ import {
 } from "@remotion/renderer";
 import type { ShortProps } from "./props.ts";
 import { unloadLocalVision } from "../assets/localvision.ts";
-import { log } from "../lib/util.ts";
+import { errorMessage, log } from "../lib/util.ts";
 import { PcTurnTimeout } from "../pcschedule.ts";
 import { leaseStrict, loadOrch, NoOrchestrator } from "../lib/orch.ts";
 import type { LongProps } from "./Long.tsx";
@@ -330,6 +330,27 @@ async function withPcTurn<T>(
   }
 }
 
+/**
+ * A render whose browser page crashed is drawn again, whole, in REMOTION_BROWSER_FALLBACK (another Chrome). 4 Dec 2026:
+ * Chrome 157 aborts inside V8 (JSObject::MigrateToMap) on some videos, on every try: one lost on 1 Dec, the co-op
+ * ranking 13 minutes into its render. Remotion's own build draws limited-range frames, a stock Chrome full-range ones;
+ * bt709 makes both masters the same range.
+ */
+export async function withSpareBrowser(
+  first: () => Promise<void>,
+  again: (spare: { browserExecutable: string; colorSpace: "bt709" }) => Promise<void>,
+  o: { job: string; using?: string | null; fallback?: string },
+): Promise<void> {
+  try {
+    await first();
+  } catch (err) {
+    const spare = o.fallback ?? process.env.REMOTION_BROWSER_FALLBACK?.trim();
+    if (!spare || spare === o.using || !/page crashed/i.test(errorMessage(err)) || !fs.existsSync(spare)) throw err;
+    log("warn", "the render's browser crashed; drawing it again in the spare browser", { job: o.job });
+    await again({ browserExecutable: spare, colorSpace: "bt709" });
+  }
+}
+
 /** renderMedia inside a PC turn; the frame cache is sized from the memory free once the turn starts. */
 export async function renderWithTurn(
   job: string,
@@ -346,8 +367,11 @@ export async function renderWithTurn(
       rendersActive++;
       try {
         const all = { ...(await renderMemory(granted)), ...options };
-        if (chunks) await renderMediaChunked(all, chunks);
-        else await renderMediaWatched(all);
+        await withSpareBrowser(
+          () => (chunks ? renderMediaChunked(all, chunks) : renderMediaWatched(all)),
+          (spare) => renderMediaWatched({ ...all, ...spare }),
+          { job, using: all.browserExecutable },
+        );
       } finally {
         rendersActive--;
       }

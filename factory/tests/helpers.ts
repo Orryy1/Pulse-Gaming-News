@@ -406,6 +406,7 @@ export function testConfig(
     slotGraceMinutes: 30,
     maxProducing: 2,
     whySlotSeat: false,
+    sameStoryGuard: false,
     longReslot: false,
     longReslotGraceHours: 3,
     minUploadGapMinutes: 0,

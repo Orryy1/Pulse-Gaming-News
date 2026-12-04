@@ -971,6 +971,7 @@ import {
   twinFooter,
   twinNarration,
 } from "./editorial/twin.ts";
+import { sameStoryGoingOut, type StoryCopy } from "./samestory.ts";
 import {
   captionable,
   gameplayScript,
@@ -18020,6 +18021,58 @@ export async function settlePremakeRefreshes(s: Services): Promise<number> {
   return n;
 }
 
+const NOT_SAME_STORY_LANES = new Set(["longform", "gameplay", "twin"]);
+
+/** Rejects an approved Short when the same story already went out or is going out first (src/samestory.ts). */
+async function droppedAsSameStory(s: Services, ep: Episode): Promise<boolean> {
+  const now = s.now();
+  // An approved copy counts only if it will really upload soon: a spare waiting without a slot, or a premade held
+  // days before its slot, is not going out and must not block a copy that is.
+  const rows = await s.db.query<StoryCopy>(
+    `SELECT id, COALESCE(script_json->'youtube'->>'title', '') AS title,
+            COALESCE(script_json->>'headline', story_json->>'headline', '') AS headline,
+            status, youtube_video_id, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at
+       FROM episodes
+      WHERE id <> $1 AND lane NOT IN ('longform','gameplay','twin')
+        AND (created_at > $2::timestamptz - interval '4 days' OR COALESCE(publish_at, updated_at) > $2::timestamptz - interval '4 days')
+        AND (status IN ('uploading','uploaded','published') OR youtube_video_id IS NOT NULL
+             OR (status = 'approved'
+                 AND NOT (story_json->>'spare' = 'true' AND slot_at IS NULL)
+                 AND NOT (story_json->>'premade' = 'true' AND slot_at > $2::timestamptz + make_interval(hours => $3))))`,
+    [ep.id, now, s.cfg.runPremakeUploadHours],
+  );
+  const me = (
+    await s.db.query<{ created_at: string }>(
+      `SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at FROM episodes WHERE id = $1`,
+      [ep.id],
+    )
+  )[0];
+  if (!me) return false;
+  const twin = sameStoryGoingOut(
+    {
+      id: ep.id,
+      title: ep.script_json?.youtube?.title ?? "",
+      headline: ep.script_json?.headline ?? ep.story_json.headline ?? "",
+      created_at: me.created_at,
+    },
+    rows,
+  );
+  if (!twin) return false;
+  const where = twin.youtube_video_id
+    ? `on YouTube as ${twin.youtube_video_id}`
+    : twin.status === "approved"
+      ? "approved to go out first"
+      : `${twin.status} to YouTube`;
+  const why = `the same story as ${twin.id} ("${twin.title || twin.headline}"), ${where}`;
+  if (!(await transition(s.db, ep.id, "approved", "rejected", { last_error: `not uploaded: ${why}` }))) return false;
+  await markSeen(s.db, ep.story_hash, ep.story_json.headline, "rejected", why);
+  await logEvent(s.db, ep.id, "same_story_dropped", { twin: twin.id, title: twin.title });
+  await s
+    .notify({ level: "info", content: `Not uploaded, a second copy of a story already going out: "${ep.story_json.headline}" (${why}).` })
+    .catch(() => undefined);
+  return true;
+}
+
 async function stepApproved(s: Services, ep: Episode): Promise<void> {
   // A spare from the launch run waits, approved and checked, until a slot would go out empty (fillSpareGaps).
   if (ep.story_json.spare && !ep.slot_at) {
@@ -18046,6 +18099,9 @@ async function stepApproved(s: Services, ep: Episode): Promise<void> {
       return;
     }
   }
+  // SAME_STORY_GUARD (src/samestory.ts): a Short whose story is already going out is dropped here, before YouTube
+  // (4 Dec 2026: the Halo studio story went out twice, an hour apart).
+  if (s.cfg.sameStoryGuard && !NOT_SAME_STORY_LANES.has(ep.lane) && (await droppedAsSameStory(s, ep))) return;
   // A gameplay Short takes the first free gameplay slot, clear of everything already scheduled.
   if (ep.lane === "gameplay" && !ep.slot_at) {
     const rows = await s.db.query<{ at: string; lane: string }>(

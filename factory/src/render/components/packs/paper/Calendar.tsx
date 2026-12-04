@@ -101,6 +101,18 @@ export function fitsCalendar(g: MomentGraphic): boolean {
   return d.month !== undefined || Boolean(d.year);
 }
 
+/** The frame the caption is fully written by at full pace. */
+const WRITTEN_BY = 58;
+/**
+ * How fast the pad builds for a moment of `len` frames: 1 when the caption is written with a beat to spare before
+ * the fade and the check's still, faster for a short sentence (4 Dec 2026: a 2.3 s Valheim date still showed
+ * "Steam ear" when its moment ended). Never under 0.4; a moment that short is shown as fast as the pad can go.
+ */
+export function calendarPace(len: number, showFor: number): number {
+  const room = Math.min(showFor - 14, len - 24) - 6;
+  return Math.min(1, Math.max(0.4, room / WRITTEN_BY));
+}
+
 const PAGE_W = 600;
 const PAGE_H = 610;
 const BAND = 132;
@@ -247,8 +259,10 @@ export function tornPages(
 }
 
 export const Calendar: React.FC<GfxProps> = ({ g, len, bg, variant = 0 }) => {
-  const { frame, fps, showFor, dim, visible } = useStage(len, 180);
+  const { frame: real, fps, showFor, dim, visible } = useStage(len, 180);
   if (!visible || !fitsCalendar(g)) return null;
+  // The build runs on its own clock, sped up for a short moment; the fade-out stays on the moment's own.
+  const frame = real / calendarPace(len, showFor);
   const d = parseDate(g.primary);
   const label = clean(g.secondary);
   const seed = 5 + variant * 3;
@@ -280,7 +294,7 @@ export const Calendar: React.FC<GfxProps> = ({ g, len, bg, variant = 0 }) => {
 
   const torn = tornPages(d);
   const enter = spring({ frame, fps, config: SPRING.ENTER });
-  const out = interpolate(frame, [showFor - 14, showFor], [0, 1], {
+  const out = interpolate(real, [showFor - 14, showFor], [0, 1], {
     ...clamp,
     easing: Easing.in(Easing.quad),
   });
@@ -295,7 +309,7 @@ export const Calendar: React.FC<GfxProps> = ({ g, len, bg, variant = 0 }) => {
   // The tape lands at 36 and the caption is fully written by 58: the pre-check's still (never before frame
   // 60) saw "Spartan Strike release dat" when the writing ran to 72 (30 Oct 2026).
   const tape = spring({ frame: frame - 36, fps, config: SPRING.POP });
-  const write = interpolate(frame, [40, Math.min(DRAWN_BY - 2, 58)], [0, 1], {
+  const write = interpolate(frame, [40, Math.min(DRAWN_BY - 2, WRITTEN_BY)], [0, 1], {
     ...clamp,
     easing: Easing.out(Easing.quad),
   });

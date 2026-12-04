@@ -384,7 +384,9 @@ export const PulseCalendar: React.FC<GfxProps> = ({
             </svg>
           )}
           {/* The event chip drops from the top of the screen onto the day, a pointer to the day. */}
-          {what && frame >= 80 && (
+          {/* A ringed day carries no chip: one sat over the next week's dates (4 Dec 2026, "Xbox arrival" over
+              19-22), and the agenda row under the grid already says what happened that day. */}
+          {what && date.day === undefined && frame >= 80 && (
             <div
               style={{
                 position: "absolute",

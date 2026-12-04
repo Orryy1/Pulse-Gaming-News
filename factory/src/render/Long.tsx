@@ -5356,7 +5356,7 @@ export const Long: React.FC<LongProps> = (props) => {
                 }
               />
             ) : m.graphic.kind === "timeline" ? (
-              <TimelineMoment g={m.graphic} len={len} overCard={underFullCard(from, len, fullCards)} />
+              <TimelineMoment g={m.graphic} len={len} overCard={underFullCard(from, Math.min(240, Math.max(45, len - 10)) + 1, fullCards)} />
             ) : m.graphic.kind !== "none" &&
               // The suite's own kinds have no card: with no style that fits, the picture carries the line.
               !["map", "bars", "share", "specs", "lineage"].includes(

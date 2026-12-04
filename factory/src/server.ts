@@ -1425,27 +1425,38 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
     // A long video's written script corrected line by line before it is voiced (src/adminretry.ts scriptEdit).
     if (url.pathname === "/admin/edit" && req.method === "POST") {
       if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      const bad = (code: number, error: string) =>
+        res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify({ ok: false, error }));
+      const raw = await new Promise<string | undefined>((resolve) => {
+        let b = "";
+        req.on("data", (c) => {
+          b += c;
+          if (b.length > 200_000) req.destroy();
+        });
+        req.on("end", () => resolve(b));
+        req.on("close", () => resolve(b.length > 200_000 ? undefined : b));
+      });
+      if (raw === undefined) return void bad(413, "the edits are over 200,000 characters");
+      let edits: unknown;
+      try {
+        edits = (JSON.parse(raw) as { edits?: unknown }).edits;
+      } catch {
+        return void bad(400, "the body is not valid JSON");
+      }
+      // Read after the body, and written only if nothing has moved since (the voice step writes script_json too).
       const ep = await getEpisode(db, url.searchParams.get("id") ?? "");
       if (!ep) return send(404, page("Not found", "<h1>No such episode</h1>"));
-      const raw = await new Promise<string>((resolve) => {
-        let b = "";
-        req.on("data", (c) => (b = (b + c).slice(0, 200_000)));
-        req.on("end", () => resolve(b));
-      });
-      let edits: Array<{ find: string; replace: string }> = [];
-      try {
-        edits = (JSON.parse(raw) as { edits?: typeof edits }).edits ?? [];
-      } catch {
-        /* reported below */
-      }
       const out = scriptEdit(ep, edits);
-      if (!out.ok) {
-        res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ ok: false, error: out.why }));
-        return;
-      }
-      await db.query(`UPDATE episodes SET script_json = $2, updated_at = now() WHERE id = $1`, [ep.id, JSON.stringify(out.script)]);
+      if (!out.ok) return void bad(400, out.why);
+      const done = await db.query(
+        `UPDATE episodes SET script_json = $2, updated_at = now()
+          WHERE id = $1 AND status = 'failed' AND script_json = $3::jsonb AND (assets_json->>'audio') IS NULL AND youtube_video_id IS NULL
+          RETURNING id`,
+        [ep.id, JSON.stringify(out.script), JSON.stringify(ep.script_json)],
+      );
+      if (!done.length) return void bad(409, "the episode changed while it was being edited; read it again");
       await logEvent(db, ep.id, "edited", { edits }).catch(() => undefined);
-      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, edits: edits.length }));
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, edits: (edits as unknown[]).length }));
       return;
     }
     if (url.pathname === "/admin/retry" && req.method === "POST") {

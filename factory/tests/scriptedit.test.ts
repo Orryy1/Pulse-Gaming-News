@@ -44,8 +44,18 @@ test("an edit that would shift the pictures, empty a line, miss or match twice i
   no([{ find: "Here's the case", replace: "x" }], /2 times/);
   no([{ find: "short", replace: "x" }], /8 characters/);
   no([], /8 characters/);
-  no([{ find: "Here's the case for.", replace: "y." }], /not yet voiced/, ep({ assets_json: { audio: "a.mp3" } }));
-  no([{ find: "Here's the case for.", replace: "y." }], /not yet voiced/, ep({ youtube_video_id: "abc" }));
-  no([{ find: "Here's the case for.", replace: "y." }], /not yet voiced/, ep({ status: "voiced" }));
+  no("abcdefghij" as never, /a list/);
+  no([{ find: "Here's the case for.", replace: "y." }], /waiting to be voiced/, ep({ status: "scripted" }));
+  no([{ find: "Here's the case for.", replace: "y." }], /waiting to be voiced/, ep({ status: "rejected" }));
+  no([{ find: "Here's the case for.", replace: "y." }], /waiting to be voiced/, ep({ last_error: "fact-check blocked" }));
+  // One edit writes another's find: the second would land twice.
+  no([{ find: "Here's the case for.", replace: "Phantom Liberty and update 2.0." }, { find: "Phantom Liberty and update 2.0", replace: "z" }], /2 times/);
+  // On screen with the line, so it stays spoken.
+  const shown = ep();
+  (shown.script_json as Record<string, unknown>).entries = [{ moments: [{ emphasis: "puzzle", graphic: { primary: "" } }] }];
+  no([{ find: "Which leaves a puzzle for later.", replace: "That comes later." }], /on screen/, shown);
+  no([{ find: "Here's the case for.", replace: "y." }], /waiting to be voiced/, ep({ assets_json: { audio: "a.mp3" } }));
+  no([{ find: "Here's the case for.", replace: "y." }], /waiting to be voiced/, ep({ youtube_video_id: "abc" }));
+  no([{ find: "Here's the case for.", replace: "y." }], /waiting to be voiced/, ep({ status: "voiced" }));
   no([{ find: "Here's the case for.", replace: "y." }], /long video/, ep({ lane: "why" }));
 });

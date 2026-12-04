@@ -2,6 +2,10 @@
 
 Ranked list the weekly improvement task (Thursdays 11:00) works from. Top item first. Each entry says why, what to build and how we'll know it worked.
 
+## Built, not switched on, 4 Dec (engine): Steam art for thin long-video chapters (LONG_TOPUP_STEAM)
+
+Merged 9fb17cfb1. Switch on only after a before and after render of a thin chapter has been read by frames (ep_20261203_617090fe, Half-Life 2 ranking, entries 2, 3 and 8). If its chapters already hold a Steam picture, or the video is campaign-scoped (hero art only), it adds little: check the plate seconds after.
+
 ## Done 4 Dec (engine): Steam refusals and the unlisted Half-Life 2 episodes (STEAM_LOOKUP_RETRY=20,60)
 
 Judge 11 Dec (improvement log). Still open: games with no Steam trailers (Half-Life, Blue Shift) still get stills only; YouTube search 429s and paused signed-in fetching also starve long chapters. Mention insets, game library and web game data still use the lookup without retries.

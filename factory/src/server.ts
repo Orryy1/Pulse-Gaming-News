@@ -1411,6 +1411,17 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
     }
     // Retry: a voiced episode that failed on a fault since fixed (15 Nov 2026: four Shorts lost to a render
     // bundle missing music beds) goes back to "voiced" with fresh attempts, keeping its script and voice.
+    // One episode's written script, to be read before it is voiced or brought back (4 Dec 2026).
+    if (url.pathname === "/admin/script" && req.method === "GET") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      const ep = await getEpisode(db, url.searchParams.get("id") ?? "");
+      if (!ep) return send(404, page("Not found", "<h1>No such episode</h1>"));
+      const { id, lane, status, slot_at, attempts, last_error, script_json } = ep;
+      res
+        .writeHead(200, { "content-type": "application/json" })
+        .end(JSON.stringify({ id, lane, status, slot_at, attempts, last_error, script_json }));
+      return;
+    }
     if (url.pathname === "/admin/retry" && req.method === "POST") {
       if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
       const ep = await getEpisode(db, url.searchParams.get("id") ?? "");

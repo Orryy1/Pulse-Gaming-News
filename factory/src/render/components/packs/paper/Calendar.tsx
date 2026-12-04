@@ -306,7 +306,8 @@ export const Calendar: React.FC<GfxProps> = ({ g, len, bg, variant = 0 }) => {
     config: { damping: 9, stiffness: 260, mass: 0.6 },
   });
   const bump = frame >= 33 ? (1 - settle) * 0.03 : 0;
-  // The tape lands at 36 and the caption is fully written by 58: the pre-check's still (never before frame
+  // At full pace the tape lands at 36 and the caption is fully written by 58 (calendarPace speeds both for a short
+  // moment): the pre-check's still (never before frame
   // 60) saw "Spartan Strike release dat" when the writing ran to 72 (30 Oct 2026).
   const tape = spring({ frame: frame - 36, fps, config: SPRING.POP });
   const write = interpolate(frame, [40, Math.min(DRAWN_BY - 2, WRITTEN_BY)], [0, 1], {

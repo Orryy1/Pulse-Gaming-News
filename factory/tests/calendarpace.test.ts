@@ -6,7 +6,7 @@ import { settledFrame } from "../src/qa/graphicscheck.ts";
 import { stageHold } from "../src/render/components/DocGraphics.tsx";
 
 test("the paper calendar's caption is written before a short moment's still and fade; a long one keeps full pace", () => {
-  for (const len of [70, 80, 100, 120]) {
+  for (const len of [60, 70, 80, 100, 120]) {
     const showFor = stageHold(len, 180);
     const writtenAt = 58 * calendarPace(len, showFor);
     assert.ok(writtenAt <= settledFrame(len), `len ${len}: written at ${writtenAt}, still at ${settledFrame(len)}`);

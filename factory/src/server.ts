@@ -153,7 +153,7 @@ import {
 } from "./youtube/branding.ts";
 import { channelPage, SERIES_BANNER_FILE } from "./channelpage.ts";
 import { getEpisode, listEpisodes, logEvent, transition, takenSlots } from "./episodes.ts";
-import { REWRITE_CLEARED_COLUMNS, rewriteRetry, revoiceRetry } from "./adminretry.ts";
+import { REWRITE_CLEARED_COLUMNS, rewriteRetry, revoiceRetry, scriptEdit } from "./adminretry.ts";
 import { nextSameHour, recutAssets } from "./qa/recut.ts";
 import { clearDocCheckpoint } from "./editorial/doccheckpoint.ts";
 import { outputAudit } from "./outputaudit.ts";
@@ -1420,6 +1420,32 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
       res
         .writeHead(200, { "content-type": "application/json" })
         .end(JSON.stringify({ id, lane, status, slot_at, attempts, last_error, script_json }));
+      return;
+    }
+    // A long video's written script corrected line by line before it is voiced (src/adminretry.ts scriptEdit).
+    if (url.pathname === "/admin/edit" && req.method === "POST") {
+      if (!isAdmin()) return send(403, page("Forbidden", "<h1>Forbidden</h1>"));
+      const ep = await getEpisode(db, url.searchParams.get("id") ?? "");
+      if (!ep) return send(404, page("Not found", "<h1>No such episode</h1>"));
+      const raw = await new Promise<string>((resolve) => {
+        let b = "";
+        req.on("data", (c) => (b = (b + c).slice(0, 200_000)));
+        req.on("end", () => resolve(b));
+      });
+      let edits: Array<{ find: string; replace: string }> = [];
+      try {
+        edits = (JSON.parse(raw) as { edits?: typeof edits }).edits ?? [];
+      } catch {
+        /* reported below */
+      }
+      const out = scriptEdit(ep, edits);
+      if (!out.ok) {
+        res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ ok: false, error: out.why }));
+        return;
+      }
+      await db.query(`UPDATE episodes SET script_json = $2, updated_at = now() WHERE id = $1`, [ep.id, JSON.stringify(out.script)]);
+      await logEvent(db, ep.id, "edited", { edits }).catch(() => undefined);
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, edits: edits.length }));
       return;
     }
     if (url.pathname === "/admin/retry" && req.method === "POST") {

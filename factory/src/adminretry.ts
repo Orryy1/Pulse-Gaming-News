@@ -1,4 +1,6 @@
 import { lacksNarrator } from "./narratorwait.ts";
+import { applyEdits } from "./editorial/revise.ts";
+import { sentencesOf } from "./editorial/longform.ts";
 
 /**
  * Which episodes /admin/retry?rewrite=1 writes again from their stored topic (src/server.ts). Pure, so it is tested
@@ -81,4 +83,49 @@ export function revoiceRetry(ep: RevoiceCandidate): boolean {
     ep.script_json != null &&
     (lacksNarrator(ep.last_error ?? "") || BAD_TAKES.test(ep.last_error ?? ""))
   );
+}
+
+/**
+ * /admin/edit (src/server.ts): a long video's written script corrected line by line before it is voiced (4 Dec 2026:
+ * the Cyberpunk 2077 documentary read in full had an unanswered question, two empty "case" lines and a description
+ * promising a chapter it no longer had; writing it again would cost hours and bring new faults). Each find must
+ * appear exactly once; every string keeps its sentence count, so each sentence keeps its picture; nothing is emptied.
+ * Only a long video not yet voiced or uploaded. Pure.
+ */
+export function scriptEdit(
+  ep: RevoiceCandidate & { youtube_video_id?: string | null },
+  edits: ReadonlyArray<{ find: string; replace: string }>,
+): { ok: true; script: unknown } | { ok: false; why: string } {
+  if (ep.lane !== "longform") return { ok: false, why: "only a long video's script is edited here" };
+  if (!["failed", "rejected", "scripted"].includes(ep.status) || ep.assets_json?.audio || ep.youtube_video_id)
+    return { ok: false, why: "only a script not yet voiced or uploaded can be edited" };
+  if (ep.script_json == null) return { ok: false, why: "no script" };
+  if (!edits.length || edits.some((e) => typeof e?.find !== "string" || typeof e?.replace !== "string" || e.find.trim().length < 8))
+    return { ok: false, why: "edits must be { find, replace } with a find of 8 characters or more" };
+  const strings = stringsOf(ep.script_json);
+  for (const e of edits) {
+    const n = strings.reduce((sum, s) => sum + (s.split(e.find).length - 1), 0);
+    if (n !== 1) return { ok: false, why: `"${e.find.slice(0, 60)}" appears ${n} times, not once` };
+  }
+  const script = applyEdits(ep.script_json, [...edits]);
+  if (!script) return { ok: false, why: "the edits did not apply" };
+  const after = stringsOf(script);
+  if (after.length !== strings.length) return { ok: false, why: "the script's shape changed" };
+  for (let i = 0; i < strings.length; i++) {
+    const was = strings[i]!;
+    const now = after[i] ?? "";
+    if (was === now) continue;
+    if (was.trim() && !now.trim()) return { ok: false, why: `a line would be emptied: "${was.slice(0, 60)}"` };
+    if (sentencesOf(was).length !== sentencesOf(now).length)
+      return { ok: false, why: `a sentence count would change, so its pictures would slip: "${now.slice(0, 80)}"` };
+  }
+  return { ok: true, script };
+}
+
+/** Every string in a script, in order. */
+function stringsOf(v: unknown, out: string[] = []): string[] {
+  if (typeof v === "string") out.push(v);
+  else if (Array.isArray(v)) v.forEach((x) => stringsOf(x, out));
+  else if (v && typeof v === "object") Object.values(v).forEach((x) => stringsOf(x, out));
+  return out;
 }

@@ -274,7 +274,15 @@ import {
   heroRuleFallback,
   posterProblems,
 } from "./qa/thumbrule.ts";
-import type { renderCutdown, renderGameplayShort } from "./render/render.ts";
+import type { renderCallbackShort, renderCutdown, renderGameplayShort } from "./render/render.ts";
+import { PAYOFF_GAME, callbackProblems } from "./callbacks.ts";
+import {
+  callbackHoldsPlace,
+  callbackSlotDue,
+  prepareCallbackClips,
+  selectCallback,
+  stepRenderCallback,
+} from "./callbackstep.ts";
 import {
   blackSpans,
   cleanLine,
@@ -1295,6 +1303,7 @@ export interface Services {
   localRouterSnapshot?: () => import("./editorial/localFirstRouter.ts").LocalFirstTelemetry;
   renderCutdown?: typeof renderCutdown;
   renderGameplayShort?: typeof renderGameplayShort;
+  renderCallbackShort?: typeof renderCallbackShort;
   normalise(input: string, output: string): Promise<void>;
   technicalQa(
     file: string,
@@ -2151,7 +2160,11 @@ function dailyTargetNow(cfg: Config, now: Date): number {
  * yet made and its slot is less than two hours past, so the news gives way to the series instead of the series losing
  * a numbered part; a part that could not be made frees its place.
  */
-export async function gameCapCounts(s: Services): Promise<Map<string, number>> {
+export async function gameCapCounts(
+  s: Services,
+  /** callbackPlace false: leave today's callback's own place out (the callback asking whether it may run). */
+  o: { callbackPlace?: boolean } = {},
+): Promise<Map<string, number>> {
   const { db, cfg } = s;
   const now = s.now();
   let reserved = new Map<string, number>();
@@ -2183,6 +2196,10 @@ export async function gameCapCounts(s: Services): Promise<Map<string, number>> {
         reserved = reserveFor(cfg.gameDayCap, `${gtaFileTitle(part.part, part.title)} ${part.game ?? GTA_FILE_GAME}`);
     }
   }
+  // CALLBACK_SHORTS (src/callbackstep.ts): on its days, while its chain is ready and its slot can still run, the
+  // callback holds a GTA VI place too, so it never adds a GTA Short: the news gives way to it.
+  if (o.callbackPlace !== false && (await callbackHoldsPlace(s).catch(() => false)))
+    for (const [game, n] of reserveFor(cfg.gameDayCap, PAYOFF_GAME)) reserved.set(game, (reserved.get(game) ?? 0) + n);
   return gameCountsToday(db, cfg.gameDayCap, cfg.timezone, now, reserved);
 }
 
@@ -3487,6 +3504,22 @@ export async function maybeSelectWhy(s: Services): Promise<string | undefined> {
       return undefined;
     });
     if (made) return made;
+  }
+  // CALLBACK_SHORTS (src/callbacks.ts): the callback's Why slot goes to the next chain whose clips are ready, within the
+  // GTA VI day cap (its own held place left out of the count); with none ready, or the cap used, the editor picks.
+  if (callbackSlotDue(cfg, due)) {
+    const counts = cfg.gameDayCap.length
+      ? await gameCapCounts(s, { callbackPlace: false }).catch(() => undefined)
+      : undefined;
+    if (counts && fullCap(cfg.gameDayCap, counts, PAYOFF_GAME))
+      log("info", "callback held by the game day cap", { slot: due.toISOString() });
+    else {
+      const made = await selectCallback(s, due).catch((err) => {
+        log("warn", "callback selection failed", { error: errorMessage(err) });
+        return undefined;
+      });
+      if (made) return made;
+    }
   }
   // Only a free pick gives way to a big story: a planned run topic never does.
   if (await bumpFiller(db, cfg, "why", now)) return undefined;
@@ -9359,6 +9392,8 @@ async function stepScript(s: Services, ep: Episode): Promise<void> {
     if (cluster.gtaFile)
       problems.push(...gtaFileProblems(sc, cluster.gtaFile.part));
     else if (cluster.why?.serial) problems.push(...whySerialProblems(sc));
+    // A callback chain Short (src/callbacks.ts): one game a beat in order, a 5-10 word hook, the loop back to it.
+    if (cluster.callback) problems.push(...callbackProblems(sc, cluster.callback));
     const thin = s.cfg.shortRefuseThin
       ? thinProblems(narrationOf(sc), sc.thin_reason)
       : [];
@@ -10586,7 +10621,9 @@ async function stepVoice(s: Services, ep: Episode): Promise<void> {
   if (
     s.cfg.shortMediaBeforeVoice &&
     ["news", "news_breaking", "free", "evergreen"].includes(ep.lane) &&
-    !ep.assets_json?.images
+    !ep.assets_json?.images &&
+    // A callback chain Short brings its own pinned clips (src/callbackstep.ts): nothing to gather or estimate.
+    !ep.story_json.callback
   ) {
     const estSeconds =
       (narrationOf(ep.script_json!).split(/\s+/).filter(Boolean).length / 160) * 60;
@@ -16083,6 +16120,8 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
   if (ep.lane === "longform") return stepRenderLong(s, ep);
   if (ep.lane === "cutdown" || ep.lane === "gameplay")
     return stepRenderCutdown(s, ep);
+  // A callback chain Short has its own cut and render (src/callbackstep.ts): pinned clips, no cards.
+  if (ep.story_json.callback) return stepRenderCallback(s, ep, episodeDir(s.cfg, ep.id));
   // The PC picture checker is down and nothing paid may stand in: a Short built on third-party pictures waits for it
   // rather than render now and go out unchecked. Shorts already checked, and the owner's gameplay, are not held.
   if (s.cfg.visionQa && s.cfg.visionHold && (await s.visionDown?.().catch(() => false))) {
@@ -19797,6 +19836,8 @@ export async function tick(
     for (const ep of await dueEpisodes(s.db, s.now()))
       if (!isLongEpisode(ep)) await pushEpisode(s, ep);
     // The owner's recordings: new clips heard and looked at, picked ones started on (they ride the same tick next time).
+    // CALLBACK_SHORTS: one missing chain clip fetched in the background (never blocks the tick; waits out YouTube pauses).
+    void prepareCallbackClips(s);
     await ingestGameplay(s).catch((err) =>
       log("warn", "gameplay intake failed", { error: errorMessage(err) }),
     );

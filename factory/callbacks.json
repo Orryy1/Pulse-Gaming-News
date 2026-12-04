@@ -1,0 +1,199 @@
+{
+  "_about": "Callback chain Shorts (CALLBACK_SHORTS, src/callbacks.ts). One GTA VI detail traced back through earlier Rockstar games, one game a beat. Only links with status verified and at least one source are said; a pin with checked false waits until someone has watched the cut. Library order is the order chains are made in. Each chain is made once.",
+  "chains": [
+    {
+      "id": "scooter-brothers",
+      "detail": "Scooter Bros",
+      "kind": "joke",
+      "angle": "A GTA IV player's 2008 clip yelling 'Scooter brothers!' became a running joke Rockstar has kept for 18 years: Trevor re-enacts it in GTA 5, and in GTA 6 Scooter Bros is the app that brings your car.",
+      "never_say": [
+        "which chapter or mission unlocks the app",
+        "any GTA 6 story event or character beyond the app itself",
+        "the name of the person in the 2008 clip (sources disagree)",
+        "Premium prices or delivery fees as exact figures"
+      ],
+      "status": "ready",
+      "links": [
+        {
+          "game": "Grand Theft Auto IV",
+          "year": 2008,
+          "fact": "In a GTA IV clip from 2008 a player on a scooter rides up beside a stranger on another scooter and yells 'Scooter brothers!' at him. The video has about 7.5 million views on YouTube.",
+          "status": "verified",
+          "sources": [
+            {
+              "outlet": "GamesRadar+",
+              "url": "https://www.gamesradar.com/games/grand-theft-auto/18-years-later-gta-6-redeems-grand-theft-autos-most-annoying-meme-by-turning-it-into-something-useful/"
+            },
+            {
+              "outlet": "YouTube (the 2008 clip)",
+              "url": "https://www.youtube.com/watch?v=GxKj_CmtHRI"
+            }
+          ],
+          "clip": {
+            "kind": "youtube",
+            "id": "GxKj_CmtHRI",
+            "start": 0,
+            "end": 20,
+            "credit": "@AutumnTheCuzzy",
+            "checked": false
+          }
+        },
+        {
+          "game": "Grand Theft Auto V",
+          "year": 2013,
+          "fact": "In GTA 5, when you switch to Trevor there's a chance you find him on a scooter, tailing a stranger on another scooter and yelling 'Scooter brothers!' himself.",
+          "status": "verified",
+          "sources": [
+            {
+              "outlet": "GamesRadar+",
+              "url": "https://www.gamesradar.com/games/grand-theft-auto/18-years-later-gta-6-redeems-grand-theft-autos-most-annoying-meme-by-turning-it-into-something-useful/"
+            },
+            {
+              "outlet": "YouTube (the GTA 5 scene)",
+              "url": "https://www.youtube.com/watch?v=vpFixFVNE6s"
+            }
+          ],
+          "clip": {
+            "kind": "youtube",
+            "id": "vpFixFVNE6s",
+            "start": 0,
+            "end": 20,
+            "credit": "@GTASeriesVideos",
+            "checked": false
+          }
+        },
+        {
+          "game": "Grand Theft Auto VI",
+          "year": 2026,
+          "fact": "GTA 6 has a phone app called Scooter Bros: pick one of your registered cars, pay a fee and a courier drops it off near you, then rides away on a scooter.",
+          "status": "verified",
+          "sources": [
+            {
+              "outlet": "GamesRadar+ (from Edge's preview)",
+              "url": "https://www.gamesradar.com/games/grand-theft-auto/18-years-later-gta-6-redeems-grand-theft-autos-most-annoying-meme-by-turning-it-into-something-useful/"
+            },
+            {
+              "outlet": "GTA.guide",
+              "url": "https://gta.guide/gta-6/guides/scooter-bros"
+            }
+          ],
+          "clip": {
+            "kind": "vod",
+            "vod": "v2945327407",
+            "start": 1113.6,
+            "end": 1123.8
+          },
+          "extra": [
+            {
+              "kind": "vod",
+              "vod": "v2945327407",
+              "start": 8433.5,
+              "end": 8443.5
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "skunk-ape",
+      "detail": "the Skunk Ape",
+      "kind": "easter_egg",
+      "angle": "Rockstar's Bigfoot never really left: GTA 5 let you play as Bigfoot, and GTA 6 has the Skunk Ape stalking Leonida's swamps with its own hunter, Kirk.",
+      "never_say": [
+        "how Kirk's questline ends",
+        "what happens if you shoot it"
+      ],
+      "status": "held",
+      "_held": "Needs its own footage: the owner's VODs show only Kirk's quest menu and a Skunk Ape Crossing road sign, not the creature. The GTA 5 link needs its article read before it is marked verified.",
+      "links": [
+        {
+          "game": "Grand Theft Auto V",
+          "year": 2014,
+          "fact": "In the 2014 re-release of GTA 5, eating one of the hidden peyote plants can turn you into Bigfoot.",
+          "status": "unsure",
+          "sources": [
+            {
+              "outlet": "GamesRadar+",
+              "url": "https://www.gamesradar.com/bigfoot-discovered-playable-gta-5-easter-egg"
+            }
+          ],
+          "clip": {
+            "kind": "scene",
+            "slug": "grand-theft-auto-v",
+            "start": 0,
+            "end": 8,
+            "checked": false
+          }
+        },
+        {
+          "game": "Grand Theft Auto VI",
+          "year": 2026,
+          "fact": "In GTA 6 a creature the locals call the Skunk Ape is seen near the water south of Hamlet, and a hunter called Kirk calls you to help track it down.",
+          "status": "verified",
+          "sources": [
+            {
+              "outlet": "VGC",
+              "url": "https://www.videogameschronicle.com/guide/gta-6-bigfoot-explained-how-to-find-bigfoot-in-gta-6/"
+            }
+          ],
+          "clip": {
+            "kind": "vod",
+            "vod": "v2938662394",
+            "start": 4452.4,
+            "end": 4462.4,
+            "checked": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "michaels-boat",
+      "detail": "the boat outside Jason's house",
+      "kind": "easter_egg",
+      "angle": "A Marquis like the one Michael lost in GTA 5 sits rusting outside Jason's house, its GPS still showing Los Santos.",
+      "never_say": ["that it is definitely Michael's boat"],
+      "status": "held",
+      "_held": "Outlets disagree on whether this is a deliberate callback (comicbook.com called it speculation from the trailer; KeenGamer reports the Los Santos GPS in the game). Unsure, so left out until a primary or second reputable source confirms the GPS detail.",
+      "links": [
+        {
+          "game": "Grand Theft Auto V",
+          "year": 2013,
+          "fact": "In GTA 5's Father/Son mission Jimmy tries to sell Michael's boat and the buyers drive off with it on a trailer.",
+          "status": "verified",
+          "sources": [
+            {
+              "outlet": "KeenGamer",
+              "url": "https://www.keengamer.com/articles/guides/11-biggest-gta-series-easter-eggs-in-gta-6-from-michaels-boat-to-vice-city/"
+            }
+          ],
+          "clip": {
+            "kind": "scene",
+            "slug": "grand-theft-auto-v",
+            "start": 0,
+            "end": 8,
+            "checked": false
+          }
+        },
+        {
+          "game": "Grand Theft Auto VI",
+          "year": 2026,
+          "fact": "Outside Jason's house in Key Lento sits a Marquis whose dashboard GPS shows a map of Los Santos.",
+          "status": "unsure",
+          "sources": [
+            {
+              "outlet": "KeenGamer",
+              "url": "https://www.keengamer.com/articles/guides/11-biggest-gta-series-easter-eggs-in-gta-6-from-michaels-boat-to-vice-city/"
+            }
+          ],
+          "clip": {
+            "kind": "scene",
+            "slug": "grand-theft-auto-vi-gameplay",
+            "start": 0,
+            "end": 8,
+            "checked": false
+          }
+        }
+      ]
+    }
+  ]
+}

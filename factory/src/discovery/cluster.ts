@@ -64,6 +64,8 @@ export interface StoryCluster {
   twin?: { parent: string; language: string; account: string };
   /** A part of The GTA File (src/gtafile.ts): its number, the callback to the last part, its facts and whether it opens on the owner's footage. */
   gtaFile?: import("../gtafile.ts").GtaFileStory;
+  /** A callback chain Short (CALLBACK_SHORTS, src/callbacks.ts): the chain, its verified links and their clips. */
+  callback?: import("../callbacks.ts").CallbackStory;
   /** An episode of "GTA 6 Day N" (src/gtadaily.ts): its day, date, slot, theme, the ask it answers and its links. */
   gtaDaily?: import("../gtadaily.ts").GtaDailyStory;
   /** An episode of a "Can I beat GTA 6 without...?" challenge (src/challenge.ts): its series, number, count and links. */

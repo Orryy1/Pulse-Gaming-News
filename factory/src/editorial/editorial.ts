@@ -7,6 +7,7 @@ import { airsAtNote, releaseDateNote } from "../launchprep.ts";
 import { pulseCheckRule, PULSE_CHECK_ASK } from "./newssegment.ts";
 import { whyBrief, whySerialBrief } from "./why.ts";
 import { gtaFileBrief } from "../gtafile.ts";
+import { callbackBrief } from "../callbacks.ts";
 import {
   voiceFor,
   voiceProblems,
@@ -287,6 +288,10 @@ export async function writeScript(
   const file = cluster.gtaFile
     ? `\n\n${gtaFileBrief({ ...cluster.gtaFile, seconds: opts.length?.seconds })}`
     : "";
+  // A callback chain Short (CALLBACK_SHORTS, src/callbacks.ts): one game a beat, in order, the verified facts only.
+  const callback = cluster.callback
+    ? `\n\n${callbackBrief(cluster.callback, opts.length?.seconds)}`
+    : "";
   // A search Short (src/searchq): the answer first and the title in the searcher's own words.
   const search = cluster.search
     ? `\n\n${searchBrief(cluster.search, cluster.gameHint ?? cluster.headline)}`
@@ -308,7 +313,7 @@ export async function writeScript(
   const late = lateAngleNote(cluster.bigStory?.lateHours);
   // A video reply to a viewer's question (COMMENT_REPLY_SHORTS, src/commentreply.ts): the comment and how to answer it.
   const replyNote = cluster.reply ? `\n\n${replyBrief(cluster.reply)}` : "";
-  const brief = `Sources:\n${sourcesBlock(articles, cluster)}${storeBlock(opts.storeData)}${opts.vault ? `\n\n${opts.vault}` : ""}${rules}${late ? `\n\n${late}` : ""}${why}${serial}${file}${search}${replyNote}${opts.lessons ? `\n\n${opts.lessons}` : ""}${shapeNote}${structureNote}${recent}${variantNote}${segmentNote}${quoteBrief(opts.availableQuotes)}`;
+  const brief = `Sources:\n${sourcesBlock(articles, cluster)}${storeBlock(opts.storeData)}${opts.vault ? `\n\n${opts.vault}` : ""}${rules}${late ? `\n\n${late}` : ""}${why}${serial}${file}${callback}${search}${replyNote}${opts.lessons ? `\n\n${opts.lessons}` : ""}${shapeNote}${structureNote}${recent}${variantNote}${segmentNote}${quoteBrief(opts.availableQuotes)}`;
   // Rumour labelling can need the rumour flag itself, which an edit to the text cannot set.
   const edited =
     opts.draft &&

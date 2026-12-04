@@ -15,6 +15,7 @@ import {
   type GameplayShortProps,
 } from "./GameplayShort.tsx";
 import { ChannelTrailer, TRAILER_FPS, TRAILER_H, TRAILER_SECONDS, TRAILER_W } from "./ChannelTrailer.tsx";
+import { CallbackShort, SAMPLE_CALLBACK_SHORT, type CallbackShortProps } from "./CallbackShort.tsx";
 import { Lab, SAMPLE_LAB, type LabProps } from "./Lab.tsx";
 import { DepthProof, SAMPLE_DEPTH_PROOF, depthProofTimeline, type DepthProofProps } from "./DepthProof.tsx";
 import { GtaKitPreview, SAMPLE_KIT, type GtaKitPreviewProps } from "./components/GtaKitPreview.tsx";
@@ -144,6 +145,19 @@ export const RemotionRoot: React.FC = () => (
           FPS * 5,
           Math.ceil(props.durationSeconds * FPS),
         ),
+      })}
+    />
+    {/* The callback chain Short (CALLBACK_SHORTS, src/callbacks.ts): the cut full screen, small low captions. */}
+    <Composition
+      id="PulseCallbackShort"
+      component={CallbackShort}
+      fps={FPS}
+      width={WIDTH}
+      height={HEIGHT}
+      durationInFrames={Math.ceil(SAMPLE_CALLBACK_SHORT.durationSeconds * FPS)}
+      defaultProps={SAMPLE_CALLBACK_SHORT}
+      calculateMetadata={({ props }: { props: CallbackShortProps }) => ({
+        durationInFrames: Math.max(FPS * 5, Math.ceil(props.durationSeconds * FPS)),
       })}
     />
     {/* One graphic style on its own, for previews (src/render/components/packs). */}

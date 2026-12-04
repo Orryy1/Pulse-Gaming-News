@@ -48,6 +48,7 @@ import {
   countAsRender,
   renderCutdown,
   renderGameplayShort,
+  renderCallbackShort,
 } from "./render/render.ts";
 import {
   extractFrames,
@@ -797,6 +798,7 @@ export function createServices(db: Db, cfg: Config): Services {
     renderEraFrame,
     renderCutdown,
     renderGameplayShort,
+    renderCallbackShort,
     normalise: normaliseLoudness,
     technicalQa,
     extractFrames,

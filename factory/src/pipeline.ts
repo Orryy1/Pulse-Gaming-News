@@ -9242,7 +9242,8 @@ async function stepScript(s: Services, ep: Episode): Promise<void> {
       why: !!cluster.why,
       reply: !!cluster.reply,
       search: !!cluster.search,
-      gtaFile: !!cluster.gtaFile,
+      // A callback chain Short is written on its own chain brief and checks (src/callbacks.ts), never by the room.
+      gtaFile: !!cluster.gtaFile || !!cluster.callback,
     })
       ? roomArm(ep.id, s.cfg.scriptRoomShare)
       : undefined;

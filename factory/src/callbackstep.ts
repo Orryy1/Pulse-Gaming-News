@@ -64,6 +64,7 @@ import {
   pinKey,
   pinsToFetch,
   planHears,
+  sayableLinks,
   planShots,
   shortName,
   shotCredits,
@@ -405,7 +406,7 @@ export async function selectCallback(
       .map((c) => {
         const problems = chainProblems(c);
         if (problems.length) return `${c.id}: ${problems.join("; ")}`;
-        const pins = c.links.flatMap((l) => linkPins(l));
+        const pins = sayableLinks(c).flatMap((l) => linkPins(l));
         const unchecked = pins.filter((p) => !p.checked).map(pinKey);
         const missing = pins.filter((p) => !ready(p)).map(pinKey);
         return `${c.id}: ${unchecked.length ? `clips to check ${unchecked.join(", ")}` : ""}${missing.length ? ` clips to fetch ${missing.join(", ")}` : ""}`;
@@ -804,7 +805,7 @@ export async function stepRenderCallback(
   // tied to the voice file, so a re-voice (a new recording) starts from the new words.
   const voicePath = path.join(dir, assets.audio ?? "voice.mp3");
   const st = await fsp.stat(voicePath);
-  const stamp = `${st.size}:${Math.round(st.mtimeMs)}`;
+  const stamp = String(st.size);
   const base =
     assets.callbackBase && assets.callbackBase.voice === stamp
       ? assets.callbackBase
@@ -864,11 +865,11 @@ export async function stepRenderCallback(
   let vision: Awaited<ReturnType<Services["visionQa"]>> | null = null;
   const runs = reviewShots(built.shots);
   if (!problems.length && !s.cfg.unattendedEditorial && s.cfg.visionQa) {
-    const times = shortSampleTimes(runs.map((r) => r.start + Math.min(0.6, (r.end - r.start) / 2)), built.durationSeconds);
+    const times = shortSampleTimes(runs.map((r) => r.start), built.durationSeconds);
     const frames = await s.extractFrames(final, path.join(dir, "qa"), times);
     vision = await s.visionQa(frames, {
       headline: script.headline,
-      gameTitle: script.game_title,
+      gameTitle: story.links.map((l) => l.game).join(", "),
       narration: built.words.map((w) => w.text).join(" "),
     });
     if (vision.verdict === "fail")

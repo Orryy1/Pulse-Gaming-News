@@ -31,6 +31,8 @@ import { quoteDownloadArgs } from "./assets/quoteclip.ts";
 import { vodDirectories } from "./voddir.ts";
 import { listRecordings } from "./vodindex/vods.ts";
 import { blackSpans } from "./qa/media.ts";
+import { readRun, whyRunEntry } from "./shortrun.ts";
+import { shortSampleTimes } from "./qa/vision.ts";
 import {
   buildSegments,
   srtFromWords,
@@ -53,6 +55,8 @@ import {
   PAYOFF_GAME,
   callbackQuestion,
   callbackStory,
+  chainProblems,
+  creditSegments,
   isCallbackSlot,
   linkPins,
   nextChain,
@@ -115,17 +119,51 @@ export function clipReady(dataDir: string): (pin: CallbackPin) => boolean {
   };
 }
 
-/** The chains already made, whatever became of them: a chain is made once. */
-export async function madeChains(db: Services["db"]): Promise<Set<string>> {
-  const rows = await db.query<{ hash: string }>(
-    `SELECT story_hash AS hash FROM episodes WHERE story_hash LIKE 'callback:%'`,
-  );
-  return new Set(rows.map((r) => r.hash.replace(/^callback:/, "")));
-}
+/** Tries a chain gets: one that failed or was dropped (a render fault, a fact check) may be made once more. */
+export const CALLBACK_TRIES = 2;
+
+/** The chain a callback episode's hash names ("callback:<id>" or "callback:<id>:<try>") (pure). */
+export const chainOfHash = (hash: string) => hash.replace(/^callback:/, "").replace(/:\d+$/, "");
 
 /**
- * ffmpeg arguments for a vertical 1080x1920 cut of a source (pure): the centre of the frame, 30 fps, its own sound kept
- * (or silence when it has none, so every cut has a sound track for the heard moments).
+ * The chains spent (pure over the rows): one standing or published episode spends a chain, and so do CALLBACK_TRIES
+ * that failed or were dropped. Also how many tries each chain has had, for the next try's hash.
+ */
+export function spentChains(rows: Array<{ hash: string; status: string }>): { spent: Set<string>; tries: Map<string, number> } {
+  const tries = new Map<string, number>();
+  const spent = new Set<string>();
+  for (const r of rows) {
+    const id = chainOfHash(r.hash);
+    tries.set(id, (tries.get(id) ?? 0) + 1);
+    if (r.status !== "failed" && r.status !== "rejected") spent.add(id);
+  }
+  for (const [id, n] of tries) if (n >= CALLBACK_TRIES) spent.add(id);
+  return { spent, tries };
+}
+
+/** The chains already spent (made, or out of tries). */
+export async function madeChains(db: Services["db"]): Promise<Set<string>> {
+  return (await chainTries(db)).spent;
+}
+
+async function chainTries(db: Services["db"]) {
+  const rows = await db.query<{ hash: string; status: string }>(
+    `SELECT story_hash AS hash, status FROM episodes WHERE story_hash LIKE 'callback:%'`,
+  );
+  return spentChains(rows);
+}
+
+/** The fill for a source under 720 lines: the whole frame across the width over a blurred, darkened copy of itself. */
+export const FIT_FILTER =
+  "split[a][b];[a]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=24:2,eq=brightness=-0.12[bg];[b]scale=1080:-2:flags=lanczos[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=30";
+/** The centre of an HD frame, full screen. */
+export const CROP_FILTER =
+  "crop='min(iw,ih*9/16)':'min(ih,iw*16/9)',scale=1080:1920:flags=lanczos,setsar=1,fps=30";
+
+/**
+ * ffmpeg arguments for a vertical 1080x1920 cut of a source (pure): the centre of an HD frame full screen (a low-res one
+ * fitted over a blurred fill), 30 fps, its own sound kept (or silence when it has none, so every cut has a sound track
+ * for the heard moments).
  */
 export function verticalArgs(
   input: string,
@@ -133,6 +171,7 @@ export function verticalArgs(
   seconds: number,
   out: string,
   hasAudio: boolean,
+  lowRes = false,
 ): string[] {
   return [
     "-v",
@@ -150,7 +189,7 @@ export function verticalArgs(
     "-map",
     hasAudio ? "0:a:0" : "1:a:0",
     "-vf",
-    "crop='min(iw,ih*9/16)':'min(ih,iw*16/9)',scale=1080:1920:flags=lanczos,setsar=1,fps=30",
+    lowRes ? FIT_FILTER : CROP_FILTER,
     "-c:v",
     "libx264",
     "-preset",
@@ -172,15 +211,19 @@ export function verticalArgs(
   ];
 }
 
-async function hasAudioStream(file: string): Promise<boolean> {
+/** Whether a source has sound and whether its picture is under 720 lines, from ffmpeg's own report. */
+async function probeSource(file: string): Promise<{ audio: boolean; lowRes: boolean }> {
   const { stderr } = await runCapped(FFMPEG, ["-hide_banner", "-i", file], {
     timeout: 30_000,
   }).catch((err: { stderr?: unknown }) => ({
     stderr: String(err?.stderr ?? ""),
   }));
-  return /Stream #\d+:\d+(\[[^\]]*\])?(\([^)]*\))?: Audio:/.test(
-    String(stderr),
-  );
+  const text = String(stderr);
+  const video = text.match(/Stream #\d+:\d+[^\n]*Video:[^\n]*?(\d{2,5})x(\d{2,5})/);
+  return {
+    audio: /Stream #\d+:\d+(\[[^\]]*\])?(\([^)]*\))?: Audio:/.test(text),
+    lowRes: !!video && Number(video[2]) < 720,
+  };
 }
 
 /** Seconds of a media file, from ffmpeg's own report. */
@@ -226,8 +269,8 @@ export async function fetchPin(
   const seconds = pin.end - pin.start;
   if (pin.kind === "youtube") {
     const raw = `${out}.src.mkv`;
-    await fsp.rm(raw, { force: true });
-    await runCapped(
+    if (!fs.existsSync(raw))
+      await runCapped(
       cfg.ytdlpPath,
       quoteDownloadArgs(
         pin.id,
@@ -238,31 +281,28 @@ export async function fetchPin(
       ),
       { timeout: 300_000, maxBuffer: 16 * 1024 * 1024 },
     );
-    await runCapped(
-      FFMPEG,
-      verticalArgs(raw, 0, seconds, tmp, await hasAudioStream(raw)),
-      { timeout: 300_000 },
-    );
+    const p = await probeSource(raw);
+    await runCapped(FFMPEG, verticalArgs(raw, 0, seconds, tmp, p.audio, p.lowRes), { timeout: 300_000 });
+    await fsp.rename(tmp, out);
     await fsp.rm(raw, { force: true });
+    return out;
   } else {
     const src = await pinSource(cfg, pin);
     if (!src)
       throw new Error(
         `callback clip source not on this machine: ${pinKey(pin)}`,
       );
-    await runCapped(
-      FFMPEG,
-      verticalArgs(src, pin.start, seconds, tmp, await hasAudioStream(src)),
-      {
-        timeout: 300_000,
-      },
-    );
+    const p = await probeSource(src);
+    await runCapped(FFMPEG, verticalArgs(src, pin.start, seconds, tmp, p.audio, p.lowRes), { timeout: 300_000 });
   }
   await fsp.rename(tmp, out);
   return out;
 }
 
 let fetching = false;
+/** Pins that failed, and when they may be tried again (an hour on): one stuck pin never holds up the rest. */
+const retryAt = new Map<string, number>();
+export const PIN_RETRY_MS = 3_600_000;
 
 /** One missing clip a tick for the chains that could be made; never blocks the tick, never two at once. */
 export async function prepareCallbackClips(
@@ -273,21 +313,23 @@ export async function prepareCallbackClips(
   try {
     const chains = readCallbacks(s.cfg.callbackFile);
     if (!chains.length) return;
-    const [pin] = pinsToFetch(
-      chains,
-      await madeChains(s.db),
-      clipReady(s.cfg.dataDir),
+    const now = Date.now();
+    const pin = pinsToFetch(chains, await madeChains(s.db), clipReady(s.cfg.dataDir)).find(
+      (p) => (retryAt.get(pinKey(p)) ?? 0) <= now,
     );
     if (!pin) return;
-    const file = await fetchPin(s.cfg, pin);
-    log("info", "callback clip fetched", { clip: pinKey(pin), file });
+    try {
+      const file = await fetchPin(s.cfg, pin);
+      retryAt.delete(pinKey(pin));
+      log("info", "callback clip fetched", { clip: pinKey(pin), file });
+    } catch (err) {
+      retryAt.set(pinKey(pin), now + PIN_RETRY_MS);
+      if (isYtPaused(err) || isYtRecentFailure(err))
+        log("info", "callback clip waits for YouTube", { clip: pinKey(pin), error: errorMessage(err) });
+      else log("warn", "callback clip fetch failed", { clip: pinKey(pin), error: errorMessage(err) });
+    }
   } catch (err) {
-    if (isYtPaused(err) || isYtRecentFailure(err))
-      log("info", "callback clip waits for YouTube", {
-        error: errorMessage(err),
-      });
-    else
-      log("warn", "callback clip fetch failed", { error: errorMessage(err) });
+    log("warn", "callback clip pass failed", { error: errorMessage(err) });
   } finally {
     fetching = false;
   }
@@ -336,6 +378,7 @@ export async function callbackHoldsPlace(
   )
     return false;
   if (slot.getTime() < now.getTime() - 2 * 3_600_000) return false;
+  if (cfg.shortRunFile && whyRunEntry(readRun(cfg.shortRunFile), slot, cfg.timezone)) return false;
   const chains = readCallbacks(cfg.callbackFile);
   const made = await madeChains(db);
   if (!nextChain(chains, made, clipReady(cfg.dataDir))) return false;
@@ -353,13 +396,25 @@ export async function selectCallback(
 ): Promise<string | undefined> {
   const { cfg, db } = s;
   const chains = readCallbacks(cfg.callbackFile);
-  const chain = nextChain(chains, await madeChains(db), clipReady(cfg.dataDir));
+  const { spent, tries } = await chainTries(db);
+  const ready = clipReady(cfg.dataDir);
+  const chain = nextChain(chains, spent, ready);
   if (!chain) {
-    log("info", "no callback chain ready for the slot", {
-      slot: due.toISOString(),
-    });
+    const waiting = chains
+      .filter((c) => !spent.has(c.id))
+      .map((c) => {
+        const problems = chainProblems(c);
+        if (problems.length) return `${c.id}: ${problems.join("; ")}`;
+        const pins = c.links.flatMap((l) => linkPins(l));
+        const unchecked = pins.filter((p) => !p.checked).map(pinKey);
+        const missing = pins.filter((p) => !ready(p)).map(pinKey);
+        return `${c.id}: ${unchecked.length ? `clips to check ${unchecked.join(", ")}` : ""}${missing.length ? ` clips to fetch ${missing.join(", ")}` : ""}`;
+      });
+    log("info", "no callback chain ready for the slot", { slot: due.toISOString(), waiting });
+    await logEvent(db, null, "callback_waiting", { slot_at: due.toISOString(), waiting }).catch(() => undefined);
     return undefined;
   }
+  const attempt = tries.get(chain.id) ?? 0;
   const story = callbackStory(chain);
   const now = s.now();
   // The links' own outlets are the writer's and the fact check's sources; a clip's page is a picture, not a source.
@@ -392,7 +447,7 @@ export async function selectCallback(
   }
   const first = story.links[0]!;
   const cluster: StoryCluster = {
-    hash: `callback:${chain.id}`,
+    hash: attempt ? `callback:${chain.id}:${attempt + 1}` : `callback:${chain.id}`,
     headline: `GTA 6's ${chain.detail} goes back to ${shortName(first.game)} in ${first.year}`,
     items,
     sources: [...new Set(items.map((i) => i.source))],
@@ -553,7 +608,7 @@ export function cutArgs(
 /** One review shot per run of the same clip (pure): the shot review asks once per picture, not per loop. */
 export function reviewShots(
   shots: Shot[],
-): Array<{ start: number; end: number }> {
+): Array<{ start: number; end: number; link: number }> {
   const out: Array<{
     start: number;
     end: number;
@@ -577,7 +632,7 @@ export function reviewShots(
         audible: !!s.audible,
       });
   }
-  return out.map(({ start, end }) => ({ start, end }));
+  return out.map(({ start, end, link }) => ({ start, end, link }));
 }
 
 /** Builds each link's file: its pins' cuts played one after another (the clip, then any extra moments). */
@@ -586,7 +641,7 @@ async function linkFile(
   dir: string,
   story: CallbackStory,
   i: number,
-): Promise<string> {
+): Promise<{ file: string; credits: Array<{ from: number; to: number; text: string }> }> {
   const link = story.links[i]!;
   const pins = linkPins(link);
   const files: string[] = [];
@@ -596,9 +651,10 @@ async function linkFile(
     files.push(f);
   }
   const out = path.join(dir, `cb_link${i}.mp4`);
+  const credits = creditSegments(pins, await Promise.all(files.map(mediaSeconds)));
   if (files.length === 1) {
     await fsp.copyFile(files[0]!, out);
-    return out;
+    return { file: out, credits };
   }
   const inputs = files.flatMap((f) => ["-i", f]);
   const chain = files.map((_, k) => `[${k}:v][${k}:a]`).join("");
@@ -631,7 +687,7 @@ async function linkFile(
     ],
     { timeout: 300_000 },
   );
-  return out;
+  return { file: out, credits };
 }
 
 /** What the render needs, worked out from the episode's voice and clips (shared by the step and the sample tool). */
@@ -695,8 +751,12 @@ export async function buildCallbackCut(
   const total = Math.round((plan.durationSeconds + 0.6) * 30) / 30;
   const spans = buildSegments(inputs, plan.words, total);
   const files: string[] = [];
-  for (let i = 0; i < story.links.length; i++)
-    files.push(await linkFile(cfg, dir, story, i));
+  const credits: Array<Array<{ from: number; to: number; text: string }>> = [];
+  for (let i = 0; i < story.links.length; i++) {
+    const made = await linkFile(cfg, dir, story, i);
+    files.push(made.file);
+    credits.push(made.credits);
+  }
   const lens = await Promise.all(files.map(mediaSeconds));
   const shots = planShots(
     spans,
@@ -721,7 +781,7 @@ export async function buildCallbackCut(
     durationSeconds: total,
     shots,
     heard: plan.heard,
-    credits: shotCredits(shots, story.links),
+    credits: shotCredits(shots, credits),
   };
 }
 
@@ -736,18 +796,22 @@ export async function stepRenderCallback(
   const script = ep.script_json!;
   const story = ep.story_json.callback!;
   const assets: EpisodeAssets & {
-    callbackBase?: { words: Word[]; durationSeconds: number };
+    callbackBase?: { words: Word[]; durationSeconds: number; voice?: string };
   } = {
     ...(ep.assets_json ?? {}),
   };
-  // The voice as recorded, kept the first time: a retried render starts from it, never from the shifted words.
-  const base = assets.callbackBase ?? {
-    words: assets.words ?? [],
-    durationSeconds: assets.durationSeconds ?? 0,
-  };
+  // The voice as recorded, kept the first time: a retried render starts from it, never from the shifted words. It is
+  // tied to the voice file, so a re-voice (a new recording) starts from the new words.
+  const voicePath = path.join(dir, assets.audio ?? "voice.mp3");
+  const st = await fsp.stat(voicePath);
+  const stamp = `${st.size}:${Math.round(st.mtimeMs)}`;
+  const base =
+    assets.callbackBase && assets.callbackBase.voice === stamp
+      ? assets.callbackBase
+      : { words: assets.words ?? [], durationSeconds: assets.durationSeconds ?? 0, voice: stamp };
   if (!base.words.length) throw new Error("callback Short has no voiced words");
   const built = await buildCallbackCut(s.cfg, dir, script, story, {
-    file: path.join(dir, assets.audio ?? "voice.mp3"),
+    file: voicePath,
     words: base.words,
     durationSeconds: base.durationSeconds,
   });
@@ -797,18 +861,35 @@ export async function stepRenderCallback(
   ];
   // UNATTENDED_EDITORIAL: every narrated shot is scored against its words, as any Short's are at release.
   let narrated: ScoredShot[] = [];
+  let vision: Awaited<ReturnType<Services["visionQa"]>> | null = null;
+  const runs = reviewShots(built.shots);
+  if (!problems.length && !s.cfg.unattendedEditorial && s.cfg.visionQa) {
+    const times = shortSampleTimes(runs.map((r) => r.start + Math.min(0.6, (r.end - r.start) / 2)), built.durationSeconds);
+    const frames = await s.extractFrames(final, path.join(dir, "qa"), times);
+    vision = await s.visionQa(frames, {
+      headline: script.headline,
+      gameTitle: script.game_title,
+      narration: built.words.map((w) => w.text).join(" "),
+    });
+    if (vision.verdict === "fail")
+      problems.push(...(vision.problems.length ? vision.problems : [`vision QA failed: ${vision.notes || "no reason given"}`]));
+  }
   if (!problems.length && s.cfg.unattendedEditorial) {
     if (!s.editorialReview)
       throw new Error("ChatGPT shot reviewer unavailable");
     const fps = 30;
     const planLike = {
       fps,
-      shots: reviewShots(built.shots).map((r) => ({
+      shots: runs.map((r) => ({
         start: Math.round(r.start * fps),
         end: Math.round(r.end * fps),
       })),
     };
-    const shots = gateShots(planLike, built.words, [], []);
+    // Each run of a clip is a "chapter" of its link's game, so a GTA IV shot is judged as GTA IV, not as GTA 6.
+    const windows = runs.map((r, i) => ({ entry: r.link, segment: 0, moment: i, start: r.start, end: r.end }));
+    const chapters = story.links.map((l) => ({ game: l.game, year: l.year }));
+    const shots = gateShots(planLike, built.words, windows as never, chapters);
+    if (!shots.length) throw new Error("No narrated shots available for unattended review");
     const frames = await s.extractFrames(
       final,
       path.join(dir, "qa", "narrated-shots"),
@@ -830,6 +911,7 @@ export async function stepRenderCallback(
           path.join(dir, "qa", "narrated-shots", `seq${x.index}.jpg`),
         ),
     });
+    if (narrated.some((x) => x.score === undefined)) throw new Error("Incomplete ChatGPT shot review");
     for (const m of shortMismatches(narrated, s.cfg.releaseGateShortMaxWeak))
       problems.push(
         `shot at ${m.start.toFixed(1)} s scored ${m.score ?? "none"} for "${m.words}": ${m.reason}`,
@@ -837,7 +919,7 @@ export async function stepRenderCallback(
   }
   const qa = {
     technical: { ...tech, ok: problems.length === 0, problems },
-    vision: null,
+    vision,
     ...(narrated.length ? { narrated_shots: narrated } : {}),
     checked_at: s.now().toISOString(),
   };

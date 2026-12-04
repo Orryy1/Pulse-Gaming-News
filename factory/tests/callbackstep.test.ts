@@ -16,6 +16,7 @@ import {
   localHhmm,
   reviewShots,
   selectCallback,
+  spentChains,
   spliceArgs,
   verticalArgs,
 } from "../src/callbackstep.ts";
@@ -151,6 +152,43 @@ test("a ready callback holds the day's GTA VI place until its slot passes, and n
   );
 });
 
+test("a chain is spent once standing or after two failed tries, and its retry takes a new hash", async () => {
+  const s1 = spentChains([{ hash: "callback:a", status: "rejected" }]);
+  assert.equal(s1.spent.has("a"), false);
+  assert.equal(s1.tries.get("a"), 1);
+  assert.equal(spentChains([{ hash: "callback:a", status: "rejected" }, { hash: "callback:a:2", status: "failed" }]).spent.has("a"), true);
+  assert.equal(spentChains([{ hash: "callback:a", status: "uploaded" }]).spent.has("a"), true);
+  const { dir, cfg, db } = await setup();
+  await makeClipsReady(dir);
+  const s = {
+    db,
+    cfg,
+    now: () => new Date("2026-12-05T10:00:00Z"),
+    fetchArticle: async (url: string) => ({ title: "t", text: "x", url }),
+  } as unknown as Services;
+  const first = await selectCallback(s, new Date("2026-12-05T12:00:00Z"));
+  await db.query(`UPDATE episodes SET status = 'rejected' WHERE id = $1`, [first]);
+  const second = await selectCallback(s, new Date("2026-12-06T12:00:00Z"));
+  const [row] = await db.query<{ story_hash: string }>(`SELECT story_hash FROM episodes WHERE id = $1`, [second]);
+  assert.equal(row!.story_hash, "callback:scooter-brothers:2");
+  await db.query(`UPDATE episodes SET status = 'failed' WHERE id = $1`, [second]);
+  assert.equal(await selectCallback(s, new Date("2026-12-07T12:00:00Z")), undefined);
+});
+
+test("a planned launch-run Why in the callback's slot goes first: the callback holds no place that day", async () => {
+  const { dir, cfg, db } = await setup();
+  await makeClipsReady(dir);
+  const runFile = path.join(dir, "run.json");
+  await fs.writeFile(
+    runFile,
+    JSON.stringify([
+      { kind: "why", date: "2026-12-05", slot: "12:00", title: "Planned", question: "q", angle: "a", arc: "r", game: "Hades", sources: [{ url: "https://example.com/a", source: "Example" }] },
+    ]),
+  );
+  const s = { db, cfg: { ...cfg, shortRunFile: runFile }, now: () => new Date("2026-12-05T08:00:00Z") } as unknown as Services;
+  assert.equal(await callbackHoldsPlace(s), false);
+});
+
 test("off, on another day or with its slot not a Why slot, the callback holds nothing", async () => {
   for (const over of [
     { callbackShorts: false },
@@ -242,10 +280,10 @@ test("the cut is silent except the heard shots, and one review shot covers a run
   assert.match(f, /\[0:a\]atrim=start=3\.000:duration=2\.000/);
   assert.match(f, /concat=n=5:v=1:a=1/);
   assert.deepEqual(reviewShots(shots), [
-    { start: 0, end: 3 },
-    { start: 3, end: 7 },
-    { start: 7, end: 9 },
-    { start: 9, end: 16 },
+    { start: 0, end: 3, link: 1 },
+    { start: 3, end: 7, link: 0 },
+    { start: 7, end: 9, link: 0 },
+    { start: 9, end: 16, link: 1 },
   ]);
 });
 

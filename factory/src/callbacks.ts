@@ -79,7 +79,7 @@ const LinkSchema = z.object({
   clip: PinSchema,
   /** More of the same game, played after the clip in one file (the payoff often needs more than one moment). */
   extra: z.array(PinSchema).default([]),
-  /** A moment of the clip heard with its own sound (seconds into the clip) while the narrator pauses; its words caption it. */
+  /** A moment heard with its own sound while the narrator pauses, in the source's own seconds (inside clip.start-clip.end); its words caption it. */
   hear: z
     .object({
       from: z.number().nonnegative(),
@@ -321,7 +321,7 @@ ${story.never_say.length ? `- Never say: ${story.never_say.join("; ")}.\n` : ""}
 
 const BAD_OPENERS = /^(so|today|hey|welcome|in this)\b/i;
 const NUMBER_WORDS =
-  /\b(eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million)\b/i;
+  /\b(eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\b/i;
 const STOP = new Set(
   "the a an and or but of to in on at for with from by is are was were be been it its it's this that these those you your i my me we our they their them he she his her one just still even back again same there here what who how why when where gta rockstar game games".split(
     " ",
@@ -360,21 +360,16 @@ export interface CallbackScriptLike {
   youtube: { title: string };
 }
 
-/** The callback's house rules on a draft; each problem is said so the writer can fix it (pure). */
-export function callbackProblems(
-  sc: CallbackScriptLike,
+/**
+ * The rules a callback cannot go out without (pure): one beat per link, in order, each naming its own game and only the
+ * payoff beat naming GTA 6, because each line's picture is its link's clip. A draft still failing these after its
+ * rewrite is dropped (src/pipeline.ts stepScript), never rendered over the wrong game.
+ */
+export function callbackHardProblems(
+  sc: Pick<CallbackScriptLike, "beats">,
   story: CallbackStory,
 ): string[] {
   const out: string[] = [];
-  const hookWords = sc.hook.trim().split(/\s+/).filter(Boolean).length;
-  if (hookWords < 5 || hookWords > 10)
-    out.push(
-      `The callback hook is 5 to 10 words; "${sc.hook}" is ${hookWords}.`,
-    );
-  if (BAD_OPENERS.test(sc.hook.trim()))
-    out.push(
-      `The hook opens with a filler word ("${sc.hook.trim().split(/\s+/)[0]}"); open on the claim itself.`,
-    );
   if (sc.beats.length !== story.links.length)
     out.push(
       `A callback has exactly ${story.links.length} beats, one per game in order (${story.links.map((l) => shortName(l.game)).join(", ")}); this draft has ${sc.beats.length}.`,
@@ -401,6 +396,37 @@ export function callbackProblems(
         `Beat ${i + 1} (${shortName(link.game)}) also names GTA 6; keep GTA 6 for the last beat, where its clip plays.`,
       );
   });
+  return out;
+}
+
+/** "No serial comma" (pure): a short list of three ending ", and x" or ", or x"; two clauses joined by ", and" pass. */
+export function serialComma(text: string): boolean {
+  return /(?:^|[\s(])[\w'-]+(?: [\w'-]+)?, [\w'-]+(?: [\w'-]+)?, (?:and|or) [\w'-]+(?: [\w'-]+)?(?=[.!?,;:]|$)/i.test(
+    text.trim(),
+  );
+}
+
+/** A number written as a word where a figure belongs (pure); "7.5 million" and "350,000" are figures already. */
+export function wordedNumber(text: string): boolean {
+  if (NUMBER_WORDS.test(text)) return true;
+  return /(?<![\d.,]\s?)\b(hundred|thousand|million)\b/i.test(text.replace(/\d[\d.,]*\s+(hundred|thousand|million)/gi, ""));
+}
+
+/** The callback's house rules on a draft; each problem is said so the writer can fix it (pure). */
+export function callbackProblems(
+  sc: CallbackScriptLike,
+  story: CallbackStory,
+): string[] {
+  const out: string[] = [...callbackHardProblems(sc, story)];
+  const hookWords = sc.hook.trim().split(/\s+/).filter(Boolean).length;
+  if (hookWords < 5 || hookWords > 10)
+    out.push(
+      `The callback hook is 5 to 10 words; "${sc.hook}" is ${hookWords}.`,
+    );
+  if (BAD_OPENERS.test(sc.hook.trim()))
+    out.push(
+      `The hook opens with a filler word ("${sc.hook.trim().split(/\s+/)[0]}"); open on the claim itself.`,
+    );
   const hookSet = new Set([
     ...contentWords(sc.hook),
     ...contentWords(story.detail),
@@ -425,12 +451,12 @@ export function callbackProblems(
   const text = all.join(" \n ");
   if (/[—–]/.test(text))
     out.push("No em or en dashes anywhere; use a full stop or a comma.");
-  const serial = all.find((t) => /,[^,.!?;:\n]+,\s+(and|or)\s/i.test(t));
+  const serial = all.find(serialComma);
   if (serial)
     out.push(
       `No serial comma: drop the comma before "and" or "or" in "${serial.trim()}".`,
     );
-  const worded = all.find((t) => NUMBER_WORDS.test(t));
+  const worded = all.find(wordedNumber);
   if (worded)
     out.push(
       `Numbers go as figures (18, 2008), not words: "${worded.trim()}".`,
@@ -527,9 +553,11 @@ export interface Shot {
 
 /**
  * Which clip plays when (pure). The GTA VI payoff clip opens on the hook; beat i shows link i's clip; a heard moment
- * shows its clip at the heard seconds with sound; the take carries on with the payoff clip; the loop line returns to
- * the opening shot's first frame so the last picture runs into the first. Shots tile the whole Short with no gap, and
- * a clip shorter than its span is played again from its start rather than freezing or cutting to black.
+ * shows its clip at the heard seconds with sound; the take carries on with the payoff clip. The loop line plays the
+ * payoff clip's stretch that ends exactly where the hook's shot begins (the hook starts that far into the clip), so
+ * on a replay the last frame runs straight into the first; a payoff clip too short for that cuts back to its start.
+ * Shots tile the whole Short with no gap, on whole frames, and a clip shorter than its span is played again from its
+ * start rather than freezing or cutting to black.
  */
 export function planShots(
   spans: Span[],
@@ -549,20 +577,25 @@ export function planShots(
   ) => {
     const len = Math.max(0.5, links[link]!.seconds);
     let pos = from ?? cursor.get(link) ?? 0;
-    let t = at;
-    let left = seconds;
-    while (left > 1e-3) {
-      if (pos >= len - 0.05) pos = 0;
-      const run = Math.min(left, len - pos);
+    // Whole frames: the span's ends are already on frames, and each run is cut to whole frames inside the clip.
+    let f = Math.round(at * FPS);
+    let left = Math.round(seconds * FPS);
+    while (left > 0) {
+      let room = Math.floor((len - pos) * FPS + 1e-6);
+      if (room < 2) {
+        pos = 0;
+        room = Math.floor(len * FPS + 1e-6);
+      }
+      const run = Math.min(left, room);
       shots.push({
         link,
         from: round(pos),
-        at: round(t),
-        seconds: round(run),
+        at: round(f / FPS),
+        seconds: round(run / FPS),
         ...(audible ? { audible: true } : {}),
       });
-      pos += run;
-      t += run;
+      pos += run / FPS;
+      f += run;
       left -= run;
     }
     cursor.set(link, pos);
@@ -577,35 +610,42 @@ export function planShots(
   };
   const pieces: Piece[] = [];
   let beat = 0;
+  const snap = (t: number) => Math.round(t * FPS) / FPS;
   const sorted = [...spans].sort((a, b) => a.start - b.start);
+  // The seamless loop: the hook starts as far into the payoff clip as the loop line lasts, and the loop line plays the
+  // clip from 0 up to there.
+  const loop = sorted.at(-1)?.kind === "loop" ? sorted.at(-1)! : undefined;
+  const loopSeconds = loop ? snap(totalSeconds) - snap(loop.start) : 0;
+  const hookFrom = loop && links[payoff]!.seconds >= loopSeconds + 1 ? loopSeconds : 0;
   sorted.forEach((s, i) => {
     const link = s.kind === "beat" ? Math.min(beat++, payoff) : payoff;
-    const start = i === 0 ? 0 : s.start;
-    const end = i === sorted.length - 1 ? totalSeconds : sorted[i + 1]!.start;
+    const start = i === 0 ? 0 : snap(s.start);
+    const end = i === sorted.length - 1 ? snap(totalSeconds) : snap(sorted[i + 1]!.start);
+    const opening = i === 0 ? { from: hookFrom } : s.kind === "loop" ? { from: 0 } : {};
     let from = start;
     for (const h of heard.filter((h) => h.start >= start && h.start < end)) {
-      if (h.start > from)
+      if (snap(h.start) > from)
         pieces.push({
           start: from,
-          end: h.start,
+          end: snap(h.start),
           link,
-          ...(s.kind === "loop" ? { from: 0 } : {}),
+          ...(from === start ? opening : {}),
         });
       pieces.push({
-        start: h.start,
-        end: h.end,
+        start: snap(h.start),
+        end: snap(h.end),
         link: h.link,
         from: links[h.link]?.hearFrom ?? 0,
         audible: true,
       });
-      from = h.end;
+      from = snap(h.end);
     }
     if (end > from)
       pieces.push({
         start: from,
         end,
         link,
-        ...(s.kind === "loop" && from === start ? { from: 0 } : {}),
+        ...(from === start ? opening : {}),
       });
   });
   for (const p of pieces)
@@ -614,6 +654,7 @@ export function planShots(
 }
 
 const round = (n: number) => Math.round(n * 1000) / 1000;
+const FPS = 30;
 
 /** Gaps or overlaps in a shot list (pure): a gap renders as black, so it must never happen. */
 export function shotGaps(shots: Shot[], totalSeconds: number): string[] {
@@ -631,20 +672,41 @@ export function shotGaps(shots: Shot[], totalSeconds: number): string[] {
   return out;
 }
 
-/** The credit shown over each shot (pure): a creator's clip shows its handle only, Pulse's own footage nothing. */
+/** Where in a link's file each creator's pin plays (pure): the pins are played one after another, cut to these lengths. */
+export function creditSegments(
+  pins: CallbackPin[],
+  lens: number[],
+): Array<{ from: number; to: number; text: string }> {
+  const out: Array<{ from: number; to: number; text: string }> = [];
+  let t = 0;
+  pins.forEach((p, i) => {
+    const len = lens[i] ?? p.end - p.start;
+    if (p.kind === "youtube" && p.credit) out.push({ from: t, to: t + len, text: p.credit });
+    t += len;
+  });
+  return out;
+}
+
+/**
+ * The credit shown over each shot (pure): the handle of the creator whose pin is playing at that moment of the link's
+ * file, Pulse's own footage and official footage nothing.
+ */
 export function shotCredits(
   shots: Shot[],
-  links: Array<{ clip: CallbackPin }>,
+  segments: Array<Array<{ from: number; to: number; text: string }>>,
 ): Array<{ start: number; end: number; text: string }> {
   const out: Array<{ start: number; end: number; text: string }> = [];
-  for (const s of shots) {
-    const pin = links[s.link]?.clip;
-    const text = pin?.kind === "youtube" && pin.credit ? pin.credit : "";
-    if (!text) continue;
-    const last = out.at(-1);
-    if (last && last.text === text && Math.abs(last.end - s.at) < 0.02)
-      last.end = s.at + s.seconds;
-    else out.push({ start: s.at, end: s.at + s.seconds, text });
+  for (const s of [...shots].sort((a, b) => a.at - b.at)) {
+    for (const g of segments[s.link] ?? []) {
+      const a = Math.max(s.from, g.from);
+      const b = Math.min(s.from + s.seconds, g.to);
+      if (b - a < 0.02) continue;
+      const start = round(s.at + (a - s.from));
+      const end = round(s.at + (b - s.from));
+      const last = out.at(-1);
+      if (last && last.text === g.text && Math.abs(last.end - start) < 0.02) last.end = end;
+      else out.push({ start, end, text: g.text });
+    }
   }
   return out;
 }

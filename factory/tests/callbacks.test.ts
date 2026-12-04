@@ -7,6 +7,11 @@ import path from "node:path";
 import {
   callbackBrief,
   callbackCaptions,
+  callbackHardProblems,
+  creditSegments,
+  linkPins,
+  serialComma,
+  wordedNumber,
   callbackProblems,
   callbackStory,
   chainProblems,
@@ -359,11 +364,19 @@ test("shots tile the whole Short, open on the payoff clip and loop back to its f
   const links = [{ seconds: 8, hearFrom: 3 }, { seconds: 8 }, { seconds: 10 }];
   const shots = planShots(spans, heard, links, 32);
   assert.deepEqual(shotGaps(shots, 32), []);
+  // The hook starts as far into the payoff clip as the loop line lasts (4 s); the loop line plays the clip from 0 up to
+  // there, so its last frame runs straight into the first on a replay.
   assert.equal(shots[0]!.link, 2);
-  assert.equal(shots[0]!.from, 0);
+  assert.equal(shots[0]!.from, 4);
   const last = shots.filter((s) => s.at >= 28);
-  assert.equal(last[0]!.link, 2);
-  assert.equal(last[0]!.from, 0);
+  assert.deepEqual(last.map((s) => [s.link, s.from, s.seconds]), [[2, 0, 4]]);
+  // Every cut is on a whole frame.
+  assert.ok(shots.every((s) => Math.abs(s.at * 30 - Math.round(s.at * 30)) < 1e-6));
+  // A payoff clip too short for that cuts back to its start instead.
+  const short = planShots(spans, heard, [links[0]!, links[1]!, { seconds: 4.5 }], 32);
+  assert.equal(short[0]!.from, 0);
+  assert.equal(short.filter((s) => s.at >= 28)[0]!.from, 0);
+  assert.deepEqual(shotGaps(short, 32), []);
   // The heard moment plays its clip from the heard seconds, with sound; nothing else is audible.
   const loud = shots.filter((s) => s.audible);
   assert.deepEqual(
@@ -388,15 +401,38 @@ test("shots tile the whole Short, open on the payoff clip and loop back to its f
   );
 });
 
-test("a creator's clip carries its handle; Pulse's own footage carries none", () => {
+test("a creator's clip carries its handle while it plays; Pulse's own footage carries none", () => {
   const story = callbackStory(chain());
+  const segs = story.links.map((l) => creditSegments(linkPins(l), linkPins(l).map((p) => p.end - p.start)));
+  // The story's links run in year order: GTA IV (the creator's clip), GTA V, GTA VI (the owner's footage).
   const shots = [
     { link: 2, from: 0, at: 0, seconds: 3 },
     { link: 0, from: 0, at: 3, seconds: 4 },
     { link: 0, from: 4, at: 7, seconds: 2 },
     { link: 1, from: 0, at: 9, seconds: 6 },
   ];
-  assert.deepEqual(shotCredits(shots, story.links), [
-    { start: 3, end: 9, text: "@AutumnTheCuzzy" },
+  assert.deepEqual(shotCredits(shots, segs), [{ start: 3, end: 9, text: "@AutumnTheCuzzy" }]);
+  // A link of the owner's footage then a creator's extra moment: the handle only over the creator's part.
+  const mixed = creditSegments([vod, yt("ccccccccccc", "@maker")], [10, 8]);
+  assert.deepEqual(mixed, [{ from: 10, to: 18, text: "@maker" }]);
+  assert.deepEqual(shotCredits([{ link: 0, from: 6, at: 20, seconds: 6 }], [mixed]), [
+    { start: 24, end: 26, text: "@maker" },
   ]);
+});
+
+test("a draft whose beats do not match the chain is a hard fault; style misses are not", () => {
+  const story = callbackStory(chain());
+  assert.deepEqual(callbackHardProblems(good, story), []);
+  assert.ok(callbackHardProblems({ beats: good.beats.slice(0, 2) }, story).length > 0);
+  assert.ok(callbackHardProblems({ beats: [good.beats[1]!, good.beats[0]!, good.beats[2]!] }, story).length > 0);
+  assert.deepEqual(callbackHardProblems({ beats: good.beats }, story), []);
+});
+
+test("the serial comma and worded numbers are caught without false alarms", () => {
+  assert.equal(serialComma("In GTA 6 you get scooters, couriers, and cars."), true);
+  assert.equal(serialComma("In GTA 5, Trevor yells it, and in GTA 6 it's an app."), false);
+  assert.equal(serialComma("scooters, couriers and cars"), false);
+  assert.equal(wordedNumber("eighteen years later"), true);
+  assert.equal(wordedNumber("about 7.5 million views"), false);
+  assert.equal(wordedNumber("almost 350,000 players"), false);
 });

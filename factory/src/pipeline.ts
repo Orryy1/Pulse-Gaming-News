@@ -275,7 +275,7 @@ import {
   posterProblems,
 } from "./qa/thumbrule.ts";
 import type { renderCallbackShort, renderCutdown, renderGameplayShort } from "./render/render.ts";
-import { PAYOFF_GAME, callbackProblems } from "./callbacks.ts";
+import { PAYOFF_GAME, callbackHardProblems, callbackProblems } from "./callbacks.ts";
 import {
   callbackHoldsPlace,
   callbackSlotDue,
@@ -9884,6 +9884,18 @@ async function stepScript(s: Services, ep: Episode): Promise<void> {
         });
         return;
       }
+      // A callback whose beats still do not match its chain (one game a beat, in order) would show the wrong game's
+      // clip on a line: dropped like a failed fact check, never rendered (src/callbacks.ts callbackHardProblems).
+      const chainFaults = cluster.callback ? callbackHardProblems(script, cluster.callback) : [];
+      if (chainFaults.length) {
+        await transition(s.db, ep.id, "selected", "rejected", {
+          script_json: script,
+          factcheck_json: check,
+          last_error: chainFaults.join(" | "),
+        });
+        log("info", "callback dropped: beats do not match its chain", { episode: ep.id, problems: chainFaults });
+        return;
+      }
       await logEvent(s.db, ep.id, "style_warnings", { problems });
       // Thin after a rewrite: nothing to watch for. A big story is the channel's duty to cover, so it goes on and the
       // owner is told why it reads thin; anything else gives its slot to the next story, and he is told that too.
@@ -16120,14 +16132,14 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
   if (ep.lane === "longform") return stepRenderLong(s, ep);
   if (ep.lane === "cutdown" || ep.lane === "gameplay")
     return stepRenderCutdown(s, ep);
-  // A callback chain Short has its own cut and render (src/callbackstep.ts): pinned clips, no cards.
-  if (ep.story_json.callback) return stepRenderCallback(s, ep, episodeDir(s.cfg, ep.id));
   // The PC picture checker is down and nothing paid may stand in: a Short built on third-party pictures waits for it
   // rather than render now and go out unchecked. Shorts already checked, and the owner's gameplay, are not held.
   if (s.cfg.visionQa && s.cfg.visionHold && (await s.visionDown?.().catch(() => false))) {
     await holdForVision(s, ep);
     return;
   }
+  // A callback chain Short has its own cut and render (src/callbackstep.ts): pinned clips, no cards.
+  if (ep.story_json.callback) return stepRenderCallback(s, ep, episodeDir(s.cfg, ep.id));
   const dir = episodeDir(s.cfg, ep.id);
   const script = ep.script_json!;
   const assets = { ...(ep.assets_json ?? {}) };

@@ -490,6 +490,15 @@ const PUNCH = 1.1;
 const clamp = { extrapolateLeft: "clamp", extrapolateRight: "clamp" } as const;
 const CARD_HOLD = 240; // frames the full lower third stays before collapsing to a tag
 
+/** Whether a moment from `from` for `len` frames shares the screen with an entry's full lower third. Pure. */
+export function underFullCard(from: number, len: number, cards: ReadonlyArray<readonly [number, number]>): boolean {
+  return cards.some(([a, z]) => from < z && from + len > a);
+}
+/** When an entry's full lower third (EntryCard) is up, before it collapses to its tag: [first frame, end). Pure. */
+export function fullCardSpan(from: number, frames: number): [number, number] {
+  return [from, from + Math.min(CARD_HOLD, Math.max(60, frames - 30)) + 14];
+}
+
 export const SAMPLE_LONG_PROPS: LongProps = {
   title: "Every Resident Evil Game Ranked",
   kicker: "Worst to best, by pure dread",
@@ -3291,6 +3300,23 @@ export const Long: React.FC<LongProps> = (props) => {
       ) && !packRef.current?.has(windowIndex.get(`${e}:${m}`) ?? -1),
   };
   const spanOf = (k: number): SentenceSpan => sentenceSpan(windows, k, fps, spanLook);
+  // Each entry's full lower third, timed as the EntryCards below are: a panel low on the screen rises above it
+  // while it is up (4 Dec 2026: the release-journey timeline sat on "SLAY THE SPIRE").
+  const fullCards: Array<[number, number]> = props.segments.flatMap((s, i): Array<[number, number]> => {
+    if (s.kind !== "beat") return [];
+    if (s.visual?.kind === "rank") {
+      const len = Math.max(1, ends[i]! - starts[i]!);
+      const lead = Math.max(0, Math.min(len - 60, clipFrames("rank", i)));
+      return [fullCardSpan(starts[i]! + lead, len - lead)];
+    }
+    if (s.visual?.kind === "chapter") {
+      const pause = breakAt(i);
+      const span = Math.max(1, chapterEnd(i) - starts[i]! - pause);
+      const desk = Math.min(Math.max(0, span - 60), clipFrames("desk", i));
+      return [fullCardSpan(starts[i]! + pause + desk, span - desk)];
+    }
+    return [];
+  });
   const captionWaits = (k: number): boolean => captionHeld(windows, k, fps, spanLook);
   // Moment sounds, gated (src/render/soundscape.ts): glints on numbers and whooshes on pop-in pictures,
   // spaced out and kept clear of each entry's own swell and landing.
@@ -5330,7 +5356,7 @@ export const Long: React.FC<LongProps> = (props) => {
                 }
               />
             ) : m.graphic.kind === "timeline" ? (
-              <TimelineMoment g={m.graphic} len={len} />
+              <TimelineMoment g={m.graphic} len={len} overCard={underFullCard(from, len, fullCards)} />
             ) : m.graphic.kind !== "none" &&
               // The suite's own kinds have no card: with no style that fits, the picture carries the line.
               !["map", "bars", "share", "specs", "lineage"].includes(

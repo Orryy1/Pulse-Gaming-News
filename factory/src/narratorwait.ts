@@ -76,7 +76,6 @@ export async function longUnfinished(db: Db, now: Date): Promise<string | undefi
   return row?.id;
 }
 
-/** Takes of this episode the narration check found fault with, since it was last brought back by hand. */
 /** The faults of the failed narration check before the latest one, since the last retry (src/qa/narration.ts heardAgain). */
 export async function earlierFaults(db: Db, id: string): Promise<Array<{ at: number; meant: string; heard: string }>> {
   const rows = await db.query<{ issues: unknown }>(
@@ -91,6 +90,7 @@ export async function earlierFaults(db: Db, id: string): Promise<Array<{ at: num
     : [];
 }
 
+/** Takes of this episode the narration check found fault with, since it was last brought back by hand. */
 export async function failedChecks(db: Db, id: string): Promise<number> {
   const [row] = await db.query<{ n: string | number }>(
     `SELECT count(*) AS n FROM events WHERE episode_id = $1 AND kind = 'narration_check' AND detail->>'ok' = 'false'

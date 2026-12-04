@@ -10894,9 +10894,12 @@ async function stepVoice(s: Services, ep: Episode): Promise<void> {
     if (!check.ok) {
       const faults = await failedChecks(s.db, ep.id);
       // A fault heard again at the same place in the take before is the voice's own (4 Dec 2026, src/qa/narration.ts).
-      if (faults > 1) check.issues = heardAgain(check.issues, await earlierFaults(s.db, ep.id));
+      if (faults > 1) check.issues = heardAgain(check.issues, await earlierFaults(s.db, ep.id), narration.durationSeconds);
       // Words the script never had, heard twice over, never go out: unscripted speech is unchecked speech (3 Dec 2026).
-      if (faults <= 1 || check.issues.some((x) => x.confirmed))
+      // A slip that came back is named so: the hands-off watch treats it as the script's problem, not a retry's.
+      if (faults > 1 && check.issues.some((x) => x.confirmed))
+        throw new Error(`narration check: the same slip came back, voicing again: ${narrationSummary(check)}`);
+      if (faults <= 1)
         throw new Error(
           `narration check failed, voicing again: ${narrationSummary(check)}`,
         );

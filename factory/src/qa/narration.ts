@@ -871,28 +871,36 @@ export function dropShuffles(issues: NarrationIssue[]): NarrationIssue[] {
 
 /** This many words the script never had are worth a second listen; fewer is Whisper splitting a word. */
 export const UNSCRIPTED_WORDS = 3;
+/** heardAgain leaves the narration's last seconds alone: silence makes Whisper invent the same words every take. */
+export const HEARD_AGAIN_TAIL = 4;
+/** Words Whisper writes where nobody spoke (its training's sign-offs), never evidence of the voice's own slip. */
+const INVENTED = new Set("thank thanks watching subscribe subtitles subtitle captions amara".split(" "));
 
 /**
  * Faults heard again at the same place in the next take, marked confirmed (4 Dec 2026: the Iron Man disc Short went out
  * with "collect" spoken before "Disc collectors" in both takes, once as "Disc" heard as "collect. This", once as an
  * extra "collect."; one word was too short for the relisten above). An extra word (nothing meant there) of four letters
  * or more, heard in the previous take's fault within `windowS` seconds, is the voice's own. A word heard in place of
- * one meant never is: Whisper mishears the same name the same way every take. Pure.
+ * one meant never is: Whisper mishears the same name the same way every take. Nor is anything in the last
+ * HEARD_AGAIN_TAIL seconds, or a word Whisper is known to invent or a laugh it writes down ("Thank you.", "Haha."): those
+ * come back in the same place every take of the same script. Pure.
  */
 export function heardAgain(
   now: readonly NarrationIssue[],
   before: readonly NarrationIssue[],
+  /** The narration's length in seconds. */
+  seconds: number,
   windowS = 2.5,
 ): NarrationIssue[] {
   const extra = (x: NarrationIssue) => {
-    const meant = new Set(x.meant.split(/s+/).flatMap(tokens));
+    const meant = new Set(x.meant.split(/\s+/).flatMap(tokens));
     return x.heard
-      .split(/s+/)
+      .split(/\s+/)
       .flatMap(tokens)
-      .filter((t) => t.length >= 4 && !meant.has(t));
+      .filter((t) => t.length >= 4 && !meant.has(t) && !INVENTED.has(t) && !/^(h+a+)+h*$|^h+m+$|^u+[hm]+$/.test(t));
   };
   return now.map((x) => {
-    if (x.confirmed || x.meant.trim()) return x;
+    if (x.confirmed || x.meant.trim() || x.at >= seconds - HEARD_AGAIN_TAIL) return x;
     const mine = extra(x);
     const again = mine.length > 0 && before.some((b) => Math.abs(b.at - x.at) <= windowS && extra(b).some((t) => mine.includes(t)));
     return again ? { ...x, confirmed: true } : x;

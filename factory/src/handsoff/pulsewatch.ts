@@ -212,7 +212,7 @@ export function normaliseError(e: string): string {
 
 /** Content judgements the factory makes on purpose: a rejected Short is the checks working, not a fault (pure). */
 export const CONTENT_ERROR =
-  /fact-?check|QA (held|failed)|clarity|spoiler|release gate|rubric|rejected|writer notes|not about|demand|duplicate|already covered|stale/i;
+  /fact-?check|QA (held|failed)|clarity|spoiler|release gate|rubric|rejected|writer notes|not about|demand|duplicate|already covered|stale|same slip came back/i;
 
 /** Long lanes: an episode of these takes hours, and one lost costs a long video. */
 export const LONG_LANES = ["longform", "documentary"];

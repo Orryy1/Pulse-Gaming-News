@@ -18,6 +18,13 @@ import {
   type PlannedScene,
 } from "../../codescene.ts";
 import { fitSize, type Face } from "../packs/fit.ts";
+import {
+  spanBox,
+  spanLabelLayout,
+  spanLabelSize,
+  SPAN_LABEL_LINE,
+  SPAN_LANE_STEP,
+} from "./spanlayout.ts";
 
 const clamp = { extrapolateLeft: "clamp", extrapolateRight: "clamp" } as const;
 const easeOut = (t: number) => 1 - (1 - t) ** 3;
@@ -500,6 +507,13 @@ const SpanRuler: React.FC<P<Extract<CodeScene, { type: "span" }>>> = ({
   const years = Math.round(big.g);
   const months = Math.round(big.g * 12);
   const gapText = years >= 2 ? `${years} YEARS` : `${months} MONTHS`;
+  const box = spanBox(W);
+  // Each pin's box takes the first lane where it clears the others (above, below, a second row below).
+  const spots = spanLabelLayout(
+    s.pins.map((p) => xOf(p.date)),
+    W,
+    box,
+  );
   return (
     <AbsoluteFill>
       <div style={{ padding: "0 64px" }}>
@@ -592,12 +606,9 @@ const SpanRuler: React.FC<P<Extract<CodeScene, { type: "span" }>>> = ({
           6 + ((x - left) / width) * Math.max(30, landAt - 8),
           12 + ((x - left) / width) * Math.max(30, landAt - 8),
         );
-        const below = i % 2 === 1;
+        const { lx, lane, align } = spots[i]!;
+        const below = lane > 0;
         const year = p.date.slice(0, 4);
-        const box = Math.min(340, W / 3);
-        const lx = Math.max(32, Math.min(W - box - 32, x - box / 2));
-        const align =
-          lx === 32 ? "left" : lx === W - box - 32 ? "right" : "center";
         return (
           <React.Fragment key={i}>
             <div
@@ -619,7 +630,7 @@ const SpanRuler: React.FC<P<Extract<CodeScene, { type: "span" }>>> = ({
                 position: "absolute",
                 left: lx,
                 width: box,
-                top: below ? axisY + 42 : undefined,
+                top: below ? axisY + 42 + (lane - 1) * SPAN_LANE_STEP : undefined,
                 bottom: below ? undefined : SCENE_H - axisY + 88,
                 textAlign: align,
                 opacity: on,
@@ -639,8 +650,8 @@ const SpanRuler: React.FC<P<Extract<CodeScene, { type: "span" }>>> = ({
                 style={{
                   fontFamily: BODY,
                   fontWeight: 800,
-                  fontSize: 34,
-                  lineHeight: 1.15,
+                  fontSize: spanLabelSize(p.label, box) ?? 24,
+                  lineHeight: SPAN_LABEL_LINE,
                   color: COLOUR.muted,
                 }}
               >

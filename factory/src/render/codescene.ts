@@ -16,6 +16,7 @@ import type { Segment } from "./timeline.ts";
 import type { Word } from "../voice/elevenlabs.ts";
 import type { RenderPlan, SfxCue } from "./plan.ts";
 import { keyTime } from "./longplan.ts";
+import { spanFits } from "./components/codescene/spanlayout.ts";
 import { LEVEL, SFX, leadFrames, sfxFile } from "./soundscape.ts";
 
 export type SceneBiome = "desert" | "snow" | "sea";
@@ -223,7 +224,9 @@ export function sceneForSegment(
         days.every((d, i) => i === 0 || d > days[i - 1]!) &&
         pins.every((p) => figureIn(p.date.slice(0, 4), sourced)) &&
         // Over two years end to end, or the ruler says nothing a list would not.
-        (days.at(-1)! - days[0]!) / 86400000 >= 730
+        (days.at(-1)! - days[0]!) / 86400000 >= 730 &&
+        // Every label two lines at most and every box clear of the others on the Short board (4 Dec 2026).
+        spanFits(pins)
       )
         return { type: "span", title: v.primary, pins };
     }

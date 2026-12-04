@@ -26,6 +26,12 @@ import { displayText } from "../timeline.ts";
 import { TextureBackground, type BackgroundKind } from "./Backgrounds.tsx";
 import { fitBlock, fitSize, textWidth, LOWER_THIRD } from "./packs/fit.ts";
 
+/**
+ * The top of an entry's full lower third (src/render/Long.tsx EntryCard, bottom-aligned at 72 px): its tallest part is
+ * the text column beside the cover, a two-line 92 px title, the meta line and a verdict chip, about 290 px.
+ */
+export const ENTRY_CARD_TOP = 72 + 290;
+
 export interface MomentGraphic {
   kind:
     | "none"
@@ -1119,10 +1125,12 @@ export const HeadlineMoment: React.FC<{
 };
 
 /** Years along a line that draws itself left to right, each stop popping in as the line reaches it. */
-export const TimelineMoment: React.FC<{ g: MomentGraphic; len: number }> = ({
-  g,
-  len,
-}) => {
+export const TimelineMoment: React.FC<{
+  g: MomentGraphic;
+  len: number;
+  /** An entry's full lower third (rank badge, cover and title) is up during this moment: sit above it. */
+  overCard?: boolean;
+}> = ({ g, len, overCard = false }) => {
   const { frame, fps, out, visible } = useInOut(len, 240);
   const rows = g.items
     .map((x) => {
@@ -1164,7 +1172,8 @@ export const TimelineMoment: React.FC<{ g: MomentGraphic; len: number }> = ({
         left: (1920 - W - 80) / 2,
         // Clear of the chapter tag and title bar in the lower third (the panel sat on them, 30 Oct 2026).
         // Clear of the chapter tag below it, even with two-line labels (Vice City 5:37, 1 Nov 2026).
-        bottom: LOWER_THIRD + 56,
+        // Above an entry's full lower third while that is up (4 Dec 2026).
+        bottom: overCard ? ENTRY_CARD_TOP + 24 : LOWER_THIRD + 56,
         width: W + 80,
         padding: "30px 40px 40px",
         opacity: panelIn * out,

@@ -68,3 +68,10 @@ Daily record of the 30-day growth sprint (21 Nov to 20 Dec 2026), written by the
 - Search-demand picking in the long slots: DONE earlier (DEMAND_GATE_LONG=true); checked live: 04:35 pick had 14 of 20 topics with a figure, 09:52 pick 17 of 20 and one topic dropped for no demand. Still open: old readings of 0 from failed page reads count as real (queue 83).
 - GTA 6 search Shorts switched off (SEARCH_PER_DAY=0, SEARCH_PER_DAY_LAUNCH=0): since 24 Nov 11 GTA Shorts drew 510 views (median 38, 0 subscribers) against 10,242 for 13 others (median 650, 3 subscribers). Three of the last six search Shorts were thrown out as having no answer. Judge 17 Dec; bring back only with data.
 - Fault work: see the fault ledger, 3 Dec.
+
+## Fri 4 Dec (daily review, run at about 09:45-11:00 UK)
+
+- Ocarina retrospective cleared: DONE as far as the plan allows. retros.json has Ocarina allowed from 4 Dec, but RETRO_ENABLED is off and every game is "on": false. Not switched on: long yield is 6 published of 92 begun in 30 days, and tomorrow's long-video verdict decides the long strands. Carried to 5 Dec.
+- Check Studio for auto-dubbing in the PC's Brave: NOT DONE. Brave's Studio tab never finished loading (page stuck past 45 s, twice); the built-in browser is signed in to a different channel, not Pulse. Carried to 5 Dec.
+- Carried items checked: Instagram Trial Reels are already on (IG_TRIAL_SHARE=0.5 on the Mac), so that item is closed. CUTDOWNS_ENABLED (still off, default false), gap writer proof, social cut and trending sound: not reached; carried in that order.
+- Fault work (not a sprint item): duplicate Halo Short traced and the same-story guard built (see the fault ledger, 4 Dec).

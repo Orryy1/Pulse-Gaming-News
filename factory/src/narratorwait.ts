@@ -75,3 +75,13 @@ export async function longUnfinished(db: Db, now: Date): Promise<string | undefi
   );
   return row?.id;
 }
+
+/** Takes of this episode the narration check found fault with, since it was last brought back by hand. */
+export async function failedChecks(db: Db, id: string): Promise<number> {
+  const [row] = await db.query<{ n: string | number }>(
+    `SELECT count(*) AS n FROM events WHERE episode_id = $1 AND kind = 'narration_check' AND detail->>'ok' = 'false'
+       AND created_at > COALESCE((SELECT max(created_at) FROM events WHERE episode_id = $1 AND kind = 'retried'), '-infinity')`,
+    [id],
+  );
+  return Number(row?.n ?? 0);
+}

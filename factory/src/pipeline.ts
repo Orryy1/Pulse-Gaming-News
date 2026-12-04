@@ -379,7 +379,7 @@ import { isVisionPaused, whenVisionPaused } from "./assets/visionrelay.ts";
 import { REVIEWER_SLOT_MARGIN_MINUTES, lacksReviewer, reviewerRetryAt, reviewerWaitingSince } from "./reviewerwait.ts";
 import { clipKey } from "./qa/recut.ts";
 import { reconClip } from "./render/fillerplan.ts";
-import { NARRATOR_RETRY_MINUTES, NARRATOR_SLOT_MARGIN_MINUTES, NARRATOR_WAIT_HOURS, SHORT_NARRATOR_RETRY_MINUTES, lacksNarrator, longUnfinished, shortNarratorWaitHours, waitingSince } from "./narratorwait.ts";
+import { NARRATOR_RETRY_MINUTES, NARRATOR_SLOT_MARGIN_MINUTES, NARRATOR_WAIT_HOURS, SHORT_NARRATOR_RETRY_MINUTES, failedChecks, lacksNarrator, longUnfinished, shortNarratorWaitHours, waitingSince } from "./narratorwait.ts";
 import { readRequests, requestsBlock } from "./social/requests.ts";
 import {
   buildTags,
@@ -10891,12 +10891,9 @@ async function stepVoice(s: Services, ep: Episode): Promise<void> {
           .map((p) => `${p.seconds}s between "${p.before}" and "${p.after}"`),
       });
     if (!check.ok) {
-      const [prior] = await s.db.query<{ n: string | number }>(
-        `SELECT count(*) AS n FROM events WHERE episode_id = $1 AND kind = 'narration_check' AND detail->>'ok' = 'false'`,
-        [ep.id],
-      );
+      const faults = await failedChecks(s.db, ep.id);
       // Words the script never had, heard twice over, never go out: unscripted speech is unchecked speech (3 Dec 2026).
-      if (Number(prior?.n ?? 0) <= 1 || check.issues.some((x) => x.confirmed))
+      if (faults <= 1 || check.issues.some((x) => x.confirmed))
         throw new Error(
           `narration check failed, voicing again: ${narrationSummary(check)}`,
         );

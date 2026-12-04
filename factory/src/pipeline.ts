@@ -14367,6 +14367,9 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
             entry: g.entry,
             held: (assets.images ?? []).filter((i) => i.beatIndex === g.entry),
             barred: { files: assets.releaseRepair?.excludedFiles, sources: assets.releaseRepair?.excludedSources },
+            campaign: scopeOf(script) === "campaign",
+            withText: async (files) =>
+              (await rankStills(s.llm, [{ key: "m0", show: entry.game_title, sentence: "" }], files.map((file) => ({ file })), path.join(dir, `entry_${g.entry}`, "topup", "score"), scopeOf(script))).withText,
             findApp: () => steamAppForEntry(s, entry),
             fetchArt: (app, to, max) => s.fetchArt(app, to, max),
           })

@@ -695,6 +695,7 @@ import {
   muteFaults,
   passDecision,
 } from "./qa/graphicscheck.ts";
+import { steamTopUp } from "./assets/steamtopup.ts";
 import { gateSequence, gateShots, scoreShots, releaseGateStep, shortMismatches, type ScoredShot } from "./qa/releaseGate.ts";
 import { renderedEdgeText, shotsAt } from "./qa/edgetext.ts";
 import { releaseWriterNotes, writerNoteHits } from "./editorial/writernotes.ts";
@@ -14359,6 +14360,17 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
     for (const g of gaps) {
       const entry = ranked[g.entry];
       if (!entry) continue;
+      // LONG_TOPUP_STEAM: the game's Steam screenshots first, when the chapter holds none (src/assets/steamtopup.ts).
+      const steam = s.cfg.longTopupSteam
+        ? await steamTopUp({
+            dir,
+            entry: g.entry,
+            held: (assets.images ?? []).filter((i) => i.beatIndex === g.entry),
+            barred: { files: assets.releaseRepair?.excludedFiles, sources: assets.releaseRepair?.excludedSources },
+            findApp: () => steamAppForEntry(s, entry),
+            fetchArt: (app, to, max) => s.fetchArt(app, to, max),
+          })
+        : [];
       // The IGDB pictures this entry already has are skipped: IGDB lists a game's pictures in one order, so the
       // top-up used to download the first eight again and add nothing new (Mass Effect ranking, 25 Nov 2026).
       const held = new Set(
@@ -14380,6 +14392,26 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
           held,
         )
         .catch(() => [] as VisualAsset[]);
+      for (const a of steam) {
+        const aspect = await s.imageAspect(path.join(dir, a.file)).catch(() => 16 / 9);
+        const img = { ...a, aspect, beatIndex: g.entry };
+        (assets.images ??= []).push(img);
+        images.push({
+          file: a.file,
+          sourceUrl: a.sourceUrl,
+          named: undefined,
+          kind: a.kind,
+          aspect,
+          beatIndex: g.entry,
+          credit: photoCredit(img),
+          moment: undefined,
+          label: undefined,
+          layers: undefined,
+          fillFile: undefined,
+          upFile: undefined,
+        });
+        added++;
+      }
       for (const a of more.filter((x) => x.kind !== "capsule")) {
         const file = path.join(`entry_${g.entry}`, "more", a.file);
         if ((assets.images ?? []).some((i) => i.file === file)) continue;

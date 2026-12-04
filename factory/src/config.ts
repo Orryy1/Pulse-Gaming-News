@@ -1874,6 +1874,8 @@ export interface Config {
    * reboots are still refused (src/assets/steamedition.ts). Default on.
    */
   steamEditions: boolean;
+  /** LONG_TOPUP_STEAM: a long video's thin chapter is topped up with Steam screenshots too (src/assets/steamtopup.ts). */
+  longTopupSteam?: boolean;
   /**
    * STEAM_LOOKUP_RETRY: seconds to wait before asking Steam's store again when it refuses (403, 429, a server fault),
    * e.g. "20,60". Without it a refusal read as "not on Steam" and the game lost its trailers and screenshots
@@ -2958,6 +2960,7 @@ export function loadConfig(): Config {
     longMinMovingShare: Math.min(0.9, Math.max(0, Number(str("LONG_MIN_MOVING_SHARE", "0.5")) || 0)),
     longEntryClipTargets: Math.min(40, Math.max(1, int("LONG_ENTRY_CLIP_TARGETS", 24))),
     steamEditions: bool("STEAM_EDITIONS", true),
+    longTopupSteam: bool("LONG_TOPUP_STEAM", false),
     steamLookupRetry: str("STEAM_LOOKUP_RETRY", "")
       .split(",")
       .map(Number)

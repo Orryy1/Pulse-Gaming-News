@@ -9,7 +9,8 @@ import type { VisualAsset } from "./steam.ts";
 /** The most screenshots one chapter's top-up adds. */
 export const TOPUP_STEAM_SCREENS = 8;
 
-export const isSteamAsset = (a: { provenance?: string }): boolean => !!a.provenance?.startsWith("Steam store asset");
+export const isSteamAsset = (a: { provenance?: string }): boolean =>
+  !!a.provenance?.startsWith("Steam store asset");
 
 /**
  * The Steam screenshots and hero art to add to one chapter, fetched into <chapter>/topup, their files relative to the
@@ -21,29 +22,46 @@ export async function steamTopUp<App>(o: {
   dir: string;
   entry: number;
   /** The chapter's pictures so far. */
-  held: ReadonlyArray<{ file: string; provenance?: string; kind?: string; sourceUrl?: string }>;
+  held: ReadonlyArray<{
+    file: string;
+    provenance?: string;
+    kind?: string;
+    sourceUrl?: string;
+  }>;
   campaign?: boolean;
   /** The indexes of the pictures that carry text (src/assets/stillscore.ts). */
   withText: (files: string[]) => Promise<ReadonlySet<number>>;
   /** Files and addresses an earlier release check barred. */
   barred?: { files?: readonly string[]; sources?: readonly string[] };
   findApp: () => Promise<App | undefined>;
-  fetchArt: (app: App, dir: string, maxScreens: number) => Promise<VisualAsset[]>;
+  fetchArt: (
+    app: App,
+    dir: string,
+    maxScreens: number,
+  ) => Promise<VisualAsset[]>;
 }): Promise<VisualAsset[]> {
   if (o.held.some(isSteamAsset)) return [];
   try {
     const app = await o.findApp();
     if (!app) return [];
     const base = `entry_${o.entry}/topup`;
-    const got = await o.fetchArt(app, path.join(o.dir, base), TOPUP_STEAM_SCREENS);
-    const norm = (f: string) => f.replace(/\/g, "/");
+    const got = await o.fetchArt(
+      app,
+      path.join(o.dir, base),
+      TOPUP_STEAM_SCREENS,
+    );
+    const norm = (f: string) => f.split("\\").join("/");
     const files = new Set((o.barred?.files ?? []).map(norm));
     const pictures = new Set([
       ...o.held.map((a) => pictureKey(a)),
-      ...(o.barred?.sources ?? []).map((sourceUrl) => pictureKey({ sourceUrl })),
+      ...(o.barred?.sources ?? []).map((sourceUrl) =>
+        pictureKey({ sourceUrl }),
+      ),
     ]);
     const fresh = got
-      .filter((a) => a.kind === "hero" || (a.kind === "screenshot" && !o.campaign))
+      .filter(
+        (a) => a.kind === "hero" || (a.kind === "screenshot" && !o.campaign),
+      )
       .map((a) => ({ ...a, file: path.join(base, a.file) }))
       .filter((a) => !files.has(norm(a.file)) && !pictures.has(pictureKey(a)));
     if (!fresh.length) return [];

@@ -4,7 +4,7 @@ import { steamTopUp, TOPUP_STEAM_SCREENS } from "../src/assets/steamtopup.ts";
 import type { VisualAsset } from "../src/assets/steam.ts";
 
 const art = (kind: string, n: number): VisualAsset =>
-  ({ kind, file: `assets/${kind}_${n}.jpg`, sourceUrl: `https://s/${kind}_${n}.jpg`, provenance: 'Steam store asset for "X" (app 1)' }) as VisualAsset;
+  ({ kind, file: `assets/${kind}_${n}.jpg`, sourceUrl: `https://cdn.steamstatic.com/${kind}_${n}.jpg`, provenance: 'Steam store asset for "X" (app 1)' }) as VisualAsset;
 const fetched = [art("hero", 0), art("capsule", 1), art("logo", 2), art("screenshot", 3), art("screenshot", 4)];
 const unix = (f: string) => f.replace(/\\/g, "/");
 
@@ -46,7 +46,7 @@ test("barred files and addresses stay out", async () => {
     withText: async () => new Set<number>(),
     entry: 1,
     held: [],
-    barred: { files: ["entry_1/topup/assets/screenshot_3.jpg"], sources: ["https://s/hero_0.jpg"] },
+    barred: { files: ["entry_1/topup/assets/screenshot_3.jpg"], sources: ["https://cdn.steamstatic.com/hero_0.jpg"] },
     findApp: async () => 1,
     fetchArt: async () => fetched,
   });
@@ -70,6 +70,6 @@ test("a chapter holding any Steam picture is left alone, and a held address is n
   const none = async () => new Set<number>();
   const base = { dir: "/ep", entry: 0, findApp: async () => 1, fetchArt: async () => fetched, withText: none };
   assert.deepEqual(await steamTopUp({ ...base, held: [{ file: "a.jpg", kind: "hero", provenance: 'Steam store asset for "X"' }] }), []);
-  const got = await steamTopUp({ ...base, held: [{ file: "b.jpg", sourceUrl: "https://s/hero_0.jpg" }] });
+  const got = await steamTopUp({ ...base, held: [{ file: "b.jpg", sourceUrl: "https://cdn.steamstatic.com/hero_0.jpg" }] });
   assert.deepEqual(got.map((a) => a.kind), ["screenshot", "screenshot"]);
 });

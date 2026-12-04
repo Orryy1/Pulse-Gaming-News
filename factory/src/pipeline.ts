@@ -320,7 +320,7 @@ import { normTitle } from "./assets/igdb.ts";
 import type { RenderInput } from "./render/render.ts";
 import type { TechQa } from "./qa/media.ts";
 import type { FactCheck, VisionQa } from "./editorial/schema.ts";
-import { narrationSummary, type NarrationCheck } from "./qa/narration.ts";
+import { heardAgain, narrationSummary, type NarrationCheck } from "./qa/narration.ts";
 import type { YouTubeClient } from "./youtube/upload.ts";
 import type { DiscordMessage } from "./approval/discord.ts";
 import { COLOURS } from "./approval/discord.ts";
@@ -379,7 +379,7 @@ import { isVisionPaused, whenVisionPaused } from "./assets/visionrelay.ts";
 import { REVIEWER_SLOT_MARGIN_MINUTES, lacksReviewer, reviewerRetryAt, reviewerWaitingSince } from "./reviewerwait.ts";
 import { clipKey } from "./qa/recut.ts";
 import { reconClip } from "./render/fillerplan.ts";
-import { NARRATOR_RETRY_MINUTES, NARRATOR_SLOT_MARGIN_MINUTES, NARRATOR_WAIT_HOURS, SHORT_NARRATOR_RETRY_MINUTES, failedChecks, lacksNarrator, longUnfinished, shortNarratorWaitHours, waitingSince } from "./narratorwait.ts";
+import { NARRATOR_RETRY_MINUTES, NARRATOR_SLOT_MARGIN_MINUTES, NARRATOR_WAIT_HOURS, SHORT_NARRATOR_RETRY_MINUTES, earlierFaults, failedChecks, lacksNarrator, longUnfinished, shortNarratorWaitHours, waitingSince } from "./narratorwait.ts";
 import { readRequests, requestsBlock } from "./social/requests.ts";
 import {
   buildTags,
@@ -10893,8 +10893,13 @@ async function stepVoice(s: Services, ep: Episode): Promise<void> {
       });
     if (!check.ok) {
       const faults = await failedChecks(s.db, ep.id);
+      // A fault heard again at the same place in the take before is the voice's own (4 Dec 2026, src/qa/narration.ts).
+      if (faults > 1) check.issues = heardAgain(check.issues, await earlierFaults(s.db, ep.id), narration.durationSeconds);
       // Words the script never had, heard twice over, never go out: unscripted speech is unchecked speech (3 Dec 2026).
-      if (faults <= 1 || check.issues.some((x) => x.confirmed))
+      // A slip that came back is named so: the hands-off watch treats it as the script's problem, not a retry's.
+      if (faults > 1 && check.issues.some((x) => x.confirmed))
+        throw new Error(`narration check: the same slip came back, voicing again: ${narrationSummary(check)}`);
+      if (faults <= 1)
         throw new Error(
           `narration check failed, voicing again: ${narrationSummary(check)}`,
         );

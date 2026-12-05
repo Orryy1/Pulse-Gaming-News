@@ -83,6 +83,7 @@ test("governor: Codex circuit breaker prevents retry storms and routes to local 
     content: "score frame",
     schema: AnswerSchema,
     site: "releasegate",
+    tier: "low",
   });
   assert.deepEqual(first, { ok: true, label: "local-rescue" });
   assert.equal(codexCalls, 1);
@@ -96,10 +97,18 @@ test("governor: Codex circuit breaker prevents retry storms and routes to local 
     content: "score frame 2",
     schema: AnswerSchema,
     site: "releasegate",
+    tier: "low",
   });
   assert.deepEqual(second, { ok: true, label: "local-rescue" });
   assert.equal(codexCalls, 1, "must not spawn Codex again while circuit is open");
   assert.equal(claudeCalls, 1, "must not call Claude again while held");
+  assert.equal(emergencyCalls, 2);
+
+  // 5 Dec 2026: the strongest work (top tier, or pictures) never goes to the emergency fallback; it waits instead.
+  await assert.rejects(
+    llm.structured({ system: "test", content: "write", schema: AnswerSchema, site: "releasegate" }),
+    (err: Error) => err.name === "AllowanceWaitError" && /^waiting for allowance until \S+: /.test(err.message),
+  );
   assert.equal(emergencyCalls, 2);
 });
 

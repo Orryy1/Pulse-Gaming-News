@@ -17,7 +17,7 @@ import { packagingAtLeast } from "./packaging/settings.ts";
 import { openSession, growFromSteam, growFromResearch, growFromArticles } from "./factvault/session.ts";
 import { applyFixes as applyVaultFixes, type Fix as VaultFix } from "./factvault/check.ts";
 import { repairBlockers } from "./factrepair.ts";
-import { longWords, repairLongform } from "./longrepair.ts";
+import { longWords, plainCardFixes, repairLongform } from "./longrepair.ts";
 import { MEND_ROUNDS, mendLongDraft } from "./longmend.ts";
 import { disciplineChapter, docFactLine } from "./docfacts.ts";
 import { countedTitle, disciplineLongform, preFlagFeedback, titleClaimsEvery } from "./editorial/longfacts.ts";
@@ -8328,7 +8328,10 @@ async function repairLongRanking(
   const mend = async (at: typeof start, left: string[]): Promise<boolean> => {
     let d = at;
     for (let round = 1; round <= MEND_ROUNDS; round++) {
-      const next = await mendLongDraft(s.llm, d, left);
+      // 5 Dec 2026: a rank card's wrong year (or a card, the description) is fixed plainly first, since the writer's
+      // mend cannot change it; only the spoken lines go to the writer. Both are checked again together below.
+      const plain = plainCardFixes(d, left, speak);
+      const next = plain.rest.length ? await mendLongDraft(s.llm, plain.draft, plain.rest) : plain.draft;
       if (!next) {
         await logEvent(s.db, ep.id, "fact_repair", { outcome: "mend_not_possible", long: true, round, blockers: left });
         return false;
@@ -8338,6 +8341,8 @@ async function repairLongRanking(
         outcome: r.passed ? "mended" : "mend_recheck_failed",
         long: true,
         round,
+        via: plain.repairs.length ? (plain.rest.length ? "plain+writer" : "plain") : "writer",
+        ...(plain.repairs.length ? { repairs: plain.repairs } : {}),
         blockers: left,
         left: r.left,
         summary: r.summary,

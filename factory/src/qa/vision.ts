@@ -117,6 +117,30 @@ export function framesNamed(problems: string[]): number[] {
   return [...out];
 }
 
+/**
+ * Our word stamps, each tied to the sampled frames it is on screen in (from its moment for STAMP_SECONDS, half a
+ * second's grace before for placement). 4 Dec 2026: a Monster Hunter Short's stamp "ALL UPDATES" over "OUT NOW"
+ * failed it three times as lettering burned into the trailer, each retry dropping an innocent clip. Only those frames
+ * are excused: the same words in any other frame (a trailer's own "OUT NOW" end card) stay a fault.
+ */
+export const STAMP_SECONDS = 84 / 30;
+export function stampFrameNotes(
+  stamps: ReadonlyArray<{ at: number; text?: string; sub?: string }>,
+  times: readonly number[],
+): string[] {
+  const out: string[] = [];
+  for (const [i, t] of times.entries()) {
+    for (const st of stamps) {
+      const words = [st.text, st.sub].filter((w): w is string => !!w?.trim());
+      if (!words.length || t < st.at - 0.5 || t > st.at + STAMP_SECONDS) continue;
+      out.push(
+        `Frame ${i + 1}: our word stamp ${words.map((w) => `"${w}"`).join(" over ")}, one large styled block of words mid-frame`,
+      );
+    }
+  }
+  return out;
+}
+
 export async function visionQa(
   llm: Llm,
   frames: string[],
@@ -130,6 +154,8 @@ export async function visionQa(
     narration?: string;
     /** The Short's own cards: a card caught fading in or out is not lettering burned into the picture. */
     cardTexts?: string[];
+    /** Our word stamps, each named with the frames it shows in (stampFrameNotes). */
+    stampNotes?: string[];
   },
 ): Promise<VisionQa> {
   const content: LlmContent = [];
@@ -155,6 +181,9 @@ export async function visionQa(
       // 5 Nov 2026: our own "DISCOVERY WON" card, caught mid-fade, failed three times as burned-in trailer text.
       (context.cardTexts?.length
         ? `\n\nThe Short's own cards, which fade in and out and may look faint or ghosted in a frame. Lettering that matches these is our graphic, never burned-in text:\n${context.cardTexts.join("\n").slice(0, 2000)}`
+        : "") +
+      (context.stampNotes?.length
+        ? `\n\nThe Short's own word stamps, each on screen only in the frame named. In that frame, lettering that matches is our graphic, never burned-in text; the same words in any other frame are not excused:\n${context.stampNotes.join("\n").slice(0, 1500)}`
         : ""),
   });
   const system =

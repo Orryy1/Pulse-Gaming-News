@@ -691,7 +691,7 @@ import {
 import { ccCredit } from "./render/cleanframe.ts";
 import { offendingMedia, dropOffending, rebindMisfitsToPeople, rememberUnsafe, flattenDepthFaults } from "./qa/retry.ts";
 import { CREDIT_RULE, givenSources, scrubScriptCredits } from "./editorial/credits.ts";
-import { shortSampleTimes, framesNamed } from "./qa/vision.ts";
+import { shortSampleTimes, framesNamed, stampFrameNotes } from "./qa/vision.ts";
 import {
   checkFrame,
   clearOfEntrances,
@@ -1338,6 +1338,7 @@ export interface Services {
       heroRule?: boolean;
       narration?: string;
       cardTexts?: string[];
+      stampNotes?: string[];
     },
   ): Promise<VisionQa>;
   /** The ElevenLabs cycle: what is left and what would be lost at the reset (undefined when unknown). */
@@ -17649,6 +17650,7 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
       headline: script.headline,
       gameTitle: script.game_title,
       narration: narrationOf(script),
+      stampNotes: stampFrameNotes(shownStamps, times),
       cardTexts: segments.flatMap((g) => [
         ...(g.visual && g.visual.kind !== "none"
           ? [g.visual.primary, g.visual.secondary, ...(g.visual.items ?? [])].filter(

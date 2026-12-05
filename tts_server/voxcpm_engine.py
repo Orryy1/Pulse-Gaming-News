@@ -67,8 +67,15 @@ class VoxCPMEngine:
 
             # The VoxCPM library handles device placement internally via its
             # device kwarg - .to() is not exposed and not needed.
-            self._model = VoxCPM.from_pretrained(self._model_path, device=self.device)
-            log.info("VoxCPM 2 loaded.")
+            # Disable ModelScope zipenhancer denoiser by default (requires gated
+            # ModelScope auth and is unnecessary for studio-clean reference clips).
+            load_denoiser = os.getenv("VOXCPM_LOAD_DENOISER", "false").lower() in ("1", "true", "yes")
+            self._model = VoxCPM.from_pretrained(
+                self._model_path,
+                device=self.device,
+                load_denoiser=load_denoiser,
+            )
+            log.info(f"VoxCPM 2 loaded (load_denoiser={load_denoiser}).")
         except ImportError as e:
             raise RuntimeError(
                 "voxcpm package not installed. Run setup.bat first.\n"

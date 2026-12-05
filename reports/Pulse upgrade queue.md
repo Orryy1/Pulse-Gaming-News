@@ -2,6 +2,10 @@
 
 Ranked list the weekly improvement task (Thursdays 11:00) works from. Top item first. Each entry says why, what to build and how we'll know it worked.
 
+## Next engine pick, 5 Dec 22:35: single-game history longs starved of pictures
+
+'The Fall and Return of Cyberpunk 2077' stopped before render: 17% empty slate (limit 8%), chapters short by about 127 to 149 s each, all Cyberpunk 2077. First read that episode's per-chapter media and why it ran out (one game shared across chapters, download blocks, or the picture checks rejecting). Check whether LONG_TOPUP_STEAM (built, off) would add anything: it only helps chapters holding no Steam picture. Not yet diagnosed. Judge by: long videos stopped for empty slate.
+
 ## Built, not switched on, 4 Dec (engine): Steam art for thin long-video chapters (LONG_TOPUP_STEAM)
 
 Merged 9fb17cfb1. Switch on only after a before and after render of a thin chapter has been read by frames (ep_20261203_617090fe, Half-Life 2 ranking, entries 2, 3 and 8). If its chapters already hold a Steam picture, or the video is campaign-scoped (hero art only), it adds little: check the plate seconds after.

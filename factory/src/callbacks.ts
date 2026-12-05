@@ -40,6 +40,8 @@ const PinSchema = z.discriminatedUnion("kind", [
     start: z.number().nonnegative(),
     end: z.number().positive(),
     checked: z.boolean().default(true),
+    /** true: the whole frame across the width over a blurred fill (the subject is off centre), never the centre crop. */
+    fit: z.boolean().optional(),
   }),
   z.object({
     kind: z.literal("youtube"),
@@ -53,6 +55,7 @@ const PinSchema = z.discriminatedUnion("kind", [
       .optional(),
     /** false until someone has watched the cut and confirmed the range shows the moment: the chain waits for it. */
     checked: z.boolean().default(true),
+    fit: z.boolean().optional(),
   }),
   z.object({
     kind: z.literal("scene"),
@@ -61,6 +64,7 @@ const PinSchema = z.discriminatedUnion("kind", [
     start: z.number().nonnegative(),
     end: z.number().positive(),
     checked: z.boolean().default(true),
+    fit: z.boolean().optional(),
   }),
 ]);
 export type CallbackPin = z.infer<typeof PinSchema>;
@@ -179,7 +183,7 @@ export function linkPins(l: Pick<CallbackLink, "clip" | "extra">): CallbackPin[]
 
 /** A pin's cache key: the same clip is fetched once, whichever chain asks for it (pure). */
 export function pinKey(pin: CallbackPin): string {
-  const range = `${pin.start.toFixed(1)}-${pin.end.toFixed(1)}`;
+  const range = `${pin.start.toFixed(1)}-${pin.end.toFixed(1)}${pin.fit ? "_fit" : ""}`;
   if (pin.kind === "vod") return `vod_${pin.vod}_${range}`;
   if (pin.kind === "youtube") return `yt_${pin.id}_${range}`;
   return `scene_${pin.slug}_${range}`;

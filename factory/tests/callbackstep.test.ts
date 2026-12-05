@@ -16,6 +16,9 @@ import {
   localHhmm,
   reviewShots,
   selectCallback,
+  barsCrop,
+  darkRuns,
+  dropSpansArgs,
   spentChains,
   spliceArgs,
   verticalArgs,
@@ -255,6 +258,30 @@ test("in its slot the next ready chain becomes a Why episode with the chain on i
     await selectCallback(s, new Date("2026-12-06T12:00:00Z")),
     undefined,
   );
+});
+
+test("a source's black frames are found frame by frame and cut out, picture and sound together", () => {
+  const frames = [3.4, 3.4333, 3.4667, 3.5, 3.5333, 3.5667, 9.0].map((t) => ({ t, y: t > 3.45 && t < 3.55 ? 16 : 90 }));
+  frames.push({ t: 9.0333, y: 5 });
+  assert.deepEqual(darkRuns(frames), [
+    [3.467, 3.567],
+    [9.033, 9.067],
+  ]);
+  const a = dropSpansArgs("in.mp4", [[3.467, 3.567]], "out.mp4");
+  const vf = a[a.indexOf("-vf") + 1]!;
+  // Half a frame either side, so the frame at 3.4667 s is caught though the span was rounded to 3.467.
+  assert.match(vf, /between\(t,3\.4503,3\.5503\)/);
+  assert.match(a[a.indexOf("-af") + 1]!, /aselect='not\(between/);
+});
+
+test("letterbox bars are cut off before the vertical crop; a full frame is left alone", () => {
+  const log = "[Parsed_cropdetect_0] x1:0 crop=1920:1072:0:4\n[Parsed_cropdetect_0] crop=1920:800:0:140";
+  assert.equal(barsCrop(log, 1920, 1080), "crop=1920:800:0:140");
+  assert.equal(barsCrop("crop=1920:1072:0:4", 1920, 1080), "");
+  // A dark scene that cropdetect would shrink to nothing is never taken for bars.
+  assert.equal(barsCrop("crop=640:200:0:440", 1920, 1080), "");
+  assert.equal(barsCrop("", 1920, 1080), "");
+  assert.ok(verticalArgs("in.mp4", 0, 5, "out.mp4", true, false, "crop=1920:800:0:140").join(" ").includes("crop=1920:800:0:140,crop="));
 });
 
 test("the voice is split at each heard moment with silence in the gap", () => {

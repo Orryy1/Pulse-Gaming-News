@@ -173,6 +173,8 @@ export function verticalArgs(
   out: string,
   hasAudio: boolean,
   lowRes = false,
+  /** A letterboxed source's picture area ("crop=W:H:X:Y"), cut out first so the bars never reach the Short. */
+  bars = "",
 ): string[] {
   return [
     "-v",
@@ -190,7 +192,7 @@ export function verticalArgs(
     "-map",
     hasAudio ? "0:a:0" : "1:a:0",
     "-vf",
-    lowRes ? FIT_FILTER : CROP_FILTER,
+    `${bars ? `${bars},` : ""}${lowRes ? FIT_FILTER : CROP_FILTER}`,
     "-c:v",
     "libx264",
     "-preset",
@@ -212,8 +214,28 @@ export function verticalArgs(
   ];
 }
 
+/** The picture area cropdetect settled on (pure): "crop=W:H:X:Y" when bars take over 5% of a side, else "". */
+export function barsCrop(cropdetect: string, width: number, height: number): string {
+  const all = [...cropdetect.matchAll(/crop=(\d+):(\d+):(\d+):(\d+)/g)];
+  const m = all.at(-1);
+  if (!m || !width || !height) return "";
+  const [w, h] = [Number(m[1]), Number(m[2])];
+  if (w < width * 0.5 || h < height * 0.5) return "";
+  return w < width * 0.95 || h < height * 0.95 ? `crop=${m[1]}:${m[2]}:${m[3]}:${m[4]}` : "";
+}
+
+/** The letterbox bars over a source's stretch, if any, as a crop. */
+async function probeBars(file: string, start: number, seconds: number, width: number, height: number): Promise<string> {
+  const { stderr } = await runCapped(
+    FFMPEG,
+    ["-hide_banner", "-nostats", "-ss", start.toFixed(3), "-i", file, "-t", Math.min(4, seconds).toFixed(3), "-vf", "cropdetect=limit=24:round=2:reset=0", "-an", "-f", "null", "-"],
+    { timeout: 120_000 },
+  ).catch((err: { stderr?: unknown }) => ({ stderr: String(err?.stderr ?? "") }));
+  return barsCrop(String(stderr), width, height);
+}
+
 /** Whether a source has sound and whether its picture is under 720 lines, from ffmpeg's own report. */
-async function probeSource(file: string): Promise<{ audio: boolean; lowRes: boolean }> {
+async function probeSource(file: string): Promise<{ audio: boolean; lowRes: boolean; width: number; height: number }> {
   const { stderr } = await runCapped(FFMPEG, ["-hide_banner", "-i", file], {
     timeout: 30_000,
   }).catch((err: { stderr?: unknown }) => ({
@@ -224,6 +246,8 @@ async function probeSource(file: string): Promise<{ audio: boolean; lowRes: bool
   return {
     audio: /Stream #\d+:\d+(\[[^\]]*\])?(\([^)]*\))?: Audio:/.test(text),
     lowRes: !!video && Number(video[2]) < 720,
+    width: video ? Number(video[1]) : 0,
+    height: video ? Number(video[2]) : 0,
   };
 }
 
@@ -283,7 +307,8 @@ export async function fetchPin(
       { timeout: 300_000, maxBuffer: 16 * 1024 * 1024 },
     );
     const p = await probeSource(raw);
-    await runCapped(FFMPEG, verticalArgs(raw, 0, seconds, tmp, p.audio, p.lowRes), { timeout: 300_000 });
+    const bars = await probeBars(raw, 0, seconds, p.width, p.height);
+    await runCapped(FFMPEG, verticalArgs(raw, 0, seconds, tmp, p.audio, p.lowRes || !!pin.fit, bars), { timeout: 300_000 });
     await fsp.rename(tmp, out);
     await fsp.rm(raw, { force: true });
     return out;
@@ -294,7 +319,10 @@ export async function fetchPin(
         `callback clip source not on this machine: ${pinKey(pin)}`,
       );
     const p = await probeSource(src);
-    await runCapped(FFMPEG, verticalArgs(src, pin.start, seconds, tmp, p.audio, p.lowRes), { timeout: 300_000 });
+    const bars = await probeBars(src, pin.start, seconds, p.width, p.height);
+    await runCapped(FFMPEG, verticalArgs(src, pin.start, seconds, tmp, p.audio, p.lowRes || !!pin.fit, bars), {
+      timeout: 300_000,
+    });
   }
   await fsp.rename(tmp, out);
   return out;
@@ -606,6 +634,63 @@ export function cutArgs(
   ];
 }
 
+/** Mean brightness (0-255) under which a frame counts as black. */
+export const DARK_LUMA = 20;
+
+/** Runs of near-black frames (pure over per-frame times and mean luma), each [start, end) in seconds. */
+export function darkRuns(frames: Array<{ t: number; y: number }>, fps = 30, luma = DARK_LUMA): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  for (const f of frames) {
+    if (f.y >= luma) continue;
+    const last = out.at(-1);
+    if (last && f.t - last[1] < 0.5 / fps) last[1] = f.t + 1 / fps;
+    else out.push([f.t, f.t + 1 / fps]);
+  }
+  return out.map(([a, b]) => [Math.round(a * 1000) / 1000, Math.round(b * 1000) / 1000]);
+}
+
+/** The near-black frames of a video, read frame by frame. */
+export async function darkSpans(file: string): Promise<Array<[number, number]>> {
+  const { stderr } = await runCapped(
+    FFMPEG,
+    ["-hide_banner", "-nostats", "-i", file, "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG", "-an", "-f", "null", "-"],
+    { timeout: 300_000, maxBuffer: 64 * 1024 * 1024 },
+  ).catch((err: { stderr?: unknown }) => ({ stderr: String(err?.stderr ?? "") }));
+  const text = String(stderr);
+  const times = [...text.matchAll(/pts_time:([\d.]+)/g)].map((m) => Number(m[1]));
+  const ys = [...text.matchAll(/lavfi\.signalstats\.YAVG=([\d.]+)/g)].map((m) => Number(m[1]));
+  return darkRuns(times.slice(0, ys.length).map((t, i) => ({ t, y: ys[i]! })));
+}
+
+/** ffmpeg arguments that drop the given spans from a clip, picture and sound together (pure). */
+export function dropSpansArgs(input: string, spans: Array<[number, number]>, out: string): string[] {
+  const cond = spans.map(([a, b]) => `between(t,${(a - 0.5 / 30).toFixed(4)},${(b - 0.5 / 30).toFixed(4)})`).join("+");
+  return [
+    "-v",
+    "error",
+    "-y",
+    "-i",
+    input,
+    "-vf",
+    `select='not(${cond})',setpts=N/FRAME_RATE/TB`,
+    "-af",
+    `aselect='not(${cond})',asetpts=N/SR/TB`,
+    "-c:v",
+    "libx264",
+    "-preset",
+    "veryfast",
+    "-crf",
+    "17",
+    "-pix_fmt",
+    "yuv420p",
+    "-c:a",
+    "aac",
+    "-ar",
+    "48000",
+    out,
+  ];
+}
+
 /** One review shot per run of the same clip (pure): the shot review asks once per picture, not per loop. */
 export function reviewShots(
   shots: Shot[],
@@ -646,10 +731,17 @@ async function linkFile(
   const link = story.links[i]!;
   const pins = linkPins(link);
   const files: string[] = [];
-  for (const p of pins) {
+  for (const [k, p] of pins.entries()) {
     const f = clipFile(cfg.dataDir, p);
     if (!fs.existsSync(f)) await fetchPin(cfg, p);
-    files.push(f);
+    // The source's own black frames (a game's menu or phone transition: 3 frames in the owner's Scooter Bros clip)
+    // are cut out, so the Short never flashes black.
+    const dark = await darkSpans(f);
+    if (dark.length) {
+      const clean = path.join(dir, `cb_pin${i}_${k}.mp4`);
+      await runCapped(FFMPEG, dropSpansArgs(f, dark, clean), { timeout: 300_000 });
+      files.push(clean);
+    } else files.push(f);
   }
   const out = path.join(dir, `cb_link${i}.mp4`);
   const credits = creditSegments(pins, await Promise.all(files.map(mediaSeconds)));
@@ -854,11 +946,14 @@ export async function stepRenderCallback(
     maxSeconds: 59.5,
   });
   const blacks = await blackSpans(final);
+  // Every frame read, not just black runs over 0.4 s: a single dark frame is a flash on a phone.
+  const flashes = await darkSpans(final);
   const problems = [
     ...tech.problems,
     ...blacks.map(
       (b) => `black frames ${b.start.toFixed(2)}-${b.end.toFixed(2)} s`,
     ),
+    ...flashes.map((b) => `dark frames ${b[0].toFixed(2)}-${b[1].toFixed(2)} s`),
   ];
   // UNATTENDED_EDITORIAL: every narrated shot is scored against its words, as any Short's are at release.
   let narrated: ScoredShot[] = [];

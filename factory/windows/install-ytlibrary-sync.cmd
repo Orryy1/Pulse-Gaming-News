@@ -5,7 +5,9 @@ rem (windows\ytlibrary-sync.mjs): copy the Mac mini's kept videos over the direc
 rem (at most 400 GB, never taking D: under 320 GB free) and send back any video the Mac asks for.
 rem Safe to run again: it replaces the task and the script copy. Undo: schtasks /Delete /TN "Pulse YouTube library (PC copy)" /F
 setlocal
-set "DEST=%LOCALAPPDATA%\PulseYtLibrary"
+rem The script copy lives on D:, not in %LOCALAPPDATA%: an agent's sandboxed session cannot write AppData for real,
+rem so a task it installed there found no script (5 Dec 2026). D: is the same for every session.
+set "DEST=D:\pulse-data\ytlibrary-job"
 set "NODE=C:\Program Files\nodejs\node.exe"
 set "HIDDEN=%USERPROFILE%\.hidden-launch\run-hidden.vbs"
 if not exist "%NODE%" (echo Node.js is not at %NODE%. & goto :fail)

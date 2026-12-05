@@ -663,8 +663,13 @@ function takeLock(dir) {
     }
   };
   return {
+    // Runs on a timer: a failed write (D: briefly unwritable) must not kill the run mid-copy.
     touch: () => {
-      if (ours()) fs.writeFileSync(file, mine());
+      try {
+        if (ours()) fs.writeFileSync(file, mine());
+      } catch {
+        /* the next touch tries again */
+      }
     },
     release: () => {
       if (ours()) fs.rmSync(file, { force: true });

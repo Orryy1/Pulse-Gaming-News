@@ -637,3 +637,29 @@ test("a source passage on screen is credited to the article it came from, never 
   // A documentary's single Wikipedia article keeps its credit.
   assert.equal(sourceCredit("a game", { title: "Halo 3", url: "", text: "Halo 3 is a game." }), "Wikipedia: Halo 3");
 });
+
+test("a trend lead in a Short's or a cluster's items never becomes an explainer source or link", async () => {
+  const db = await testDb();
+  await seed(db);
+  const lead = {
+    url: "https://www.youtube.com/watch?v=lead1",
+    source: "YouTube trend feed: Kinda Funny Games",
+    title: "Dark Souls servers gone",
+    summary: "Trend lead, not a source: a YouTube upload by Kinda Funny Games.",
+    sourceKind: "lead",
+  };
+  // The lead first, where it pushed a press link out of the first four.
+  await db.query(
+    `UPDATE episodes SET story_json = jsonb_set(story_json, '{items}', jsonb_build_array($1::jsonb) || (story_json->'items')) WHERE id = 'ds'`,
+    [JSON.stringify(lead)],
+  );
+  await db.query(
+    `UPDATE cluster_sightings SET cluster_json = jsonb_set(jsonb_set(cluster_json, '{items}', (cluster_json->'items') || jsonb_build_array($1::jsonb)), '{sources}', (cluster_json->'sources') || jsonb_build_array($2::text))`,
+    [JSON.stringify(lead), lead.source],
+  );
+  const cfg = testConfig("/tmp", { weeklyExplainedTest: true, demandCheck: false });
+  const { pick } = await chooseWeekStory({ db, cfg }, new Date("2026-11-06T15:00:00Z"));
+  assert.equal(pick?.story.game, "Dark Souls 3");
+  const text = JSON.stringify(pick);
+  assert.doesNotMatch(text, /youtube\.com\/watch\?v=lead1|Kinda Funny|Trend lead/);
+});

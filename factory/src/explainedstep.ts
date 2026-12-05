@@ -3,7 +3,7 @@
 // writing the script. Choosing costs no model call (the factory's own data plus the cached YouTube demand check);
 // writing is one packaging call, four chapters with the documentary's fact check and shot list, and the bookends,
 // all on sites named "doc.explained.*" or the documentary's own, so CODEX_CALLS=doc sends them to Codex.
-import { pressItems, pressSources, storyRumour } from "./discovery/recapbrief.ts";
+import { pressItems, storyRumour } from "./discovery/recapbrief.ts";
 import type { Db } from "./db.ts";
 import type { Services } from "./pipeline.ts";
 import type { Episode } from "./episodes.ts";
@@ -84,7 +84,7 @@ export async function weekStories(
     rumour: string | null;
     views: number | null;
     pct: string | null;
-    items: Array<{ url?: string; source?: string; title?: string }> | null;
+    items: Array<{ url?: string; source?: string; title?: string; sourceKind?: string }> | null;
     script: Script | null;
   }>(
     `SELECT e.id, e.script_json->>'game_title' AS game, e.story_json->>'headline' AS headline,
@@ -98,10 +98,11 @@ export async function weekStories(
         AND coalesce(e.publish_at, e.updated_at) <= $1::timestamptz`,
     [now],
   );
+  // Press links only: a trend lead's YouTube upload is never an outlet, an article or a source.
   const urls = (
-    items: Array<{ url?: string; source?: string; title?: string }> | null,
+    items: Array<{ url?: string; source?: string; title?: string; sourceKind?: string }> | null,
   ): Url[] =>
-    (items ?? [])
+    pressItems(items)
       .filter((i) => i.url)
       .slice(0, 4)
       .map((i) => ({
@@ -154,7 +155,9 @@ export async function weekStories(
     score: r.max_score,
     items: pressItems(r.cluster_json?.items).length || r.item_count,
     official: r.has_official,
-    sources: r.cluster_json?.items ? pressSources(r.cluster_json.items) : (r.cluster_json?.sources ?? []),
+    sources: (r.cluster_json?.sources ?? []).filter(
+      (s) => !(r.cluster_json?.items ?? []).some((i) => i.sourceKind === "lead" && i.source === s),
+    ),
     rumour: storyRumour(r.cluster_json),
     game: r.cluster_json?.gameHint,
     summaries: pressItems(r.cluster_json?.items)

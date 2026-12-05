@@ -202,7 +202,7 @@ test("scoring runs in batches of eight, maps frame numbers back, clamps scores a
       const images = content.filter((c: any) => c.type === "image").length;
       calls.push(images);
       if (images === 3) throw new Error("model down");
-      if (images === 7) return { frames: [{ frame: 4, score: 2, reason: "second ask" }] };
+      if (images === 4) return { frames: [{ frame: 4, score: 2, reason: "second ask" }] };
       return {
         frames: [
           { frame: 1, score: 3, reason: "shows it" },
@@ -224,8 +224,8 @@ test("scoring runs in batches of eight, maps frame numbers back, clamps scores a
       return f;
     },
   });
-  // The seven without a score are asked about once more; that answer covers one, so six stay unscored.
-  assert.deepEqual(calls, [8, 3, 7]);
+  // The seven without a score are asked about again in halves: the four answer one, the three fail twice in a row.
+  assert.deepEqual(calls, [8, 3, 4, 3, 3]);
   assert.deepEqual(
     scored.slice(0, 5).map((s) => s.score),
     [3, 3, 0, 2, undefined],
@@ -288,11 +288,24 @@ test("one failed call is asked again at the end; a model that is down is not", a
     return { calls, unscored: scored.filter((s) => s.score === undefined).length };
   };
   // 2 Dec 2026: 17 shots, the first call timed out, the other two answered.
-  assert.deepEqual(await run(17, (c) => c === 1), { calls: [8, 8, 1, 8], unscored: 0 });
-  // Down from the second call on: the second ask stops at its first failure.
-  assert.deepEqual(await run(24, (c) => c > 1), { calls: [8, 8, 8, 8], unscored: 16 });
+  assert.deepEqual(await run(17, (c) => c === 1), { calls: [8, 8, 1, 4, 4], unscored: 0 });
+  // Down from the second call on: the second ask stops after two failures in a row.
+  assert.deepEqual(await run(24, (c) => c > 1), { calls: [8, 8, 8, 4, 4], unscored: 16 });
   // A Short of one batch, its only call lost.
-  assert.deepEqual(await run(7, (c) => c === 1), { calls: [7, 7], unscored: 0 });
+  assert.deepEqual(await run(7, (c) => c === 1), { calls: [7, 4, 3], unscored: 0 });
+  // A Short whose model is down: two more half-size calls, then it stops.
+  assert.deepEqual(await run(7, () => true), { calls: [7, 4, 3], unscored: 7 });
+  // Fail, answer, fail, fail: the counter resets on the answer, then two in a row stop it.
+  assert.deepEqual(await run(24, (c) => c === 2 || c === 3 || c === 4 || c >= 6), {
+    calls: [8, 8, 8, 4, 4, 4, 4],
+    unscored: 12,
+  });
+  // 4 Dec 2026: two lost calls, then the first call of the second ask timed out too. It goes back in the queue
+  // and the rest carry on, so every shot ends up scored.
+  assert.deepEqual(await run(40, (c) => c === 2 || c === 3 || c === 6), {
+    calls: [8, 8, 8, 8, 8, 4, 4, 4, 4, 4],
+    unscored: 0,
+  });
   // A long video with three lost calls of thirteen.
   assert.deepEqual((await run(100, (c) => c <= 3)).unscored, 0);
   // Nothing answered: not asked again. Too much unanswered: the same.

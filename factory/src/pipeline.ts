@@ -14454,7 +14454,9 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
         recent: (game) => ranked.some((e) => canonicalGame(e.game_title) === canonicalGame(game) && e.year >= s.now().getFullYear() - 1),
         allow: (index, shot, line) => {
           const w = s.cfg.spoilerGuard ? windowFor(windows, index.game, s.now()) : undefined;
-          return !w || spoilerAllow(w, { long: true, spoilerWarned: warned }, s.now())(index, shot.start, `beat:${(briefs[line]?.entry ?? 0) + 1}`);
+          // The cutscene path's keys: "hook" for the opening, beat:<entry> counted from zero for a chapter.
+          const b = briefs[line];
+          return !w || spoilerAllow(w, { long: true, spoilerWarned: warned }, s.now())(index, shot.start, b?.entry === undefined ? "hook" : `beat:${b.entry}`);
         },
         // A stills-only publisher (Nintendo) gets none and a tight one (Rockstar's 10 s) its own cap; the rest the long video's.
         capSeconds: (game) => {
@@ -14469,6 +14471,8 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
         // LONG_OPENING_CONTRACT=fix: the first two minutes cut fast, so one clip holds at most 4 s there.
         ...(s.cfg.longOpeningContract === "fix" ? { opening: { until: 120, max: 4 } } : {}),
       });
+      // The vision model paused or down for every pick: nothing is stored, so the next render gathers again.
+      if (got.unchecked > 0 && got.clips.length === 0) throw new Error(`the picture check could not judge ${got.unchecked} picks`);
       assets.clips = [...(assets.clips ?? []), ...got.clips];
       assets.exactShots = { at: s.now().toISOString(), voice: exactVoice, pins: got.pins, wanted: got.wanted, found: got.clips.length, missing: got.games.missing };
       delete assets.longPlan;
@@ -14477,6 +14481,7 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
         found: got.clips.length,
         exact: got.picks.filter((p) => p.how === "exact").length,
         refused: got.refused,
+        unchecked: got.unchecked,
         indexed: got.games.indexed,
         missing: got.games.missing,
         lines: got.picks.slice(0, 20).map((p) => ({ line: briefs[p.line]!.text.slice(0, 80), shows: p.label, how: p.how })),

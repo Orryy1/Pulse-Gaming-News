@@ -44,7 +44,10 @@ Object.assign(process.env, {
   ANTHROPIC_API_KEY: "",
   OPENAI_API_KEY: "",
   CODEX_PAUSE_UNTIL: "2099-01-01T00:00:00Z",
-  LONG_EXACT_SHOTS: "false",
+  // On, so a re-planned video keeps its pins; nothing is gathered, the episode already holds its exact shots.
+  LONG_EXACT_SHOTS: "true",
+  VOD_REMOTE: "",
+  GAMELIB_REMOTE: "",
   // Everything stays on this PC: no Mac renderer for stills, no remote libraries, no GPU helpers beyond the render.
   MAC_STILLS: "false",
   FILL_FRAME: "false",
@@ -113,6 +116,8 @@ const [now] = await db.query<any>(
   `SELECT status, last_error, assets_json->'longPlan'->'shots' AS shots FROM episodes WHERE id = $1`,
   [row.id],
 );
+const [kept] = await db.query<any>(`SELECT assets_json->'exactShots' AS ex, jsonb_array_length(assets_json->'clips') AS clips FROM episodes WHERE id = $1`, [row.id]);
+console.log("exact shots kept:", Boolean(kept?.ex), "pins", kept?.ex?.pins?.length ?? 0, "clips", kept?.clips);
 console.log("status", now?.status, (now?.last_error ?? "").slice(0, 300));
 const raw = path.join(cfg.dataDir, "episodes", row.id, "render_raw.mp4");
 console.log(

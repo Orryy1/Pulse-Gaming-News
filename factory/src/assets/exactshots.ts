@@ -340,6 +340,8 @@ export interface ExactShots {
   picks: ExactPick[];
   /** Picks whose cut the screen or the picture check refused. */
   refused: number;
+  /** Picks the check could not judge (the vision model paused or down): the caller may gather again later. */
+  unchecked: number;
   /** Lines that wanted a game's moment. */
   wanted: number;
   games: { indexed: string[]; missing: string[] };
@@ -364,7 +366,7 @@ export async function gatherExactShots(o: {
   taken?: readonly TakenSpan[];
   capSeconds?: (game: string) => number | undefined;
   /** The cut's screen and picture check; unset: every cut is kept (tests, and the offline proof's dry table). */
-  check?: (file: string, b: LineBrief) => Promise<boolean>;
+  check?: (file: string, b: LineBrief, seconds: number) => Promise<boolean | undefined>;
   /** Lines starting before this second play at most `openingMax` seconds of one clip (LONG_OPENING_CONTRACT=fix). */
   opening?: { until: number; max: number };
   loadIndex?: (game: string) => Promise<SceneIndex | undefined>;
@@ -416,6 +418,7 @@ export async function gatherExactShots(o: {
   const pins: ExactShots["pins"] = [];
   const dir = path.join(o.episodeDir, "exact");
   let refused = 0;
+  let unchecked = 0;
   for (const p of picks) {
     const b = o.briefs[p.line]!;
     const index = [...indexes.values()].find(
@@ -433,11 +436,10 @@ export async function gatherExactShots(o: {
       : o.cut
         ? p.seconds + CUT_SPARE_SECONDS
         : await probeSeconds(file);
-    if (
-      real < 1.5 ||
-      (o.check && !(await o.check(file, b).catch(() => false)))
-    ) {
-      refused++;
+    const verdict = real < 1.5 ? false : o.check ? await o.check(file, b, Math.min(real, p.seconds)).catch(() => undefined) : true;
+    if (verdict !== true) {
+      if (verdict === undefined) unchecked++;
+      else refused++;
       await fs.rm(file, { force: true }).catch(() => undefined);
       continue;
     }
@@ -448,7 +450,8 @@ export async function gatherExactShots(o: {
       sourceUrl: url,
       provenance: `Exact shot of "${index.game}" for "${b.text.slice(0, 80)}": "${src.title}" by ${src.uploader} (${url}), ${p.seconds.toFixed(1)}s at ${p.from.toFixed(1)}s of the ${src.kind}, muted; scene index match "${p.label}" (confidence ${p.confidence.toFixed(2)}, ${p.how})`,
       credit: `${index.game.toUpperCase().slice(0, 40)} / ${src.uploader.toUpperCase().slice(0, 30)} VIA YOUTUBE`,
-      durationSeconds: real,
+      // The spare second stays in the file but not in the record: the planner never plays into what runLength stopped before.
+      durationSeconds: Math.min(real, p.seconds + 0.3),
       ...(b.entry !== undefined
         ? { beatIndex: b.entry, moment: b.sentence }
         : {}),
@@ -477,6 +480,7 @@ export async function gatherExactShots(o: {
     pins,
     picks,
     refused,
+    unchecked,
     wanted: wanted.length,
     games: { indexed: [...indexes.keys()], missing },
   };
@@ -591,10 +595,10 @@ export function sameGamePins(
  * it), then its middle frame must show the line's thing to the local vision model (src/qa/showssaid.ts). Anything that
  * cannot be checked (the model down) is refused: the line keeps its picture rather than an unchecked clip.
  */
-export async function screenAndJudge(file: string, b: LineBrief): Promise<boolean> {
+export async function screenAndJudge(file: string, b: LineBrief, within?: number): Promise<boolean | undefined> {
   const { screenFrames, rejectReason } = await import("./localvision.ts");
   const { askLocalVision } = await import("../qa/showssaid.ts");
-  const seconds = await probeSeconds(file);
+  const seconds = Math.min(await probeSeconds(file), within ?? Infinity);
   if (seconds < 1.5) return false;
   const frames: string[] = [];
   try {
@@ -604,11 +608,14 @@ export async function screenAndJudge(file: string, b: LineBrief): Promise<boolea
       frames.push(dest);
     }
     const flags = await screenFrames(frames);
-    if (flags.some((f) => !f || (rejectReason(f) && !(rejectReason(f) === "text on screen" && f.hud)))) return false;
+    // No verdict (vision paused for a render, or down): unchecked, not refused.
+    if (flags.some((f) => !f)) return undefined;
+    if (flags.some((f) => f && rejectReason(f) && !(rejectReason(f) === "text on screen" && f.hud))) return false;
     const v = await askLocalVision(frames[1]!, b);
+    if (!v.verdict) return undefined;
     return v.verdict === "yes" || v.verdict === "partly";
   } catch {
-    return false;
+    return undefined;
   } finally {
     for (const f of frames) await fs.rm(f, { force: true }).catch(() => undefined);
   }

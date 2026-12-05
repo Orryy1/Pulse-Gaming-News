@@ -37,6 +37,8 @@ export interface LineCheck {
   /** The plan's media on screen at the line's middle, for the recut (src/qa/releaseGate.ts). */
   shot?: { type: string; index: number; entry?: number };
   verdict?: ShowsVerdict;
+  /** True when the verdict is by rule (a filler or the plate), not the model's: never sent to the recut. */
+  ruled?: boolean;
   /** What the model saw, for the log and the contact sheet. */
   seen?: string;
 }
@@ -245,7 +247,8 @@ export async function checkShowsSaid(
     if (at) line.shot = { type: at.media.type, index: at.media.index, ...(at.media.entry !== undefined ? { entry: at.media.entry } : {}) };
     lines.push(line);
     // A line with no timing is not judged (lineTimes), nor a generic one.
-    if (b.kind === "generic" || t.end - t.start < 0.5) continue;
+    // An entry's first sentence carries the rank card over the entry's art: not a line to judge.
+    if (b.kind === "generic" || t.end - t.start < 0.5 || (b.entry !== undefined && b.sentence === 0)) continue;
     // The model down: after three lines in a row it could not judge, the rest are left unjudged, not waited on.
     if (failures >= 3) {
       line.seen = "not judged: the vision model did not answer";
@@ -253,6 +256,7 @@ export async function checkShowsSaid(
     }
     if (line.media === "filler" || line.media === "plate") {
       line.verdict = "no";
+      line.ruled = true;
       line.seen =
         line.media === "filler"
           ? "a filler visual, not game footage"
@@ -289,7 +293,7 @@ export function missedMedia(
   const hit = new Map<string, number>();
   const fillers = new Set<string>();
   for (const l of lines) {
-    if (!l.verdict || !l.shot) continue;
+    if (!l.verdict || !l.shot || l.ruled) continue;
     if (l.shot.type === "filler") {
       if (l.verdict === "no" && l.shot.entry !== undefined) fillers.add(`${l.shot.entry}:${l.shot.index}`);
       continue;

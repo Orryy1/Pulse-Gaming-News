@@ -374,3 +374,17 @@ test("a cut the screen or the picture check refuses is dropped and counted", asy
   assert.equal(got.clips.length, 0);
   assert.equal(got.refused, 1);
 });
+
+test("a pick the check could not judge (vision paused) is counted unchecked, not refused", async () => {
+  const got = await gatherExactShots({
+    briefs: [brief(1, 1, "You ride the tram into Black Mesa.", "Gordon riding the Black Mesa tram", "Half-Life", "moment", 0)],
+    times: [{ start: 10, end: 15 }],
+    dataDir: "/nowhere",
+    episodeDir: "/ep",
+    loadIndex: async () => halfLife(),
+    sourceOf: async () => "/lib/hl.mp4",
+    cut: async (p) => `/ep/exact/exact_${p.line}.mp4`,
+    check: async () => undefined,
+  });
+  assert.deepEqual([got.clips.length, got.refused, got.unchecked], [0, 0, 1]);
+});

@@ -252,3 +252,22 @@ test("the recut drops the media behind lines that miss more often than they show
   );
   assert.deepEqual(m, { files: ["c0.mp4", "i1.jpg"], fillers: ["2:4"] });
 });
+
+test("a filler judged by rule is never sent to the recut, and an entry's card line is not judged", async () => {
+  const ruled = { ...briefs[2]!, start: 0, end: 1, verdict: "no" as const, ruled: true, shot: { type: "filler", index: 4, entry: 2 } };
+  assert.deepEqual(missedMedia([ruled as never], {}), { files: [], fillers: [] });
+  const asked: string[] = [];
+  await checkShowsSaid({
+    briefs: [{ ...briefs[3]!, entry: 0, sentence: 0 }, { ...briefs[3]!, entry: 0, sentence: 1 }],
+    segments: segs,
+    words,
+    plan,
+    frame: async (_s, dest) => dest,
+    workDir: path.join(os.tmpdir(), "showssaid-test4"),
+    ask: async (_f, b) => {
+      asked.push(String(b.sentence));
+      return { verdict: "yes", seen: "" };
+    },
+  });
+  assert.deepEqual(asked, ["1"]);
+});

@@ -102,7 +102,9 @@ const exactPlan = pinExactShots(
 );
 // The production order (src/pipeline.ts, LONG_EXACT_SHOTS): exact moments, then each remaining line's own game footage.
 const ranked = [...s.entries].sort((x: { rank: number }, y: { rank: number }) => y.rank - x.rank);
-const exactLines = new Set(got.picks.map((p) => p.line));
+const kept = new Set(got.pins.map((p) => p.start));
+const exactLines = new Set(got.picks.filter((p) => kept.has(times[p.line]!.start)).map((p) => p.line));
+if (!args.includes("--check")) console.log("note: without --check the cuts are neither screened nor judged, and no spoiler guard applies");
 const fallback = sameGamePins(
   exactPlan,
   briefs,
@@ -131,6 +133,7 @@ fs.writeFileSync(
         },
         exactShots: {
           at: new Date().toISOString(),
+          voice: `${a.durationSeconds ?? 0}|${words.length}`,
           pins: got.pins,
           wanted: got.wanted,
           found: got.clips.length,

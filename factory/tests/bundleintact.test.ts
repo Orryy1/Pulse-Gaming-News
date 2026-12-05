@@ -60,3 +60,19 @@ test("a bundle missing a sound effect that public/ has is not intact (20 Nov: la
   fs.writeFileSync(path.join(dir, "public", "sfx", "v3", "land-D.mp3"), "x");
   assert.equal(bundleIntact(dir, pub), true);
 });
+
+test("freshenBundle marks every bundle file as just opened and keeps its modified time", async () => {
+  const { freshenBundle } = await import("../src/render/render.ts");
+  const dir = tmp();
+  const f = path.join(dir, "public", "sfx", "v3", "sting-D.mp3");
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, "x");
+  fs.writeFileSync(path.join(dir, "index.html"), "<html></html>");
+  const old = new Date("2026-11-01T20:34:38Z");
+  fs.utimesSync(f, old, old);
+  const now = new Date("2026-12-05T04:40:00Z");
+  assert.equal(freshenBundle(dir, now), 2);
+  const st = fs.statSync(f);
+  assert.equal(Math.round(st.atimeMs / 1000), Math.round(now.getTime() / 1000));
+  assert.equal(Math.round(st.mtimeMs / 1000), Math.round(old.getTime() / 1000));
+});

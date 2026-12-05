@@ -168,6 +168,27 @@ function listFiles(root: string, sub = ""): string[] {
   );
 }
 
+/**
+ * Marks every file in a bundle as just opened, keeping each one's modified time. 5 Dec 2026: macOS clears
+ * files in its temp folder that nobody has opened for 3 days, every night at 03:35. Bundle copies keep the
+ * source file's last-opened date (1 Nov for the sound effects), so the cleaner removed sting-D.mp3 from a
+ * live bundle mid-render and a long video failed on a 404 (the 20 Nov land-D and swell-D losses too).
+ * Returns how many files were marked.
+ */
+export function freshenBundle(dir: string, now = new Date()): number {
+  let n = 0;
+  for (const rel of listFiles(dir)) {
+    const p = path.join(dir, rel);
+    try {
+      fs.utimesSync(p, now, fs.statSync(p).mtime);
+      n++;
+    } catch {
+      /* a file that can't be marked is left as it is */
+    }
+  }
+  return n;
+}
+
 function touchDir(dir: string): void {
   try {
     const now = new Date();
@@ -185,17 +206,28 @@ export function getBundle(): Promise<string> {
   // music beds, so every Short given another bed failed to render.
   if (bundleDir && !bundleIntact(bundleDir))
     bundlePromise = bundleDir = undefined;
-  // Touch the folder so other processes' age-based temp sweeps see it as in use.
-  if (bundleDir) touchDir(bundleDir);
+  // Touch the folder so other processes' age-based temp sweeps see it as in use, and its files so the
+  // system's own temp cleaner does too.
+  if (bundleDir) {
+    touchDir(bundleDir);
+    freshenBundle(bundleDir);
+  }
   // The Mac worker keeps one bundle per commit beside the code: a fresh process per job would rebuild it each time.
   const kept = process.env.REMOTION_BUNDLE_DIR;
-  if (kept && bundleIntact(kept)) return Promise.resolve(kept);
+  if (kept && bundleIntact(kept)) {
+    // Already freshened above when this process built it.
+    if (path.resolve(kept) !== (bundleDir && path.resolve(bundleDir))) freshenBundle(kept);
+    return Promise.resolve(kept);
+  }
   bundlePromise ??= bundle({
     entryPoint: ENTRY,
     publicDir: PUBLIC_DIR,
     onProgress: () => undefined,
     ...(kept ? { outDir: kept } : {}),
-  }).then((dir) => (bundleDir = dir));
+  }).then((dir) => {
+    freshenBundle(dir);
+    return (bundleDir = dir);
+  });
   return bundlePromise;
 }
 

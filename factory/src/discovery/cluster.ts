@@ -163,6 +163,8 @@ export function clusterItems(items: FeedItem[], now = new Date(), maxAgeHours = 
   return groups.map((g) => scoreCluster(g.items, now)).sort((a, b) => b.score - a.score);
 }
 
+export const RUMOUR_RE = /\b(leak|leaked|rumou?r|insider|reportedly|allegedly|datamine|unconfirmed)\b/i;
+
 export function scoreCluster(items: FeedItem[], now = new Date()): StoryCluster {
   const sources = [...new Set(items.map((i) => i.source))];
   // Trend leads (TREND_FEED, src/discovery/trendfeed.ts) are not sources: they add a small push to a press story
@@ -175,7 +177,9 @@ export function scoreCluster(items: FeedItem[], now = new Date()): StoryCluster 
   const outlets = new Set(items.filter((i) => i.sourceKind === "outlet").map((i) => i.source));
   const corroborated = hasOfficial || outlets.size >= 2;
   const text = items.map((i) => `${i.title} ${i.summary.slice(0, 300)}`).join(" ");
-  const rumourSignals = /\b(leak|leaked|rumou?r|insider|reportedly|allegedly|datamine|unconfirmed)\b/i.test(text);
+  // Rumour words in the press alone (a creator titling a video "LEAKED" never marks a press story a rumour).
+  const rumourText = press.length ? press.map((i) => `${i.title} ${i.summary.slice(0, 300)}`).join(" ") : text;
+  const rumourSignals = RUMOUR_RE.test(rumourText);
   const newestAt = items.map((i) => i.publishedAt).sort().at(-1)!;
   const ageHours = (now.getTime() - new Date(newestAt).getTime()) / 3600_000;
 

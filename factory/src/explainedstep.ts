@@ -3,6 +3,7 @@
 // writing the script. Choosing costs no model call (the factory's own data plus the cached YouTube demand check);
 // writing is one packaging call, four chapters with the documentary's fact check and shot list, and the bookends,
 // all on sites named "doc.explained.*" or the documentary's own, so CODEX_CALLS=doc sends them to Codex.
+import { pressItems, pressSources, storyRumour } from "./discovery/recapbrief.ts";
 import type { Db } from "./db.ts";
 import type { Services } from "./pipeline.ts";
 import type { Episode } from "./episodes.ts";
@@ -136,6 +137,7 @@ export async function weekStories(
         source?: string;
         title?: string;
         summary?: string;
+        sourceKind?: string;
       }>;
     };
   }>(
@@ -145,20 +147,21 @@ export async function weekStories(
       ORDER BY max_score DESC LIMIT 80`,
     [now],
   );
+  // Press only: trend leads are never sources, summaries or links for the writer (src/discovery/recapbrief.ts).
   const sightings: StorySighting[] = sight.map((r) => ({
     hash: r.hash,
     headline: r.headline,
     score: r.max_score,
-    items: r.item_count,
+    items: pressItems(r.cluster_json?.items).length || r.item_count,
     official: r.has_official,
-    sources: r.cluster_json?.sources ?? [],
-    rumour: !!r.cluster_json?.rumourSignals,
+    sources: r.cluster_json?.items ? pressSources(r.cluster_json.items) : (r.cluster_json?.sources ?? []),
+    rumour: storyRumour(r.cluster_json),
     game: r.cluster_json?.gameHint,
-    summaries: (r.cluster_json?.items ?? [])
+    summaries: pressItems(r.cluster_json?.items)
       .map((i) => (i.summary ?? "").slice(0, 300))
       .filter(Boolean)
       .slice(0, 3),
-    urls: urls(r.cluster_json?.items ?? null),
+    urls: urls(r.cluster_json?.items ? pressItems(r.cluster_json.items) : null),
   }));
   return { shorts, sightings };
 }

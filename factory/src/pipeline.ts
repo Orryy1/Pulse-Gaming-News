@@ -2,7 +2,7 @@
 // Each step reads its inputs from Postgres/disk and writes its outputs before
 // the status moves, so any step can crash and be retried safely.
 
-import { recapBriefLine, recapEligible } from "./discovery/recapbrief.ts";
+import { pressItems, pressSources, recapBriefLine, recapEligible } from "./discovery/recapbrief.ts";
 import { captureCtr, ctrCaptureDue, type ReachClient } from "./reach.ts";
 import { planKey, runPreRenderGate } from "./qa/preRenderGate.ts";
 import { scorePackagingConcept } from "./packaging/titleFirst.ts";
@@ -4302,7 +4302,7 @@ export async function maybeSelectWeekly(
       first_seen: string;
     }>(
       `SELECT headline, max_score, item_count, has_official, cluster_json, first_seen FROM cluster_sightings
-       WHERE first_seen > $1 AND (has_official OR item_count >= 2) ORDER BY max_score DESC LIMIT 12`,
+       WHERE first_seen > $1 AND (has_official OR item_count >= 2) ORDER BY max_score DESC LIMIT 60`,
       [new Date(now.getTime() - 7 * 86_400_000)],
     );
     const stories = rows.filter(recapEligible);
@@ -8002,12 +8002,14 @@ async function stepScriptRecap(
     const script = short?.script_json;
     if (!short || !script) continue;
     const articles: string[] = [];
-    for (const item of (short.story_json?.items ?? []).slice(0, 3)) {
+    // Press only: a trend lead is never fetched or named as a source (src/discovery/recapbrief.ts).
+    const press = pressItems(short.story_json?.items).slice(0, 3);
+    for (const item of press) {
       const a = await s.fetchArticle(item.url).catch(() => undefined);
       if (a?.text)
         articles.push(`[${item.source}] ${a.title}\n${a.text.slice(0, 3500)}`);
     }
-    const urls = (short.story_json?.items ?? []).slice(0, 3).map((i) => i.url);
+    const urls = press.map((i) => i.url);
     stories.push({
       episodeId: id,
       headline: script.youtube?.title ?? script.headline,
@@ -8015,7 +8017,7 @@ async function stepScriptRecap(
       steamTerm: script.steam_search_term ?? "",
       views: 0,
       source: {
-        title: short.story_json.sources.slice(0, 3).join(" / ") || "outlets",
+        title: pressSources(short.story_json?.items).slice(0, 3).join(" / ") || "outlets",
         url: urls[0] ?? "",
         text: [
           `[Pulse Short, fact-checked against these sources] ${narrationOf(script)}`,

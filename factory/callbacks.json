@@ -81,9 +81,15 @@
             "kind": "vod",
             "vod": "v2945327407",
             "start": 1113.6,
-            "end": 1123.8
+            "end": 1119.95
           },
           "extra": [
+            {
+              "kind": "vod",
+              "vod": "v2945327407",
+              "start": 1121.6,
+              "end": 1123.4
+            },
             {
               "kind": "vod",
               "vod": "v2945327407",
@@ -151,7 +157,9 @@
       "detail": "the boat outside Jason's house",
       "kind": "easter_egg",
       "angle": "A Marquis like the one Michael lost in GTA 5 sits rusting outside Jason's house, its GPS still showing Los Santos.",
-      "never_say": ["that it is definitely Michael's boat"],
+      "never_say": [
+        "that it is definitely Michael's boat"
+      ],
       "status": "held",
       "_held": "Outlets disagree on whether this is a deliberate callback (comicbook.com called it speculation from the trailer; KeenGamer reports the Los Santos GPS in the game). Unsure, so left out until a primary or second reputable source confirms the GPS detail.",
       "links": [

@@ -50,6 +50,20 @@ export interface EpisodeAssets {
   premadeRefresh?: import("./premakerefresh.ts").PremakeRefresh;
   /** SHORT_FOOTAGE_WAIT: the Short waited once for a YouTube pause to lift and gathered again. */
   footageWait?: { at: string; why: string };
+  /**
+   * LONG_MOVING_MIN (src/pipeline.ts stepRenderLong): the planned moving share before and after the gate's gather
+   * rounds for the thinnest chapters, what they added and which chapters; once per video.
+   */
+  movingGate?: {
+    at: string;
+    min: number;
+    before: number;
+    after: number;
+    rounds: number;
+    added: number;
+    seconds: number;
+    entries: number[];
+  };
   /** Media was gathered a second time, richer, after a red media rubric. */
   rich?: boolean;
   /** A long video's sentences without a picture of their own were topped up, one search each (fillSentencePictures). */

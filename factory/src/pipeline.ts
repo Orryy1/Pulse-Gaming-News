@@ -914,6 +914,10 @@ import { applyPlannedChapters, factsPath, plannedFactsText, plannedTitle } from 
 import { isRetrospective, readRetroPlan, retroDue, retroIndexProblems } from "./retrospective.ts";
 import { editionOf } from "./assets/junk.ts";
 import { movingShare } from "./qa/movingshare.ts";
+import { fillWithFootage, momentAtFrame, thinChapters } from "./render/movingfill.ts";
+import { otherGames } from "./assets/fill.ts";
+import { LOCALVIDEO_PROVENANCE } from "./assets/localvideo.ts";
+import { overlappingClips } from "./render/longplan.ts";
 import {
   retroChapterProblems,
   retroChapterSource,
@@ -1198,8 +1202,8 @@ export interface Services {
     targets: FootageTarget[],
     maxClips: number,
     scope?: "campaign",
-    /** Footage first on Shorts: more clean moments up to these seconds, and the local text check. */
-    fill?: { seconds?: number; textCheck?: boolean },
+    /** Footage first on Shorts: more clean moments up to these seconds, and the local text check; LONG_HARVEST for long videos. */
+    fill?: { seconds?: number; textCheck?: boolean; harvest?: import("./assets/clipscore.ts").Harvest },
   ): Promise<VisualAsset[]>;
   fetchOfficialMedia(
     gameTitle: string,
@@ -1208,7 +1212,7 @@ export interface Services {
     maxClips: number,
     hint?: string,
     story?: { text: string; after: Date },
-    fill?: { seconds?: number; textCheck?: boolean },
+    fill?: { seconds?: number; textCheck?: boolean; harvest?: import("./assets/clipscore.ts").Harvest },
   ): Promise<OfficialMedia>;
   /** Screened, muted sections of YouTube cutscenes, after Steam and official trailers. */
   fetchCutscenes?(options: {
@@ -12569,12 +12573,14 @@ export async function gatherLongEntryMedia(
         }))
     : [];
   if (versus) targets = targets.filter((t) => !oldKeys.has(t.key));
+  // LONG_HARVEST_FACTOR: the chapter cuts its trailers end to end up to its narration's length times the factor.
+  const harvest = harvestWithin(longHarvest(s.cfg, script.beats[beatIndex]?.narration ?? ""), clips, budget);
   const pushClip = (c: VisualAsset) =>
     clips.push({
       file: rel(c.file),
       sourceUrl: c.sourceUrl,
       provenance: c.provenance,
-      durationSeconds: Math.min(c.durationSeconds ?? 4, 4.8),
+      durationSeconds: Math.min(c.durationSeconds ?? 4, longClipMax(s.cfg)),
       beatIndex,
       moment: c.moment,
       role: undefined,
@@ -12599,13 +12605,22 @@ export async function gatherLongEntryMedia(
             targets,
             targets.length,
             scopeOf(script),
-            // LONG_MIN_MOVING_SHARE: past the sentences' own moments, clean moments of the trailers up to that share
-            // of the chapter, untagged (the meaning match pins them to lines later, the planner spreads the rest).
-            entryFillSeconds(
-              script.beats[beatIndex]?.narration ?? "",
-              // Only a ranking plans its footage first under LONG_MIN_MOVING_SHARE, so only a ranking asks for it.
-              script.evergreen_format === "ranking" ? (s.cfg.longMinMovingShare ?? 0) : 0,
-            ),
+            // LONG_HARVEST_FACTOR: past the sentences' own moments, the trailers cut end to end (untagged; the meaning
+            // match pins them to lines later, the planner spreads the rest). Off: LONG_MIN_MOVING_SHARE's clean moments.
+            harvest
+              ? {
+                  // Within the publisher's allowance below: a cut past it would be cut for nothing.
+                  harvest: {
+                    ...harvest,
+                    seconds: Math.min(harvest.seconds, Math.max(footageBudgetSeconds(eapp), Math.min(45, footageBudgetSeconds(eapp) * 2.25))),
+                  },
+                  textCheck: s.cfg.shortClipTextCheck,
+                }
+              : entryFillSeconds(
+                  script.beats[beatIndex]?.narration ?? "",
+                  // Only a ranking plans its footage first under LONG_MIN_MOVING_SHARE, so only a ranking asks for it.
+                  script.evergreen_format === "ranking" ? (s.cfg.longMinMovingShare ?? 0) : 0,
+                ),
           ),
           Math.max(
             footageBudgetSeconds(eapp),
@@ -12622,6 +12637,9 @@ export async function gatherLongEntryMedia(
           targets,
           targets.length,
           entry.year ? String(entry.year) : "",
+          undefined,
+          // LONG_HARVEST_FACTOR: the stores' trailer files are cut end to end too, under the owner's cap.
+          harvest ? { harvest, textCheck: s.cfg.shortClipTextCheck } : undefined,
         )
         .catch(() => ({ clips: [], stills: [] }) as OfficialMedia);
       if (
@@ -12737,7 +12755,17 @@ export async function gatherLongEntryMedia(
         text: `${t.text}, a different moment`,
       },
     ]);
-    if (missing.length && !budget?.over())
+    // LONG_HARVEST_FACTOR: an entry whose trailers already gave most of its harvest asks YouTube nothing, so the day's
+    // few searches (YT_API_SEARCHES_PER_DAY) and signed-in pulls go to the entries and scenes that need them.
+    const gathered = clips.filter((c) => c.beatIndex === beatIndex).reduce((n, c) => n + (c.durationSeconds ?? 0), 0);
+    const enough = harvest !== undefined && gathered >= harvest.seconds * 0.8;
+    if (enough)
+      log("info", "licensed gameplay not asked: the trailers gave enough footage", {
+        game: entry.game_title,
+        seconds: Math.round(gathered),
+        want: harvest.seconds,
+      });
+    if (missing.length && !budget?.over() && !enough)
       for (const c of await s
         .gameplayClips(
           entry.game_title,
@@ -12963,7 +12991,7 @@ export async function gatherChapterMedia(
       file: rel(c.file),
       sourceUrl: c.sourceUrl,
       provenance: c.provenance,
-      durationSeconds: Math.min(c.durationSeconds ?? 4, 4.8),
+      durationSeconds: Math.min(c.durationSeconds ?? 4, longClipMax(s.cfg)),
       beatIndex,
       moment: c.moment,
       credit: remaster,
@@ -13016,6 +13044,12 @@ export async function gatherChapterMedia(
                   Math.min(16, targets.length),
                 ),
               scopeOf(script),
+              // LONG_HARVEST_FACTOR: the chapter's trailers cut end to end, within the publisher's allowance below.
+              ((h) =>
+                h ? { harvest: { ...h, seconds: Math.min(h.seconds, footageBudgetSeconds(eapp)) }, textCheck: s.cfg.shortClipTextCheck } : undefined)(
+                // Every chapter of a film about one game shares its trailers: what earlier chapters cut is left alone.
+                harvestWithin(longHarvest(s.cfg, chapterSentences(script, beatIndex).join(" ")), clips, budget),
+              ),
             ),
             footageBudgetSeconds(eapp),
             4.8,
@@ -13482,6 +13516,155 @@ export const LONG_WORDS_PER_SECOND = 2.7;
  * LONG_MIN_MOVING_SHARE: how many seconds of footage a ranking entry asks its trailers for, as fetchClips' fill
  * (pure): the share of the chapter's estimated length. Undefined (no fill) when the share is 0 or the chapter empty.
  */
+/**
+ * LONG_MOVING_MIN's gather round: more footage for one thin chapter, harvested (no line matching, no model call) from
+ * its game's own Steam trailers past every stretch already cut, their opening stretch included; a chapter whose game
+ * is not on Steam asks the stores' trailer files. Never another game's footage: the Steam page must be the one the
+ * chapter's footage already came from (or, with none, one whose name is this game), and a store trailer must name it.
+ * Within the publisher's footage allowance for the chapter, as the first gather is.
+ */
+export async function moreChapterFootage(
+  s: Services,
+  script: Script,
+  beatIndex: number,
+  dir: string,
+  seconds: number,
+  round: number,
+  existing: NonNullable<EpisodeAssets["clips"]>,
+): Promise<NonNullable<EpisodeAssets["clips"]>> {
+  const entry = [...(script.entries ?? [])].sort((a, b) => b.rank - a.rank)[beatIndex];
+  if (!entry || !s.cfg.footage || seconds <= 0) return [];
+  const edir = path.join(dir, `entry_${beatIndex}`);
+  const rel = (f: string) => path.join(`entry_${beatIndex}`, f);
+  const mine = existing.filter((c) => c.beatIndex === beatIndex);
+  const have = mine.reduce((n, c) => n + (c.durationSeconds ?? 0), 0);
+  // Every stretch any chapter already shows is left alone; the trailer's opening seconds only with the OCR on.
+  const harvest = harvestWithin(
+    {
+      seconds,
+      clipSeconds: s.cfg.longHarvestClipSeconds,
+      maxTrailers: 8,
+      only: true,
+      relaxed: s.cfg.shortClipTextCheck,
+      round,
+    },
+    existing,
+  )!;
+  const target: FootageTarget = {
+    key: `beat:${beatIndex}`,
+    text: entry.game_title,
+    want: "gameplay",
+    energy: "medium",
+    keywords: [entry.game_title],
+  };
+  const franchise = script.game_title || entry.game_title;
+  const apps = new Set(mine.flatMap((c) => String(c.provenance ?? "").match(/\(app (\d+)\)/)?.slice(1).map(Number) ?? []));
+  const fill = { harvest, textCheck: s.cfg.shortClipTextCheck };
+  const eapp = await steamAppForEntry(s, entry).catch(() => undefined);
+  let got: VisualAsset[] = [];
+  let cap = 0;
+  if (eapp && (apps.size ? apps.has(eapp.appId) : trailerMatchesGame(eapp.name, entry.game_title, franchise))) {
+    // The format's own allowance, as the first gather has it: a documentary chapter the publisher's, a ranking more.
+    cap =
+      script.evergreen_format === "documentary"
+        ? footageBudgetSeconds(eapp)
+        : Math.max(footageBudgetSeconds(eapp), Math.min(45, footageBudgetSeconds(eapp) * 2.25));
+    got = await s.fetchClips(eapp, edir, [target], 0, scopeOf(script), fill);
+  } else if (!eapp) {
+    const om = await s
+      .fetchOfficialMedia(entry.game_title, edir, [target], 1, entry.year ? String(entry.year) : "", undefined, fill)
+      .catch(() => ({ clips: [], stills: [] }) as OfficialMedia);
+    if (
+      om.trailer &&
+      trailerMatchesGame(om.trailer.title, entry.game_title, franchise) &&
+      (await s.judgeFootage(entry.game_title, entry.year, om.trailer.title, scopeOf(script)))
+    ) {
+      got = om.clips;
+      cap = om.trailer.clipSeconds ?? 0;
+    }
+  }
+  // Only this round's own harvested cuts: nothing another route made, and no file another clip already uses.
+  const ours = got.filter((c) => (c.reason ?? "").startsWith("harvest:"));
+  const kept = capFootage(ours, Math.max(0, cap - have), 4.8);
+  const inUse = new Set(existing.map((c) => path.normalize(c.file)));
+  for (const c of ours)
+    if (!kept.includes(c) && !inUse.has(path.normalize(rel(c.file))))
+      await fs.rm(path.join(edir, c.file), { force: true }).catch(() => undefined);
+  log("info", "moving share gate: more footage", {
+    game: entry.game_title,
+    entry: beatIndex,
+    round,
+    asked: seconds,
+    clips: kept.length,
+    seconds: Math.round(kept.reduce((n, c) => n + (c.durationSeconds ?? 0), 0)),
+    source: eapp ? "steam" : "stores",
+  });
+  return kept.map((c) => ({
+    file: rel(c.file),
+    sourceUrl: c.sourceUrl,
+    provenance: c.provenance,
+    durationSeconds: Math.min(c.durationSeconds ?? 4, longClipMax(s.cfg)),
+    beatIndex,
+    moment: undefined,
+    role: undefined,
+    motion: c.motion,
+    luma: c.luma,
+    label: c.label,
+    reason: c.reason,
+    startSeconds: c.startSeconds,
+  }));
+}
+
+/**
+ * LONG_HARVEST_FACTOR (pure): a long chapter's harvest, its narration's spoken length times the factor in footage, in
+ * cuts of up to LONG_HARVEST_CLIP_SECONDS; undefined when off or there is no narration.
+ */
+export function longHarvest(
+  cfg: Pick<Config, "longHarvestFactor" | "longHarvestClipSeconds">,
+  narration: string,
+): import("./assets/clipscore.ts").Harvest | undefined {
+  const words = narration.split(/\s+/).filter(Boolean).length;
+  if (!(cfg.longHarvestFactor > 0) || !words) return undefined;
+  return {
+    seconds: Math.round((words / LONG_WORDS_PER_SECOND) * cfg.longHarvestFactor),
+    clipSeconds: cfg.longHarvestClipSeconds,
+    maxTrailers: 8,
+  };
+}
+
+/** LONG_MOVING_MIN: the gate's gather rounds start no new chapter after this many minutes. */
+export const MOVING_GATE_MINUTES = 20;
+
+/**
+ * A chapter's harvest in this episode (pure): never over a stretch of a trailer another chapter (or an earlier round)
+ * already cut, and with fewer tries once half the gather's time is gone, so the entries still to come get theirs.
+ */
+export function harvestWithin(
+  h: import("./assets/clipscore.ts").Harvest | undefined,
+  clips: ReadonlyArray<{ sourceUrl?: string; startSeconds?: number; durationSeconds?: number }>,
+  budget?: Pick<GatherBudget, "elapsedMinutes" | "maxMinutes">,
+): import("./assets/clipscore.ts").Harvest | undefined {
+  if (!h) return undefined;
+  const late = budget && budget.maxMinutes > 0 && budget.elapsedMinutes() > budget.maxMinutes / 2;
+  return {
+    ...h,
+    ...(late ? { tries: 20 } : {}),
+    avoid: [
+      ...(h.avoid ?? []),
+      ...clips.flatMap((c) =>
+        c.sourceUrl && c.startSeconds !== undefined
+          ? [{ url: c.sourceUrl, start: c.startSeconds, end: c.startSeconds + (c.durationSeconds ?? 0) }]
+          : [],
+      ),
+    ],
+  };
+}
+
+/** The longest a long video's clip may be recorded as: a harvested cut runs up to LONG_HARVEST_CLIP_SECONDS (pure). */
+export function longClipMax(cfg: Pick<Config, "longHarvestFactor" | "longHarvestClipSeconds">): number {
+  return cfg.longHarvestFactor > 0 ? Math.max(4.8, cfg.longHarvestClipSeconds) : 4.8;
+}
+
 export function entryFillSeconds(
   narration: string,
   share: number,
@@ -14320,6 +14503,134 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
       // trailers for that share, so documentaries and the rest keep LONG_MOVING_FIRST's own say.
       minMovingShare: script.evergreen_format === "ranking" ? (s.cfg.longMinMovingShare ?? 0) : 0,
     });
+  // LONG_MOVING_FILL (src/render/movingfill.ts): every plan made from here on plays its chapters' stills and plate as
+  // their own unseen footage wherever there is some, so the checks below (thin entries, slate, moving share) measure
+  // the plan that renders.
+  const sentenceWindows = hasMoments
+    ? momentWindows(segments, words, moments.map((m) => m.length), moments.map((e) => e.map(momentKeys)))
+    : [];
+  // Lines whose picture stays as the planner chose it: a line naming a real person (its name tag would ride on game
+  // footage) and a line naming another game (it shows that game's own picture).
+  const rankedForFill = [...(script.entries ?? [])].sort((a, b) => b.rank - a.rank);
+  const heldLines = new Set<string>();
+  moments.forEach((ms, e) => {
+    const said = chapterSentences(script, e);
+    // The planner's own test for a line naming a real person (a surname anywhere in it counts).
+    const people = linesNamingPeople(ms, said, moments.flat());
+    ms.forEach((m, k) => {
+      const game = rankedForFill[e]?.game_title ?? script.game_title;
+      if (people[k] || otherGames(m, game, script.game_title || game, said[k] ?? "").length) heldLines.add(`${e}:${k}`);
+    });
+  });
+  const aiMotion = new Set(
+    (assets.clips ?? []).filter((c) => c.provenance === LOCALVIDEO_PROVENANCE).map((c) => clipKey(c.file)),
+  );
+  const planned = () => {
+    const p = makePlan();
+    if (!s.cfg.longMovingFill) return p;
+    // A reconstruction's clip is staged by its filler, never free to fill (as the planner has it).
+    const recon = new Set<number>();
+    if (hasMoments)
+      moments.forEach((ms, e) =>
+        ms.forEach((_, k) => {
+          const f = fillerAt(e, k);
+          if (f?.family === "recon") recon.add((f.data as { clip: number }).clip);
+        }),
+      );
+    const f = fillWithFootage(p, {
+      segments,
+      clips: clips.map((c, k) => ({
+        durationSeconds: c.durationSeconds,
+        beatIndex: c.beatIndex,
+        moment: c.moment,
+        stock: c.stock,
+        role: c.role,
+        cutsceneMatch: c.cutsceneMatch,
+        audio: Boolean(c.audio),
+        placed: recon.has(k) || aiMotion.has(clipKey(c.file)),
+        ...(script.gta_guide?.versus ? { old: oldGameFile(c.file) } : {}),
+      })),
+      images,
+      takeEntry: script.take_entry,
+      accentFrames: Math.round(s.cfg.longAccentStillSeconds * LONG_FPS),
+      minClipFrames: 39,
+      maxClipFrames: Math.round(longClipMax(s.cfg) * LONG_FPS),
+      momentAt: hasMoments ? momentAtFrame(sentenceWindows, p.fps) : undefined,
+      held: (e, k) => heldLines.has(`${e}:${k}`),
+      twins: overlappingClips(clips),
+    });
+    return f.replaced ? { ...p, shots: f.shots } : p;
+  };
+  // LONG_MOVING_MIN (owner, 4 Dec 2026: "almost all moving footage constantly"): a fresh plan under the moving share
+  // goes back to gather more footage for its thinnest chapters, at most LONG_MOVING_ROUNDS rounds, then renders with
+  // what it has, said in the log and the "moving_gate" event, so a slot is never lost to it. Once per video.
+  if (!assets.longPlan && s.cfg.longMovingMin > 0 && s.cfg.footage && !assets.movingGate && script.entries?.length) {
+    const share = () => movingShare({ shots: planned().shots, fps: LONG_FPS, words, clips }).movingShare;
+    const min = s.cfg.longMovingMin;
+    const gate: NonNullable<EpisodeAssets["movingGate"]> = {
+      at: new Date().toISOString(),
+      min,
+      before: share(),
+      after: 0,
+      rounds: 0,
+      added: 0,
+      seconds: 0,
+      entries: [],
+    };
+    gate.after = gate.before;
+    // The render window is not the gather's: no new chapter is started after MOVING_GATE_MINUTES.
+    const gateStart = Date.now();
+    for (let round = 1; round <= s.cfg.longMovingRounds && gate.after < min; round++) {
+      const thin = thinChapters(chapterPictureAudit(planned(), segments, images, script.take_entry).chapters, min, 4);
+      let got = 0;
+      for (const c of thin) {
+        if (Date.now() - gateStart > MOVING_GATE_MINUTES * 60_000) break;
+        const have = clips.filter((x) => x.beatIndex === c.entry && !x.stock).reduce((n, x) => n + (x.durationSeconds ?? 0), 0);
+        const want = Math.round(c.seconds * (s.cfg.longHarvestFactor || 1.3) - have);
+        if (want < 5) continue;
+        const more = await moreChapterFootage(s, script, c.entry, dir, want, round, assets.clips ?? []).catch((err) => {
+          log("warn", "moving share gate: gather failed", { episode: ep.id, entry: c.entry, error: errorMessage(err) });
+          return [] as NonNullable<EpisodeAssets["clips"]>;
+        });
+        for (const m of more) {
+          (assets.clips ??= []).push(m);
+          clips.push({
+            file: m.file,
+            durationSeconds: m.durationSeconds,
+            beatIndex: m.beatIndex,
+            role: m.role,
+            moment: m.moment,
+            cutsceneMatch: m.cutsceneMatch,
+            credit: m.credit,
+            audio: m.audio,
+            stock: m.stock,
+            label: m.label,
+            span: m.span,
+          });
+          gate.seconds += m.durationSeconds ?? 0;
+        }
+        if (more.length && !gate.entries.includes(c.entry)) gate.entries.push(c.entry);
+        got += more.length;
+      }
+      gate.rounds = round;
+      gate.added += got;
+      if (!got) break;
+      gate.after = share();
+    }
+    gate.seconds = Math.round(gate.seconds);
+    assets.movingGate = gate;
+    await s.db.query(`UPDATE episodes SET assets_json = $2 WHERE id = $1`, [ep.id, JSON.stringify(assets)]);
+    await logEvent(s.db, ep.id, "moving_gate", gate).catch(() => undefined);
+    log(gate.after < min ? "warn" : "info", gate.after < min ? "long video renders under the moving share" : "moving share gate passed", {
+      episode: ep.id,
+      before: gate.before,
+      after: gate.after,
+      min,
+      rounds: gate.rounds,
+      clipsAdded: gate.added,
+      secondsAdded: gate.seconds,
+    });
+  }
   // A cached plan indexes the render clip list. Rebuild it when filtering changes that list.
   const visualInputs = { version: 1 as const, files: clips.map((clip) => clip.file), strict: hasMoments };
   const previousInputs = assets.longPlanVisualInputs;
@@ -14330,7 +14641,7 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
   }
   assets.longPlanVisualInputs = visualInputs;
   const freshPlan = !assets.longPlan;
-  let plan = assets.longPlan ?? makePlan();
+  let plan = assets.longPlan ?? planned();
   // LONG_OPENING_CONTRACT check or fix: the plan's two speeds go on the record (openingPace), the plan unchanged by it.
   if (freshPlan && s.cfg.longOpeningContract !== "off")
     await logEvent(s.db, ep.id, "long_contract_pace", {
@@ -14445,9 +14756,9 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
         added++;
       }
     }
-    if (added) plan = makePlan();
+    if (added) plan = planned();
     lastResort = true;
-    if (plan.shots.some((x) => x.media.type === "plate")) plan = makePlan();
+    if (plan.shots.some((x) => x.media.type === "plate")) plan = planned();
     const left = planGaps(
       plan,
       segments,
@@ -14549,7 +14860,8 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
   // Every long render: the share of its narration over moving footage and of its runtime on stills (src/qa/movingshare.ts),
   // for the growth report's QA line.
   if (freshPlan) {
-    const ms = movingShare({ shots: plan.shots, fps: plan.fps, words, clips: assets.clips ?? [] });
+    // The plan's own clip list (its shots index it; assets.clips may hold clips the render leaves out).
+    const ms = movingShare({ shots: plan.shots, fps: plan.fps, words, clips });
     await logEvent(s.db, ep.id, "moving_share", {
       ...ms,
       // What the planner did: LONG_MOVING_FIRST, or a ranking under LONG_MIN_MOVING_SHARE.

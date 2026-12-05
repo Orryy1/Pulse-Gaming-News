@@ -1868,6 +1868,29 @@ export interface Config {
    */
   longEntryClipTargets: number;
   /**
+   * LONG_HARVEST_FACTOR (4 Dec 2026, owner: long videos need "almost all moving footage constantly"): each long chapter
+   * (a ranking entry or a documentary chapter) cuts its trailers end to end until it has its narration's length times
+   * this in footage, in cuts of up to LONG_HARVEST_CLIP_SECONDS (src/assets/clipscore.ts Harvest). 0: off, the old
+   * fill (LONG_MIN_MOVING_SHARE). Default 1.3.
+   */
+  longHarvestFactor: number;
+  longHarvestClipSeconds: number;
+  /**
+   * LONG_MOVING_FILL: after the long plan is built, every still or plain-plate shot in a chapter that still has unseen
+   * footage of its own game is played as that footage instead (unplayed clips first, then the unseen rest of a clip),
+   * by the planner's own rules for loose footage; a picture matched to the line, a named character, a face, a real
+   * photo or a sketch stays as a brief accent, and a chapter's opener, the last shot and lines naming a person or
+   * another game are left alone (src/render/movingfill.ts). Default on.
+   */
+  longMovingFill: boolean;
+  /**
+   * LONG_MOVING_MIN: a long video whose planned moving share is under this goes back to gather more footage for its
+   * thinnest chapters (at most LONG_MOVING_ROUNDS rounds), then renders whatever it has, said in the log and the
+   * "moving_gate" event; 0: no gate. Default 0.6, to rise to 0.8 once proven.
+   */
+  longMovingMin: number;
+  longMovingRounds: number;
+  /**
    * STEAM_EDITIONS: a ranking entry may take a later Steam edition of the same game (a Legendary, Deluxe or "(2010)
    * Edition", a remaster or a collection that contains it) where the year rule used to refuse any page more than a
    * year off: Mass Effect 1, 2, 3 and Andromeda all lost their Steam trailers and screenshots to it. Remakes and
@@ -2959,6 +2982,11 @@ export function loadConfig(): Config {
     longStillMaxShows: Math.max(0, int("LONG_STILL_MAX_SHOWS", 2)),
     longMinMovingShare: Math.min(0.9, Math.max(0, Number(str("LONG_MIN_MOVING_SHARE", "0.5")) || 0)),
     longEntryClipTargets: Math.min(40, Math.max(1, int("LONG_ENTRY_CLIP_TARGETS", 24))),
+    longHarvestFactor: Math.min(3, Math.max(0, Number(str("LONG_HARVEST_FACTOR", "1.3")) || 0)),
+    longHarvestClipSeconds: Math.min(12, Math.max(4.8, Number(str("LONG_HARVEST_CLIP_SECONDS", "8")) || 8)),
+    longMovingFill: bool("LONG_MOVING_FILL", true),
+    longMovingMin: Math.min(0.95, Math.max(0, Number(str("LONG_MOVING_MIN", "0.6")) || 0)),
+    longMovingRounds: Math.min(4, Math.max(0, int("LONG_MOVING_ROUNDS", 2))),
     steamEditions: bool("STEAM_EDITIONS", true),
     longTopupSteam: bool("LONG_TOPUP_STEAM", false),
     steamLookupRetry: str("STEAM_LOOKUP_RETRY", "")

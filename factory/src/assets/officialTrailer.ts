@@ -9,7 +9,7 @@ import path from "node:path";
 import { runCapped } from "../lib/child.ts";
 import { fetchWithTimeout, log, errorMessage } from "../lib/util.ts";
 import { FFPROBE, YTDLP_TEXT } from "../lib/bin.ts";
-import { matchClips, type FootageTarget } from "./clipscore.ts";
+import { matchClips, type FootageTarget, type Harvest } from "./clipscore.ts";
 import { stillBigText } from "./cliptext.ts";
 import type { VisualAsset } from "./steam.ts";
 import type { Llm } from "../editorial/llm.ts";
@@ -749,7 +749,7 @@ export interface OfficialMediaOptions {
   /** A picture story: look first for the publisher's own video of it, uploaded since this date. */
   story?: { text: string; after: Date };
   /** Footage first on Shorts: see MatchClipsOptions. The publisher's cap still applies. */
-  fill?: { seconds?: number; textCheck?: boolean };
+  fill?: { seconds?: number; textCheck?: boolean; harvest?: Harvest };
   /**
    * OFFICIAL_STILL_FRAMES: a stills-only publisher (clipSeconds 0, Nintendo) gives up to this many frames of its own
    * trailer as stills, matched to the lines like footage. No moving footage is used; 0 keeps only the thumbnail.
@@ -962,6 +962,8 @@ export async function officialMedia(
     });
     if (store) return store;
   }
+  // LONG_HARVEST's later round asks only the files on disk and the stores, never a YouTube search or download.
+  if (o.fill?.harvest?.only) return none;
   if (o.quotaOk && !(await o.quotaOk())) {
     log("info", "official trailer search skipped: quota reserved for uploads", {
       game: o.gameTitle,
@@ -1168,6 +1170,8 @@ async function filesMedia(
       prefix,
       fillSeconds: o.fill?.seconds ? Math.min(o.fill.seconds, clipSeconds) : undefined,
       textCheck: o.fill?.textCheck,
+      // LONG_HARVEST: under the owner's cap like any footage from these files; a long video shows the whole picture.
+      ...(o.fill?.harvest ? { harvest: { ...o.fill.harvest, seconds: Math.min(o.fill.harvest.seconds, clipSeconds) }, edgeText: false } : {}),
       describe: (t, seconds, at) => `Official trailer "${t.name}" ${from(t, owner)}, publisher: ${owner}, ${seconds}s at ${at.toFixed(1)}s, muted`,
     });
   } finally {

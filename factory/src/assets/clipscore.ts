@@ -825,6 +825,8 @@ export interface MatchClipsOptions {
   preserveWork?: boolean;
   /** SCENE_MATCH: the located-scene check on the local vision model (src/assets/scenecheck.ts), in place of `llm`. */
   sceneReview?: (targets: FootageTarget[], candidates: Candidate[]) => Promise<Assignment[]>;
+  /** LONG_HARVEST: a long video's extra footage, many longer cuts end to end (see Harvest); replaces fillSeconds. */
+  harvest?: Harvest;
 }
 
 /**
@@ -834,13 +836,20 @@ export interface MatchClipsOptions {
  */
 export async function matchClips(o: MatchClipsOptions): Promise<VisualAsset[]> {
   const clipSeconds = o.clipSeconds ?? CLIP_SECONDS;
-  if (!o.trailers.length || !o.targets.length) return [];
+  // LONG_HARVEST's later round cuts footage only: no line is matched and no model is asked.
+  if (o.harvest?.only) o = { ...o, targets: [] };
+  if (!o.trailers.length || (!o.targets.length && !o.harvest?.only)) return [];
   const work = path.dirname(o.trailers[0]!.file);
   const assetsDir = path.join(o.episodeDir, "assets");
   await fs.mkdir(assetsDir, { recursive: true });
   const candidates: Candidate[] = [];
   // Fast-cut moments the lines would not want (their first shot is too short to carry a sentence): fine as extra footage.
   const fastCut: Candidate[] = [];
+  // LONG_HARVEST: every keyframe of each trailer's harvest window (harvestWindow), dark games' scenes included.
+  const harvestPool: Candidate[] = [];
+  // Keyframes nothing may use (a webcam, gore, a black frame, anything suggestive) and streamers' recordings.
+  const neverFrames = new Set<number>();
+  const streamedMovies = new Set<number>();
   try {
     for (const [i, t] of o.trailers.entries()) {
       try {
@@ -854,7 +863,7 @@ export async function matchClips(o: MatchClipsOptions): Promise<VisualAsset[]> {
           ? sized.filter((c) => c.time >= 0 && c.time + MIN_CLIP_SECONDS <= t.total && c.luma >= SCENE_MIN_LUMA && c.luma <= 230)
           : usableCandidates(sized, t.total, clipSeconds);
         candidates.push(...usable);
-        if (o.fillSeconds) {
+        if (o.fillSeconds || o.harvest) {
           const taken = new Set(usable.map((c) => c.index));
           fastCut.push(
             ...fittingCandidates(sized, t.total, clipSeconds).filter(
@@ -862,6 +871,7 @@ export async function matchClips(o: MatchClipsOptions): Promise<VisualAsset[]> {
             ),
           );
         }
+        if (o.harvest && !t.targetKey) harvestPool.push(...harvestWindow(sized, t.total, o.harvest.relaxed));
       } catch (err) {
         log("warn", "trailer analysis failed", {
           movie: t.name,
@@ -869,7 +879,8 @@ export async function matchClips(o: MatchClipsOptions): Promise<VisualAsset[]> {
         });
       }
     }
-    if (candidates.length < 2) return [];
+    // LONG_HARVEST: a trailer that cuts too fast for a line's moment still has stretches to harvest.
+    if (candidates.length < 2 && !(o.harvest && harvestPool.length >= 2)) return [];
     // Keyframes with text in them, so a clip can stop before one.
     const textFrames = new Set<number>();
     // A first look on this PC's GPU throws out what is plainly unusable (words on screen, a
@@ -909,7 +920,10 @@ export async function matchClips(o: MatchClipsOptions): Promise<VisualAsset[]> {
           wordy.add(c.index);
           wordyFrames.add(c.index);
         }
-        if (f.webcam || f.gore || f.dark || f.suggestive) never.add(c.index);
+        if (f.webcam || f.gore || f.dark || f.suggestive) {
+          never.add(c.index);
+          neverFrames.add(c.index);
+        }
         if (adUnsafe(f)) unsafeFrames.add(c.index);
         const m = webcamByMovie.get(c.movie) ?? { cam: 0, all: 0 };
         m.all++;
@@ -922,6 +936,7 @@ export async function matchClips(o: MatchClipsOptions): Promise<VisualAsset[]> {
           .filter(([, m]) => m.cam >= Math.max(2, m.all * 0.3))
           .map(([movie]) => movie),
       );
+      for (const m of streamed) streamedMovies.add(m);
       const allowed = screened.filter(
         (c) => !never.has(c.index) && !streamed.has(c.movie),
       );
@@ -934,7 +949,7 @@ export async function matchClips(o: MatchClipsOptions): Promise<VisualAsset[]> {
         webcam: flags.filter((f) => f?.webcam).length,
         streamedSources: streamed.size,
       });
-      if (allowed.length < 2) return [];
+      if (allowed.length < 2 && !o.harvest) return [];
       // Frames without words go first; the rest fill the pool when there are too few.
       const rest = allowed.filter((c) => wordy.has(c.index));
       base =
@@ -948,11 +963,13 @@ export async function matchClips(o: MatchClipsOptions): Promise<VisualAsset[]> {
     // Even spread when there are more keyframes than the model can look at.
     const pool = spread(base.filter((c) => !o.trailers[c.movie]?.targetKey), MAX_CANDIDATES_TO_MODEL);
     const flagByIndex = new Map(screened.map((candidate, i) => [candidate.index, flags[i]]));
-    let assignments: Assignment[] = await verifySceneAssignments(o.targets, base, o.trailers, flagByIndex,
-      o.sceneReview ?? (o.llm ? (targets, frames) => rankByModel(o.llm!, targets, frames, textFrames, SCENE_PROMPT) : undefined));
+    let assignments: Assignment[] = o.targets.length
+      ? await verifySceneAssignments(o.targets, base, o.trailers, flagByIndex,
+          o.sceneReview ?? (o.llm ? (targets, frames) => rankByModel(o.llm!, targets, frames, textFrames, SCENE_PROMPT) : undefined))
+      : [];
     const located = new Set(assignments.map((a) => a.key));
     let how = "rule";
-    if (o.llm && pool.length) {
+    if (o.llm && pool.length && o.targets.length) {
       try {
         assignments.push(...await rankByModel(o.llm, o.targets.filter((t) => !located.has(t.key)), pool, textFrames));
         how = "model";
@@ -1064,7 +1081,28 @@ export async function matchClips(o: MatchClipsOptions): Promise<VisualAsset[]> {
         provenance: `${o.describe(r, seconds, c.time)}; chosen for ${t.key} by ${located.has(t.key) ? "scene" : how} (${a.label ?? a.reason})`,
       });
     }
-    if (o.fillSeconds) {
+    if (o.harvest) {
+      // Every keyframe of the harvest window is a place a cut may open; the ones not screened yet are screened now
+      // (cached per frame).
+      const looked = new Set(screened.map((c) => c.index));
+      const blocked = new Set([...neverFrames, ...wordyFrames, ...textFrames, ...unsafeFrames]);
+      // Screens keyframes not looked at yet (cached per frame); anything unusable is blocked for every later cut.
+      const screen = async (cs: Candidate[]) => {
+        const fresh = [...new Map(cs.filter((c) => !looked.has(c.index)).map((c) => [c.index, c])).values()];
+        if (!fresh.length) return;
+        const seen = await screenFrames(fresh.map((c) => c.frame), 2, fresh.map(keyOf));
+        fresh.forEach((c, i) => {
+          looked.add(c.index);
+          const f = seen[i];
+          if (!f) return;
+          if (adUnsafe(f) || f.webcam || f.gore || f.dark || f.suggestive || f.text) blocked.add(c.index);
+        });
+      };
+      await screen(spread(harvestPool, 160));
+      const all = [...candidates, ...fastCut, ...harvestPool];
+      const pool = harvestPool.filter((c) => !streamedMovies.has(c.movie));
+      await harvestClips({ ...o, harvest: o.harvest }, pool, all, blocked, out, prefix, screen);
+    } else if (o.fillSeconds) {
       const extra = spread(fastCut, 60);
       const seen = extra.length
         ? await screenFrames(
@@ -1156,6 +1194,222 @@ export function stopBeforeUnsafe(
     )
     .map((x) => x.time - c.time - CANDIDATE_STEP / 2);
   return at.length ? Math.max(0, Math.min(span, ...at)) : span;
+}
+
+/**
+ * LONG_HARVEST (4 Dec 2026, owner: long videos need "almost all moving footage constantly … constant stills are nowhere
+ * near engaging enough"). A ranking entry asked its trailers for one 1.8 to 4.8 s moment per sentence plus a few
+ * spaced-out fill moments, so a 90 s trailer gave three or four scraps and the chapter fell back to stills (the indie
+ * ranking of 3 Dec: 363 s of clips for 879 s of narration, 17% moving). A long video shows the whole picture, so a cut
+ * may run through the trailer's own edits: the harvest cuts the trailers' clean stretches end to end into cuts of up to
+ * `clipSeconds`, liveliest first, until the source has given `seconds` (the lines' own moments count), never twice
+ * over the same stretch, each stopped before a keyframe with words, an unsafe frame or the end slate, trimmed to its
+ * longest lit run and read by the OCR for burned-in titles. Untagged: the planner spreads them over the chapter.
+ */
+export interface Harvest {
+  /** Seconds of footage this source should give in all (its lines' own moments count). */
+  seconds: number;
+  /** The longest cut. */
+  clipSeconds: number;
+  /** At most this many cuts tried (each is an ffmpeg pass, a brightness read and an OCR read). Default 60. */
+  tries?: number;
+  /** Trailers downloaded from the store page (selectClips). Default 8. */
+  maxTrailers?: number;
+  /** A gather round after the plan came up short: the stretch after the first few seconds of boards may be cut too. */
+  relaxed?: boolean;
+  /** That round: harvest only (no line matching, no model call); its number keeps its file names apart. */
+  only?: boolean;
+  round?: number;
+  /** Stretches already cut in an earlier round (by source address), never cut again. */
+  avoid?: ReadonlyArray<{ url: string; start: number; end: number }>;
+}
+
+/** A harvested cut shorter than this is not worth a shot. */
+export const HARVEST_MIN_SECONDS = 2;
+/** Clear space kept between two cuts of one trailer. */
+export const HARVEST_GAP = 0.3;
+const HARVEST_MIN_MOTION = 1;
+
+/** A stretch of one source already cut, [time, end) in seconds. */
+export interface TakenStretch {
+  movie: number;
+  time: number;
+  end: number;
+}
+
+/** Seconds at a trailer's end a harvested cut stays clear of (the end slate); a later round only the last few. */
+export function harvestTail(totalSeconds: number, relaxed = false): number {
+  return relaxed ? 4 : totalSeconds > 60 ? 8 : 6;
+}
+
+/**
+ * The keyframes a harvested cut may open on (pure): past the opening (rating boards and logos: 6 to 15 s, a later round
+ * only the first few seconds) and clear of the end slate, lit enough to see (a dark game's scenes count: the cut is
+ * read frame by frame for darkness after it is made, and by the OCR for titles).
+ */
+export function harvestWindow<C extends { time: number; luma: number }>(all: C[], totalSeconds: number, relaxed = false): C[] {
+  const lead = relaxed ? Math.min(4, totalSeconds * 0.04) : Math.max(6, Math.min(15, totalSeconds * 0.1));
+  const end = totalSeconds - harvestTail(totalSeconds, relaxed);
+  return all.filter((c) => c.time >= lead && c.time + HARVEST_MIN_SECONDS <= end && c.luma >= SCENE_MIN_LUMA && c.luma <= 235);
+}
+
+/**
+ * Keyframes a harvested cut may open on (pure): not blocked (words, unsafe, never), lit, with some movement, outside
+ * every stretch already cut from its source (with HARVEST_GAP either side); liveliest and best lit first.
+ */
+export function harvestCandidates<
+  C extends { index: number; movie: number; time: number; motion: number; luma: number },
+>(pool: C[], taken: readonly TakenStretch[], blocked: ReadonlySet<number>): C[] {
+  const seen = new Set<number>();
+  return pool
+    .filter((c) => {
+      if (seen.has(c.index)) return false;
+      seen.add(c.index);
+      return (
+        !blocked.has(c.index) &&
+        c.motion >= HARVEST_MIN_MOTION &&
+        c.luma >= SCENE_MIN_LUMA &&
+        !taken.some((t) => t.movie === c.movie && c.time >= t.time - HARVEST_GAP && c.time < t.end + HARVEST_GAP)
+      );
+    })
+    .sort((a, b) => b.motion * Math.min(1, b.luma / 90) - a.motion * Math.min(1, a.luma / 90));
+}
+
+/**
+ * How long a harvested cut opening at `c` may run (pure): at most `max` seconds and to `limit` (the source's usable
+ * end), stopping HARVEST_GAP before the next stretch already cut from the same source and half a keyframe step before
+ * the next blocked keyframe (words on screen, anything unsafe).
+ */
+export function harvestRoom(
+  c: { movie: number; time: number },
+  max: number,
+  limit: number,
+  taken: readonly TakenStretch[],
+  frames: ReadonlyArray<{ index: number; movie: number; time: number }>,
+  blocked: ReadonlySet<number>,
+): number {
+  let end = Math.min(c.time + max, limit);
+  for (const t of taken) if (t.movie === c.movie && t.time > c.time) end = Math.min(end, t.time - HARVEST_GAP);
+  for (const x of frames)
+    if (x.movie === c.movie && x.time > c.time && x.time < end + CANDIDATE_STEP / 2 && blocked.has(x.index))
+      end = Math.min(end, x.time - CANDIDATE_STEP / 2);
+  return Math.max(0, Math.round((end - c.time) * 30) / 30);
+}
+
+async function harvestClips(
+  o: MatchClipsOptions & { harvest: Harvest },
+  pool: Candidate[],
+  all: Candidate[],
+  blocked: Set<number>,
+  out: VisualAsset[],
+  prefix: string,
+  /** Screens the keyframes a cut opens on and runs over that were not screened yet, blocking what is unusable. */
+  screen?: (frames: Candidate[]) => Promise<void>,
+): Promise<void> {
+  const h = o.harvest;
+  const movieOf = (c: VisualAsset) => o.trailers.findIndex((t) => t.url === c.sourceUrl);
+  const taken: TakenStretch[] = out.map((c) => ({
+    movie: movieOf(c),
+    time: c.startSeconds ?? 0,
+    end: (c.startSeconds ?? 0) + (c.durationSeconds ?? 0),
+  }));
+  for (const a of h.avoid ?? []) {
+    const movie = o.trailers.findIndex((t) => t.url === a.url);
+    if (movie >= 0) taken.push({ movie, time: a.start, end: a.end });
+  }
+  let total = out.reduce((n, c) => n + (c.durationSeconds ?? 0), 0);
+  const before = total;
+  const dropped = { dark: 0, text: 0, short: 0, failed: 0 };
+  let made = 0;
+  const tries = h.tries ?? 60;
+  for (let n = 0; total < h.seconds && n < tries; n++) {
+    const c = harvestCandidates(pool, taken, blocked)[0];
+    if (!c) break;
+    const r = o.trailers[c.movie];
+    const limit = r ? r.total - harvestTail(r.total, h.relaxed) : 0;
+    let room = r ? harvestRoom(c, h.clipSeconds, limit, taken, all, blocked) : 0;
+    // Every keyframe inside the cut is screened before it is kept: a gore, suggestive or webcam frame, or words, end it.
+    if (r && room >= HARVEST_MIN_SECONDS && screen) {
+      await screen(all.filter((x) => x.movie === c.movie && x.time >= c.time && x.time < c.time + room + CANDIDATE_STEP / 2));
+      room = blocked.has(c.index) ? 0 : harvestRoom(c, h.clipSeconds, limit, taken, all, blocked);
+    }
+    // The stretch is spent whatever happens next, so a failed cut is never tried again.
+    taken.push({ movie: c.movie, time: c.time, end: c.time + Math.max(room, CANDIDATE_STEP) });
+    if (!r || room < HARVEST_MIN_SECONDS) {
+      dropped.short++;
+      continue;
+    }
+    const file = path.join("assets", `${prefix}_harvest${h.round ? `r${h.round}` : ""}_${n}.mp4`);
+    const full = path.join(o.episodeDir, file);
+    let at = c.time;
+    let seconds = room;
+    try {
+      await cutClip(r.file, at, seconds, full);
+      // A fade to black or a black frame inside the cut plays as a flash: only its longest lit run is kept.
+      const lumas = await frameLumas(full);
+      const lit = lumas.length ? brightRun(lumas) : undefined;
+      if (lumas.length && (!lit || (lit.end - lit.start) / 30 < HARVEST_MIN_SECONDS)) {
+        dropped.dark++;
+        await fs.rm(full, { force: true }).catch(() => undefined);
+        continue;
+      }
+      if (lit && (lit.start > 0 || lit.end < lumas.length)) {
+        // A frame clear of the dark frames either side (the cut's own start may land a frame early).
+        const head = lit.start > 0 ? 1 : 0;
+        at += (lit.start + head) / 30;
+        seconds = Math.floor(((lit.end - lit.start - head) / 30 - 1 / 30) * 30) / 30;
+        if (seconds < HARVEST_MIN_SECONDS) {
+          dropped.dark++;
+          await fs.rm(full, { force: true }).catch(() => undefined);
+          continue;
+        }
+        await cutClip(r.file, at, seconds, full);
+      }
+      if (o.textCheck) {
+        const kept = await keepCleanRun(r.file, at, seconds, full, o.edgeText);
+        if (!kept) {
+          dropped.text++;
+          continue;
+        }
+        at = kept.at;
+        seconds = kept.seconds;
+      }
+    } catch {
+      dropped.failed++;
+      await fs.rm(full, { force: true }).catch(() => undefined);
+      continue;
+    }
+    const real = await videoSeconds(full);
+    const durationSeconds = real !== undefined ? Math.min(seconds, Math.max(0, real - 0.05)) : seconds;
+    if (durationSeconds < HARVEST_MIN_SECONDS) {
+      dropped.short++;
+      await fs.rm(full, { force: true }).catch(() => undefined);
+      continue;
+    }
+    out.push({
+      kind: "clip",
+      file,
+      sourceUrl: r.url,
+      sourceSectionId: r.sectionId,
+      durationSeconds,
+      startSeconds: at,
+      motion: Math.min(1, c.motion / 40),
+      luma: c.luma,
+      reason: "harvest: clean stretch of the trailer",
+      provenance: `${o.describe(r, Math.round(durationSeconds * 100) / 100, at)}; extra footage, not matched to one line`,
+    });
+    total += durationSeconds;
+    made++;
+  }
+  log("info", "harvested footage", {
+    cuts: made,
+    seconds: Math.round((total - before) * 10) / 10,
+    total: Math.round(total * 10) / 10,
+    want: Math.round(h.seconds),
+    trailers: o.trailers.length,
+    relaxed: Boolean(h.relaxed),
+    dropped,
+  });
 }
 
 /** No two fill clips (or a line's moment and a fill clip) closer than this in one trailer. */
@@ -1273,6 +1527,10 @@ export interface SelectClipsOptions {
   clipSeconds?: number;
   fillSeconds?: number; // see MatchClipsOptions
   textCheck?: boolean;
+  /** LONG_HARVEST: see Harvest. */
+  harvest?: Harvest;
+  /** SHORT_CLIP_EDGE_TEXT: false for a long video (shown whole, no zoom). */
+  edgeText?: boolean;
 }
 
 /**
@@ -1304,12 +1562,13 @@ export async function selectClips(
           Number(/campaign|story/i.test(String(a.name))),
       );
   }
-  if (!movies.length || !o.targets.length) return [];
+  if (!movies.length || (!o.targets.length && !o.harvest?.only)) return [];
   const work = path.join(o.episodeDir, "trailers");
   await fs.mkdir(work, { recursive: true });
   const trailers: TrailerFile[] = [];
   // A long video's entry asks for many moments: up to four trailers to find them in; a Short takes two.
-  for (const [i, movie] of movies.slice(0, o.maxClips > 4 ? 4 : 2).entries()) {
+  // LONG_HARVEST: every trailer the page lists (up to maxTrailers), so a long video's chapter has footage to cut.
+  for (const [i, movie] of movies.slice(0, o.harvest ? Math.max(1, o.harvest.maxTrailers ?? 8) : o.maxClips > 4 ? 4 : 2).entries()) {
     try {
       const masterRes = await fetchWithTimeout(movie.hls_h264, {}, 20_000);
       if (!masterRes.ok) continue;

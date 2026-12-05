@@ -651,12 +651,12 @@ test("a film the gate rejected is cut again with its script and voice, its wrong
   } as unknown as Parameters<typeof recutAssets>[0];
   const before = JSON.stringify(ep);
   const { assets: next, script } = recutAssets(ep)!;
-  // A clip that also serves another line well stays; an earlier recut's clip comes back.
-  assert.deepEqual(next.releaseRepair, { excludedFiles: ["bad.mp4", "bad.jpg"], excludedSources: [igdb], recuts: 1 });
+  // A clip that also serves another line well stays; an earlier recut's clip stays out, and the recuts start again.
+  assert.deepEqual(next.releaseRepair, { excludedFiles: ["back.mp4", "bad.mp4", "bad.jpg"], excludedSources: [igdb], recuts: 1 });
   assert.ok(1 < MAX_RECUTS, "it still has a recut left");
   assert.deepEqual(next.images!.map((x) => x.file), ["fine.jpg"]);
   // The wrong clip is out though the render played its copy with sound.
-  assert.deepEqual(next.clips!.map((c) => c.file), ["ok.mp4", "both.mp4", "back.mp4"]);
+  assert.deepEqual(next.clips!.map((c) => c.file), ["ok.mp4", "both.mp4"]);
   // Reconstructions are told by file before the list is renumbered; one whose clip is out goes.
   const made = (script as unknown as { headline: string; entries: Array<{ rank: number; moments: Array<{ filler?: { family: string; data: object } }> }> });
   assert.equal(made.headline, "x");

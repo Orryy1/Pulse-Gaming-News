@@ -136,7 +136,9 @@ export function recutAssets(ep: Recuttable): { assets: Assets; script: Script } 
   const release = ep.qa_json?.release as GateResult | undefined;
   // transition() to "rejected" by hand clears last_error; the gate's own leaves its reasons there.
   if (release?.pass !== false || !release.shots?.length || ep.last_error !== release.reasons.join(", ")) return undefined;
-  return recutWithout(ep.assets_json, ep.script_json as Script, wrongMedia(release.shots, ep.assets_json), undefined, 1);
+  // Its recuts start again, but what earlier reviews threw out stays out: dropped, the bare lines found the same pictures
+  // again (5 Dec 2026: the co-op ranking's Deep Rock stills came back after a hand recut and failed the gate once more).
+  return recutWithout(ep.assets_json, ep.script_json as Script, wrongMedia(release.shots, ep.assets_json), ep.assets_json.releaseRepair, 1);
 }
 
 /** A recut is searched, rendered around the Shorts and reviewed: it needs a working day. */

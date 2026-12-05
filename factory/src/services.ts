@@ -17,7 +17,8 @@ import { codexPauseMs, QuotaGovernor } from "./editorial/governor.ts";
 import { createGeminiFallbackLlm } from "./editorial/geminiFallback.ts";
 import { createLocalLlm } from "./editorial/localLlm.ts";
 import { createLocalFirstRouter } from "./editorial/localFirstRouter.ts";
-import { createMaxLlm, weekReader } from "./editorial/maxplan.ts";
+import { createMaxLlm, reviewerWhileCodexOut, weekReader } from "./editorial/maxplan.ts";
+import { apiFirst, pace, paceLine, spendDirFor, spendReader, withSpendCap, type Pace } from "./editorial/spendcap.ts";
 import { codexSubjectLook, setSubjectFallback } from "./assets/scenecheck.ts";
 import { codexSegmentLook, setSegmentLookFallback } from "./assets/localvision.ts";
 import { localVisionDown, onVisionRelayAlert } from "./assets/localvision.ts";
@@ -230,13 +231,54 @@ export function createServices(db: Db, cfg: Config): Services {
   });
   // No picture goes to the paid API while the relay is down (VISION_PAID_FALLBACK off, the default): the guard sits
   // under Codex's router too, so a Codex failure on a picture call can never fall through to Claude.
-  const claude = withVisionGuard(
-    createClaude({
-      top: cfg.anthropicModel,
-      mid: cfg.claudeModelMid,
-      low: cfg.claudeModelLow,
-    }),
-    { paidFallback: cfg.visionPaidFallback, relayDown: localVisionDown },
+  const localOnly =
+    process.env.LOCAL_LLM_FALLBACK !== "false" ? createLocalLlm() : undefined;
+  const localFallback = process.env.GEMINI_API_KEY?.trim()
+    ? createGeminiFallbackLlm({}, localOnly)
+    : localOnly;
+  // API_CYCLE_USD (src/editorial/spendcap.ts): the key's credit spread over its cycle. Today's allowance is what is left
+  // divided by the days left; writers, fact checks and picture scorers use it first (apiFirst, above Max), then Max, then
+  // wait; simple work goes to the free fallback first, the key only as a last resort. Unreadable spend counts as spent.
+  // A missing usage folder is nothing spent only in the live folder (named, or not a sandbox or helper copy); anywhere
+  // else it fails closed, so a helper's sandbox on the PC can never see a full allowance.
+  const spendDir = cfg.apiSpendDir || spendDirFor(cfg.dataDir);
+  const spentOnKey = spendReader(spendDir, cfg.claudeCreditRenewDay, {
+    live: Boolean(cfg.apiSpendDir) || !/[\\/](?:smoke|scratch)[\\/]/i.test(spendDir),
+  });
+  const pacer = { cycleUsd: cfg.apiCycleUsd, reserveUsd: cfg.apiReserveUsd, renewDay: cfg.claudeCreditRenewDay };
+  let pacedDay = "";
+  let cappedDay = "";
+  const paceNote = (p: Pace, closed: boolean) => {
+    const day = new Date().toISOString().slice(0, 10);
+    if (closed ? day === cappedDay : day === pacedDay) return;
+    if (closed) cappedDay = day;
+    else pacedDay = day;
+    const text = closed
+      ? `The API key's allowance is used up for now: ${paceLine(p)} Writing, checks and picture scoring go to Max or wait for it (or tomorrow's allowance), keeping their tries; simple steps use the free local model. API allowance reopens ${p.reopens.toISOString().slice(0, 16).replace("T", " ")} UTC.`
+      : `${paceLine(p)} Writers, checks and picture scoring use today's allowance first, then Max; simple steps use the free local model first, the API key only as a last resort.`;
+    log(closed ? "warn" : "info", closed ? "API allowance used up" : "API pacer", { ...p, reopens: p.reopens.toISOString() });
+    logEvent(db, null, "note", { text }).catch(() => undefined);
+  };
+  if (cfg.apiCycleUsd > 0) paceNote(pace(spentOnKey(), new Date(), pacer), false);
+  const claude = withSpendCap(
+    withVisionGuard(
+      createClaude({
+        top: cfg.anthropicModel,
+        mid: cfg.claudeModelMid,
+        low: cfg.claudeModelLow,
+      }),
+      { paidFallback: cfg.visionPaidFallback, relayDown: localVisionDown },
+    ),
+    {
+      ...pacer,
+      spent: spentOnKey,
+      local: localFallback,
+      // Max and Codex both out (Codex paused, at its limit or not on this machine; a call only reaches the key with
+      // Codex out once Max has passed it on): simple work tries the free fallback before the key.
+      localFirst: () => !codexHere || governor.codex.isOpen(),
+      onPace: (p) => paceNote(p, false),
+      onCapped: (p) => paceNote(p, true),
+    },
   );
   // Codex answers the listed off-slot steps; anything else, and any Codex failure, is Claude as before.
   // Its helper lives in the PC orchestrator's folder: on a machine without it (the Mac mini) every routed
@@ -268,11 +310,6 @@ export function createServices(db: Db, cfg: Config): Services {
     governor.codex.pauseUntil(codexPause, `paused by the owner until ${cfg.codexPauseUntil} (CODEX_PAUSE_UNTIL)`);
     log("info", "Codex paused", { until: new Date(codexPause).toISOString() });
   }
-  const localOnly =
-    process.env.LOCAL_LLM_FALLBACK !== "false" ? createLocalLlm() : undefined;
-  const localFallback = process.env.GEMINI_API_KEY?.trim()
-    ? createGeminiFallbackLlm({}, localOnly)
-    : localOnly;
 
   const routed = codexHere
       ? createCodexLlm(claude, {
@@ -353,6 +390,8 @@ export function createServices(db: Db, cfg: Config): Services {
     codexSites: cfg.codexCalls,
     codexOut: () => governor.codex.isOpen(),
     forCodexSites: cfg.maxForCodexSites,
+    // The key's allowance used up (API_CYCLE_USD): pictures go to Max too, rather than waiting on the key.
+    keyCapped: () => claude.capped?.() ?? false,
     bin: cfg.claudeBin,
     tmpRoot: path.join(cfg.dataDir, "tmp", "max"),
     onState: (text) => {
@@ -365,7 +404,11 @@ export function createServices(db: Db, cfg: Config): Services {
       text: `Claude now answers through the Max plan first (CLAUDE_VIA_MAX), paused at ${cfg.maxWeekCapPercent}% of the week; then ${routed !== claude ? "Codex, then " : ""}the API key.`,
     }).catch(() => undefined);
   // Codex's answers get the same treatment as Claude's: delivery tags out of every field, kept for the voice only.
-  const cloudLlm = withVoiceTags(maxed);
+  // While Codex is out, top-tier text work spends today's API allowance before Max (unused credit is wasted); with Codex
+  // available its steps go to Codex first as before. Max's own fallback to the key meets the same pacer.
+  const cloudLlm = withVoiceTags(
+    apiFirst(maxed, claude, { enabled: cfg.apiCycleUsd > 0, when: () => !codexHere || governor.codex.isOpen() }),
+  );
   // LOCAL_FIRST_ROUTING (src/editorial/localFirstRouter.ts): routes zero-quality-loss mechanical,
   // shot-mapping, translation, reply & overflow QA sites directly to the PC's RTX 4090 Ollama models
   // (qwen3.6:27b / qwen3-vl:30b / qwen3-vl:8b) with GPU-guard safety and WeeklyQuotaPacer balancing.
@@ -378,13 +421,16 @@ export function createServices(db: Db, cfg: Config): Services {
   const llm = localRouter.llm;
   if (codexPaused)
     logEvent(db, null, "note", {
-      text: `Codex is paused until ${new Date(codexPause).toISOString()} (CODEX_PAUSE_UNTIL), so the owner's own Codex work keeps its weekly allowance. Its steps use Max, then the API key; the release gate's picture checks use the free fallback.`,
+      text: `Codex is paused until ${new Date(codexPause).toISOString()} (CODEX_PAUSE_UNTIL), so the owner's own Codex work keeps its weekly allowance. Its steps use Max, then the API key; the release gate's checks use Max, then the free fallback.`,
     }).catch(() => undefined);
   else if (routed !== claude)
     logEvent(db, null, "note", {
       text: `Codex (the ChatGPT plan) now answers these steps instead of Claude, with Claude as the fallback: ${cfg.codexCalls.join(", ")}${cfg.codexVision ? " (vision checks included)" : ""}.`,
     }).catch(() => undefined);
-  const editorialReview = cfg.unattendedEditorial ? codexOnly("releasegate") : undefined;
+  // While Codex is out its checks go to Max first, so the last look stays on a frontier model (reviewerWhileCodexOut).
+  const editorialReview = cfg.unattendedEditorial
+    ? reviewerWhileCodexOut(codexOnly("releasegate"), { max: maxed, codexOut: () => governor.codex.isOpen() })
+    : undefined;
   return {
     db,
     cfg,

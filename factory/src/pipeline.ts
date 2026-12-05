@@ -66,6 +66,7 @@ import { targetsFor, type FootageTarget } from "./assets/clipscore.ts";
 import type { OfficialMedia } from "./assets/officialTrailer.ts";
 import { cutsceneBudgetSeconds, cutscenePublisher, gatherCutsceneSources, reconcileCutsceneBudgets, type CutsceneClip, type CutsceneJob } from "./assets/cutscenes.ts";
 import { hasUsableIndex } from "./sceneindex/footage.ts";
+import { lineGames, splitByLineGame } from "./editorial/linebrief.ts";
 import { backgroundFor, embedderFor } from "./semantic/hook.ts";
 import { pinChapterMoments, pinShortStills, type ShortPins } from "./semantic/stills.ts";
 import { gamesOfScript, requestSceneIndexes } from "./sceneindex/job.ts";
@@ -386,6 +387,7 @@ import { trendingBlock } from "./discovery/demand.ts";
 import { screenFrames } from "./assets/localvision.ts";
 import { isVisionPaused, whenVisionPaused } from "./assets/visionrelay.ts";
 import { REVIEWER_SLOT_MARGIN_MINUTES, lacksReviewer, reviewerRetryAt, reviewerWaitingSince } from "./reviewerwait.ts";
+import { ALLOWANCE_WAIT_HOURS, allowanceRetryAt, lacksAllowance, rethrowIfWaiting } from "./editorial/spendcap.ts";
 import { clipKey } from "./qa/recut.ts";
 import { reconClip } from "./render/fillerplan.ts";
 import { NARRATOR_RETRY_MINUTES, NARRATOR_SLOT_MARGIN_MINUTES, NARRATOR_WAIT_HOURS, SHORT_NARRATOR_RETRY_MINUTES, earlierFaults, failedChecks, lacksNarrator, longUnfinished, shortNarratorWaitHours, waitingSince } from "./narratorwait.ts";
@@ -9814,6 +9816,8 @@ async function stepScript(s: Services, ep: Episode): Promise<void> {
         question: draft.payoff!.question,
         answer: draft.payoff!.answer,
       }).catch((err) => {
+        // Waiting for paid allowance is not a failed read: the step waits rather than going on unread.
+        rethrowIfWaiting(err);
         log("warn", "payoff cold read failed; the draft goes on unread", { episode: ep.id, error: errorMessage(err) });
         return undefined;
       });
@@ -10350,6 +10354,7 @@ async function stepScript(s: Services, ep: Episode): Promise<void> {
         ],
       },
     }).catch((err) => {
+      rethrowIfWaiting(err);
       log("warn", "first-second panel failed; the opening stands", { episode: ep.id, error: errorMessage(err) });
       return undefined;
     });
@@ -10382,6 +10387,7 @@ async function stepScript(s: Services, ep: Episode): Promise<void> {
             question: settledScript.payoff.question,
             answer: settledScript.payoff.answer,
           }).catch((err) => {
+            rethrowIfWaiting(err);
             log("warn", "payoff cold read failed; recorded without it", { episode: ep.id, error: errorMessage(err) });
             return undefined;
           })
@@ -11570,6 +11576,7 @@ export async function gatherMedia(
         if (at >= 0 && images.length > 12) images.splice(at, 1);
       }
     } catch (err) {
+      rethrowIfWaiting(err);
       log("warn", "trailer frames not ranked", { episode: ep.id, error: errorMessage(err) });
     }
     await fs.rm(path.join(dir, "stillscore"), { recursive: true, force: true }).catch(() => undefined);
@@ -11687,7 +11694,7 @@ export async function gatherMedia(
           if (indexedOnly && !(s.cfg.sceneIndex && (await hasUsableIndex(s.cfg.dataDir, entry.game_title, recent)))) continue;
           if (indexedOnly) cutscenesDone.add(beatIndex);
           const eapp = await steamAppForEntry(s, entry).catch(() => undefined);
-          const shots = docShotTargets(entry, chapterSentences(script, beatIndex), beatIndex);
+          const shots = docShotTargets(entry, chapterSentences(script, beatIndex), beatIndex, entries.map((x) => x.game_title));
           const want = script.beats[beatIndex]?.footage;
           const targets: FootageTarget[] = shots.length ? shots : want?.want === "none" ? [] : [{
             key: `beat:${beatIndex}`, text: script.beats[beatIndex]?.narration ?? entry.game_title,
@@ -11704,13 +11711,28 @@ export async function gatherMedia(
           );
           const placed = indexedBefore ? allPlaced.filter((t) => !filled.has(t.key)) : allPlaced;
           if (!placed.length) continue;
-          jobs.push({ gameTitle: entry.game_title,
+          // LONG_LINE_GAMES (5 Dec 2026): a line about another game ("the studio behind Opposing Force", a Terraria
+          // comparison) is gathered from that game, still pinned to its own sentence, never the entry's own footage.
+          const split = s.cfg.longLineGames ? splitByLineGame(placed, entry.game_title) : { own: placed, others: new Map<string, FootageTarget[]>() };
+          const otherJobs: typeof jobs = [];
+          for (const [other, group] of split.others) {
+            if (indexedOnly && !(s.cfg.sceneIndex && (await hasUsableIndex(s.cfg.dataDir, other, false)))) continue;
+            otherJobs.push({ gameTitle: other,
+              ...(indexedOnly ? { mode: "index" as const } : indexedBefore ? { mode: "search" as const } : {}), recentRelease: false,
+              episodeDir: path.join(dir, `entry_${beatIndex}`), pathPrefix: `entry_${beatIndex}`, beatIndex, targets: group, publisherNames: [],
+              // A chapter's own allowance is shared by its lines: the other game's lines take their share of it.
+              ...(perChapter ? { ownSeconds: Math.round(((retroCaps[beatIndex] ?? 0) * group.length) / placed.length) } : {}) });
+          }
+          const ownPlaced = split.own;
+          // The entry's own lines first, so the other games' never spend the shared allowance before them.
+          if (ownPlaced.length) jobs.push({ gameTitle: entry.game_title,
             ...(indexedOnly ? { mode: "index" as const } : indexedBefore ? { mode: "search" as const } : {}), recentRelease: entry.year >= s.now().getFullYear() - 1 || Boolean(remasterOk[beatIndex]), episodeDir: path.join(dir, `entry_${beatIndex}`),
             // LONG_MOVING_FIRST: a retrospective's chapter may carry a clip for every line, not 24 at most.
             ...(retroT && s.cfg.longMovingFirst ? { maxClips: Math.min(RETRO_MOVING_CLIPS, Math.max(24, targets.length)) } : {}),
-            pathPrefix: `entry_${beatIndex}`, beatIndex, targets: placed,
+            pathPrefix: `entry_${beatIndex}`, beatIndex, targets: ownPlaced,
             publisherNames: [...(eapp?.details?.publishers ?? []), ...(eapp?.details?.developers ?? [])],
             ...(perChapter ? { ownSeconds: retroCaps[beatIndex] ?? 0 } : {}) });
+          jobs.push(...otherJobs);
         }
       } else if (script.game_title && !indexedOnly) {
         jobs.push({ gameTitle: script.game_title, episodeDir: dir, targets: topicTargets,
@@ -11739,7 +11761,7 @@ export async function gatherMedia(
         ...added.map((c) => {
           // A remaster's footage in a chapter that allows it says which edition it is, on screen and in the record.
           const edition = c.beatIndex !== undefined && remasterOk[c.beatIndex] ? editionOf(c.youtubeSource?.title ?? "") : undefined;
-          const game = jobs.find((j) => j.beatIndex === c.beatIndex)?.gameTitle ?? script.game_title;
+          const game = /^Cutscenes for "([^"]+)"/.exec(c.provenance)?.[1] ?? jobs.find((j) => j.beatIndex === c.beatIndex)?.gameTitle ?? script.game_title;
           return {
             ...c,
             durationSeconds: c.durationSeconds ?? 4.8,
@@ -12539,12 +12561,15 @@ export function docShotTargets(
   entry: NonNullable<Script["entries"]>[number],
   sentences: string[],
   beatIndex: number,
+  /** The ranking's titles: given, each target records the game its line is about (src/editorial/linebrief.ts lineGames). */
+  titles?: string[],
 ): FootageTarget[] {
   return (entry.moments ?? []).flatMap((m, k) =>
     m.broll?.trim()
       ? []
       : [
           {
+            ...(titles ? { game: lineGames(entry.game_title, sentences[k] ?? "", m, titles)[0] } : {}),
             key: `beat:${beatIndex}#m${k}`,
             text: `${sentences[k] ?? ""} (show: ${m.show})`,
             want: "gameplay" as const,
@@ -19920,6 +19945,60 @@ async function waitForReviewer(s: Services, ep: Episode, msg: string): Promise<b
   return true;
 }
 
+/**
+ * A step that failed only because the API key's allowance is used up for now (API_CYCLE_USD, src/editorial/spendcap.ts)
+ * waits with its tries unspent, at any step and in any lane: no paid call was made, so nothing about the video is at
+ * fault. It is tried hourly, and only past ALLOWANCE_WAIT_HOURS (long enough for Max's week and a paused Codex to come
+ * back) does it count its tries again. Once a day a note says what is waiting and why.
+ */
+async function waitForAllowance(s: Services, ep: Episode, msg: string): Promise<boolean> {
+  if (!lacksAllowance(msg)) return false;
+  // The clock is per step: a video that waited at one step and moved on starts afresh at the next.
+  const [row] = await s.db.query<{ at: string | null }>(
+    "SELECT min(created_at) AS at FROM events WHERE episode_id = $1 AND kind = 'allowance_wait' AND detail->>'status' = $2 AND created_at > COALESCE((SELECT max(created_at) FROM events WHERE episode_id = $1 AND kind = 'retried'), '-infinity')",
+    [ep.id, ep.status],
+  );
+  const since = row?.at ? new Date(row.at) : undefined;
+  const now = s.now();
+  if (since && now.getTime() - since.getTime() >= ALLOWANCE_WAIT_HOURS * 3_600_000) return false;
+  // At "voiced" every try renders again, so it is looked at four times less often.
+  const retryAt = allowanceRetryAt(msg, now, ep.status === "voiced" ? 4 : 1, ep.id);
+  await s.db.query(
+    `UPDATE episodes SET next_attempt_at = $2, last_error = $3, updated_at = now() WHERE id = $1 AND status = $4`,
+    [ep.id, retryAt, msg.slice(0, 2000), ep.status],
+  );
+  log("info", "video waits for API allowance", { id: ep.id, status: ep.status, retryAt: retryAt.toISOString() });
+  // The event's time is the clock's start, so it is written with the factory's own clock.
+  if (!since)
+    await s.db.query(
+      `INSERT INTO events (episode_id, kind, detail, created_at) VALUES ($1, 'allowance_wait', $2, $3)`,
+      [ep.id, JSON.stringify({ status: ep.status, why: msg.slice(0, 300) }), now],
+    );
+  await allowanceNote(s, msg, now).catch(() => undefined);
+  return true;
+}
+
+/** One note a day (UTC) while videos wait for allowance: how many, which, and why. Kept across restarts by the event. */
+async function allowanceNote(s: Services, msg: string, now: Date): Promise<void> {
+  const day = now.toISOString().slice(0, 10);
+  const [seen] = await s.db.query<{ n: string | number }>(
+    "SELECT count(*) AS n FROM events WHERE episode_id IS NULL AND kind = 'note' AND detail->>'allowanceDay' = $1",
+    [day],
+  );
+  if (Number(seen?.n ?? 0) > 0) return;
+  const waiting = await s.db.query<{ id: string; lane: string; status: string; headline: string | null }>(
+    `SELECT id, lane, status, COALESCE(script_json->>'headline', story_json->>'headline') AS headline FROM episodes
+       WHERE last_error LIKE '%waiting for allowance until %' AND status IN ('selected','scripted','voiced','rendered','awaiting_approval','approved','uploading')
+       ORDER BY created_at LIMIT 50`,
+  );
+  const names = waiting.slice(0, 5).map((w) => `"${(w.headline ?? w.id).slice(0, 60)}" (${w.lane}, ${w.status})`);
+  const reopens = msg.match(/waiting for allowance until (\d{4}-\d{2}-\d{2})/)?.[1];
+  const why = msg.replace(/^.*?waiting for allowance until \S+?: /s, "").replace(/,? (?:so|and) \S+ waits (?:for Max|rather).*$/s, "");
+  const text = `${waiting.length || 1} video${waiting.length === 1 ? " is" : "s are"} waiting for paid allowance${names.length ? `: ${names.join(", ")}${waiting.length > names.length ? ` and ${waiting.length - names.length} more` : ""}` : ""}. Why: ${why}. The step needs the strongest model (writing, checks or picture scoring), which never goes to the local model. Nothing is lost: they keep their tries, are looked at again every hour (every four hours at the render step), and go ahead by themselves when Max or Codex is back${reopens && msg.includes("(API_CYCLE_USD") ? `, or when the API allowance reopens on ${reopens}` : ""}.`;
+  await logEvent(s.db, null, "note", { text, allowanceDay: day });
+  await s.notify({ level: "info", content: `⏳ ${text}` }).catch(() => undefined);
+}
+
 /** On failure records it and backs off, alerting once it gives up. */
 async function advanceStep(s: Services, ep: Episode): Promise<boolean> {
   const step = STEPS[ep.status];
@@ -19933,6 +20012,7 @@ async function advanceStep(s: Services, ep: Episode): Promise<boolean> {
     const fatal = err instanceof FatalError;
     if (!fatal && (await waitForNarrator(s, ep, msg))) return false;
     if (!fatal && (await waitForReviewer(s, ep, msg))) return false;
+    if (!fatal && (await waitForAllowance(s, ep, msg))) return false;
     // An upload is tried again UPLOAD_RETRY_MINUTES apart (launch plan section 4: three tries, ten minutes apart).
     const attempts = await recordFailure(
       s.db,

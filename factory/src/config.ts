@@ -72,6 +72,12 @@ function int(name: string, fallback: number): number {
   return n;
 }
 
+/** A dollar amount (decimals allowed); unset, empty, negative or not a number: 0, off. */
+function dollars(name: string): number {
+  const n = Number(process.env[name] ?? "");
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 /** "HH:MM" times from a comma list, sorted, invalid ones dropped. */
 export function slotList(raw: string): string[] {
   return raw
@@ -266,6 +272,17 @@ export interface Config {
   maxForCodexSites: boolean;
   /** MAX_WEEK_CAP_PERCENT (default 60): Max stops when Claude's week reaches this, so the owner's own chats keep the rest. */
   maxWeekCapPercent: number;
+  /**
+   * API_CYCLE_USD (dollars, 0 = off): the API key's credit per cycle (CLAUDE_CREDIT_RENEW_DAY to the next), spread over
+   * the cycle by a pacer: today's allowance is what is left divided by the days left (src/editorial/spendcap.ts).
+   * Writers, fact checks and picture scorers use it first, then Max, then wait; simple steps go to the free fallback
+   * first. Spend that cannot be read counts as spent.
+   */
+  apiCycleUsd: number;
+  /** API_RESERVE_USD (dollars, default 0): kept back from API_CYCLE_USD for other users of the key. */
+  apiReserveUsd: number;
+  /** API_SPEND_DIR (empty: the live data folder, a sandbox's resolved back to it): where the pacer reads the key's spend. */
+  apiSpendDir: string;
   /** MAX_TIMEOUT_MINUTES (default 15): one `claude -p` run is killed after this (a Short's Codex cap bounds it too). */
   maxTimeoutMinutes: number;
   /** MAX_CONCURRENCY (default 2): `claude -p` runs at once. */
@@ -527,7 +544,7 @@ export interface Config {
   /**
    * CODEX_PAUSE_UNTIL (ISO time, empty: off): the factory makes no Codex call before then, so the owner's own Codex work
    * keeps the weekly allowance. Steps go where they go when Codex is out of allowance: Max, then the API key, and the
-   * release gate's picture checks to the free fallback (Gemini or local Ollama). Passes by itself.
+   * release gate's checks to Max, then the free fallback (Gemini or local Ollama). Passes by itself.
    */
   codexPauseUntil: string;
   /** CODEX_WEEK_RESET_DAY: the weekday Codex's allowance resets, 0 Sunday to 6 Saturday (default 1, Monday). */
@@ -1838,6 +1855,17 @@ export interface Config {
    */
   longIndexFirst: boolean;
   /**
+   * LONG_LINE_GAMES (5 Dec 2026, default off): a long video's line about another game gathers that game's footage for its
+   * sentence. Keep off until the planner bars a clip of another game from the chapter's other lines (src/render/longplan.ts
+   * entryClips takes every clip of the chapter as filler today).
+   */
+  longLineGames: boolean;
+  /**
+   * LONG_SHOWS_SAID_MIN (5 Dec 2026, 0 = off): the least share of a long video's checked lines whose picture shows what
+   * the line says (src/qa/showssaid.ts); below it the release decision holds the video for re-sourcing.
+   */
+  longShowsSaidMin: number;
+  /**
    * LONG_CLIP_REMAINDERS: a clip used for a shorter slot is not spent: the long planner may play its unseen
    * remainder later from where the first shot stopped (a per-shot source offset, src/render/longplan.ts).
    */
@@ -2050,6 +2078,9 @@ export function loadConfig(): Config {
     ),
     claudeViaMax: bool("CLAUDE_VIA_MAX", false),
     maxWeekCapPercent: int("MAX_WEEK_CAP_PERCENT", 60),
+    apiCycleUsd: dollars("API_CYCLE_USD"),
+    apiReserveUsd: dollars("API_RESERVE_USD"),
+    apiSpendDir: str("API_SPEND_DIR", ""),
     maxForCodexSites: bool("MAX_FOR_CODEX_SITES", false),
     maxTimeoutMinutes: Math.max(1, int("MAX_TIMEOUT_MINUTES", 15)),
     maxConcurrency: Math.max(1, int("MAX_CONCURRENCY", 2)),
@@ -2996,6 +3027,8 @@ export function loadConfig(): Config {
     longMovingFirst: bool("LONG_MOVING_FIRST", false),
     longAccentStillSeconds: Math.min(8, Math.max(1.3, Number(str("LONG_ACCENT_STILL_SECONDS", "2.5")) || 2.5)),
     longIndexFirst: bool("LONG_INDEX_FIRST", false),
+    longLineGames: bool("LONG_LINE_GAMES", false),
+    longShowsSaidMin: Math.min(1, Math.max(0, Number(str("LONG_SHOWS_SAID_MIN", "0")) || 0)),
     longClipRemainders: bool("LONG_CLIP_REMAINDERS", false),
     longChapterFootage: bool("LONG_CHAPTER_FOOTAGE", false),
     funnelTest: bool("FUNNEL_TEST", false),
@@ -3137,6 +3170,8 @@ export function redactedConfig(c: Config): Record<string, unknown> {
     codexGrammarFallback: c.codexGrammarFallback,
     claudeViaMax: c.claudeViaMax,
     maxWeekCapPercent: c.maxWeekCapPercent,
+    apiCycleUsd: c.apiCycleUsd,
+    apiReserveUsd: c.apiReserveUsd,
     maxForCodexSites: c.maxForCodexSites,
     factRepair: c.factRepair,
     letterWatchNames: c.letterWatchNames,

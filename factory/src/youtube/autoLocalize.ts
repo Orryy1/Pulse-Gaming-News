@@ -195,6 +195,8 @@ export async function runAutoLocalizeJob(opts: RunAutoLocalizeOptions): Promise<
         content: `Title: ${title}\n\nDescription:\n${desc}`,
         schema: LocalizeResponseSchema,
         site: "translate.localize",
+        // A translation is simple work: the cheapest tier, never the top model (5 Dec 2026).
+        tier: "low",
         maxTokens: 2500,
       });
 

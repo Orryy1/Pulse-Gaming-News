@@ -10,6 +10,7 @@
 // rewrite are their own steps ("clarity.judge", "clarity.rewrite"), so CODEX_CALLS=clarity sends both to Codex.
 
 import { z } from "zod";
+import { rethrowIfWaiting } from "./spendcap.ts";
 import type { Llm } from "./llm.ts";
 import type { Script } from "./schema.ts";
 import { narrationOf, wordCount } from "./schema.ts";
@@ -485,6 +486,8 @@ export async function clarityGate<T>(o: {
       steps.push({ step: "judge", score: j.score });
       return j;
     } catch (err) {
+      // Waiting for paid allowance is not a failed judge: the step waits rather than shipping the script unjudged.
+      rethrowIfWaiting(err);
       steps.push({
         step: "judge",
         why: [`the judge could not run: ${errorMessage(err)}`],
@@ -500,6 +503,7 @@ export async function clarityGate<T>(o: {
     try {
       after = await make();
     } catch (err) {
+      rethrowIfWaiting(err);
       steps.push({ step, kept: false, why: [errorMessage(err)] });
       return false;
     }
@@ -507,6 +511,7 @@ export async function clarityGate<T>(o: {
     try {
       why = await o.accept(value, after);
     } catch (err) {
+      rethrowIfWaiting(err);
       why = [`the checks could not run: ${errorMessage(err)}`];
     }
     steps.push({

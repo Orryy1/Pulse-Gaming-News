@@ -340,9 +340,12 @@ export function shotLine(n: number, s: GateShot): string {
 /**
  * Scores the shots in batches of GATE_BATCH on the mid tier. `frame` turns a shot into a JPEG file. A batch
  * whose call fails is left unscored and the run goes on; the caller decides what too many unscored shots mean.
- * Shots left without a score are asked about once more at the end, stopping at the first call that fails again, so a
- * model that is down costs at most one more call: on 2 Dec 2026 one call timing out threw away a whole Short's review
- * and rendered it again, twice.
+ * Shots left without a score are asked about again at the end in half-size batches: on 2 Dec 2026 one call timing out
+ * threw away a whole Short's review and rendered it again, twice. Shots a batch leaves unscored go back in the queue once,
+ * and the asking stops after two failures in a row, so a model that is down costs at most two more calls (two more
+ * timeouts of waiting). On 4 Dec
+ * 2026 the old "stop at the first failure" left 16 of 244 shots unscored after one more timeout while every other call
+ * answered, and the unattended gate held a finished long video for good.
  */
 export async function scoreShots(
   shots: GateShot[],
@@ -416,8 +419,26 @@ export async function scoreShots(
   if (missing.length && missing.length <= retryCap(shots.length) && worthAsking && !paused) {
     log("info", "release gate asking again about unscored shots", { missing: missing.length, shots: shots.length });
     try {
-      for (let k = 0; k < missing.length && !paused; k += GATE_BATCH)
-        if (!(await ask(missing.slice(k, k + GATE_BATCH)))) break;
+      const size = Math.max(1, Math.floor(GATE_BATCH / 2));
+      const queue: GateShot[][] = [];
+      for (let k = 0; k < missing.length; k += size) queue.push(missing.slice(k, k + size));
+      const requeued = new Set<GateShot>();
+      let failedInRow = 0;
+      while (queue.length && !paused && failedInRow < 2) {
+        const batch = queue.shift()!;
+        let answered = false;
+        try {
+          answered = await ask(batch);
+        } catch (err) {
+          // A frame that won't extract fails this batch only, not the rest of the queue.
+          log("warn", "release gate second ask failed", { error: errorMessage(err) });
+        }
+        failedInRow = answered ? 0 : failedInRow + 1;
+        // Shots still unscored (a failed call, or an answer that skipped frames) go back in the queue once.
+        const again = batch.filter((x) => !found.has(x) && !requeued.has(x));
+        for (const x of again) requeued.add(x);
+        if (again.length) queue.push(again);
+      }
     } catch (err) {
       // A frame that won't extract again must not lose the scores already in.
       log("warn", "release gate second ask failed", { error: errorMessage(err) });

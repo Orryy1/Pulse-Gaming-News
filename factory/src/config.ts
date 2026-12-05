@@ -1837,6 +1837,17 @@ export interface Config {
    */
   longIndexFirst: boolean;
   /**
+   * LONG_LINE_GAMES (5 Dec 2026, default off): a long video's line about another game gathers that game's footage for its
+   * sentence. Keep off until the planner bars a clip of another game from the chapter's other lines (src/render/longplan.ts
+   * entryClips takes every clip of the chapter as filler today).
+   */
+  longLineGames: boolean;
+  /**
+   * LONG_SHOWS_SAID_MIN (5 Dec 2026, 0 = off): the least share of a long video's checked lines whose picture shows what
+   * the line says (src/qa/showssaid.ts); below it the release decision holds the video for re-sourcing.
+   */
+  longShowsSaidMin: number;
+  /**
    * LONG_CLIP_REMAINDERS: a clip used for a shorter slot is not spent: the long planner may play its unseen
    * remainder later from where the first shot stopped (a per-shot source offset, src/render/longplan.ts).
    */
@@ -2994,6 +3005,8 @@ export function loadConfig(): Config {
     longMovingFirst: bool("LONG_MOVING_FIRST", false),
     longAccentStillSeconds: Math.min(8, Math.max(1.3, Number(str("LONG_ACCENT_STILL_SECONDS", "2.5")) || 2.5)),
     longIndexFirst: bool("LONG_INDEX_FIRST", false),
+    longLineGames: bool("LONG_LINE_GAMES", false),
+    longShowsSaidMin: Math.min(1, Math.max(0, Number(str("LONG_SHOWS_SAID_MIN", "0")) || 0)),
     longClipRemainders: bool("LONG_CLIP_REMAINDERS", false),
     longChapterFootage: bool("LONG_CHAPTER_FOOTAGE", false),
     funnelTest: bool("FUNNEL_TEST", false),

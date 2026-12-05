@@ -3,6 +3,7 @@
 // evergreen Short but with a paragraph per entry, an intro, an outro and
 // chapters. Topics come from the evergreen candidate pool.
 
+import { unnamedGameProblems } from "./linebrief.ts";
 import {
   repeatedRoles,
   stockSegueProblems,
@@ -141,6 +142,20 @@ export const MomentSchema = z.object({
     .optional()
     .describe(
       "The character or real person this sentence is mainly about, by full name (e.g. 'Polina Petrova'), or empty",
+    ),
+  // The per-line brief (src/editorial/linebrief.ts, 5 Dec 2026): the game a line is about when it is not the entry's own,
+  // so its picture shows that game, and what kind of thing the picture must show.
+  other_game: z
+    .string()
+    .optional()
+    .describe(
+      "Only when this sentence talks about a different game than the entry's (a comparison, another entry, a sequel): that game's full title, so the picture shows it; empty otherwise",
+    ),
+  subject: z
+    .enum(["moment", "mechanic", "character", "place", "comparison", "none"])
+    .optional()
+    .describe(
+      "What the picture must show: a specific moment or scene, a mechanic being used, a character, a place, a comparison of two games, or none",
     ),
   // The sound editor's cue, as the documentary's shot list has it (src/editorial/beats.ts); since 31 Oct 2026.
   beat: z
@@ -458,6 +473,12 @@ export const LongformPlanSchema = LongformScriptSchema.omit({
 });
 export type LongformPlan = z.infer<typeof LongformPlanSchema>;
 
+/**
+ * Every line about a game says which game (5 Dec 2026): "that one" over a sentence about Terraria left its picture to
+ * guess, and the indie ranking showed the entry's own footage there. Measured by src/editorial/linebrief.ts unnamedGameProblems.
+ */
+export const NAME_OTHER_GAMES_RULE = `Whenever a sentence talks about a game other than this entry (another entry, a sequel, a game it is compared with), name that game by its title in that same sentence. Never "that one", "this one", "the sequel", "its predecessor" or "the former" for a game: the picture editor shows the game the sentence names.`;
+
 /** One entry's spoken paragraph with its shot list. */
 export const LongformEntryBodySchema = LongformEntrySchema.pick({
   year: true,
@@ -482,6 +503,7 @@ function entryPrompt(
 
 You are writing one entry of a long-form ranking video, from the plan you are given. The narration is ${LONG_ENTRY_WORDS_MIN}-${LONG_ENTRY_WORDS_MAX} spoken words (count them), ${rules.sentenceGate ? "ten to sixteen short sentences" : "three to five sentences"}: what the game is and when it landed, the specific detail from the plan, and why it sits at this rank by the criterion. It starts by naming the rank and the game in a fresh way: never open the way an earlier entry opened (they are listed). Say the game's full title once, then the short form people use; a person's role goes with their first mention in the video only. In the whole video "we think" comes at most twice and "in fairness" and "which, fair" once each at most. footage names an in-game moment to show, with 1-4 keywords.
 ${REHOOK_RULE} In one entry that means one such line, often the last one handing over to the next entry; never reuse the wording of a re-hook already in the video (they are listed).
+${NAME_OTHER_GAMES_RULE}
 List every factual claim in this entry in "claims".${ruleLines(rules)}${argues ? `\n${arguesEntryRule(argues)}` : ""}${discipline ? `\n${DISCIPLINE_WRITER_RULE}` : ""}`;
 }
 
@@ -501,6 +523,8 @@ const MOMENTS_PROMPT = `You are the picture editor for a long-form gaming rankin
 keywords: 1-4 short search terms for that moment (a mission name, a character, a place).
 About half the moments carry a graphic: a stat, date or score the sentence says, a short list of things it names, or a two-row compare. Every figure in a graphic must appear in that sentence. Never make a graphic of the entry's rank or place on the list: the rank card already shows it. "emphasis" lands a complete name or phrase from the sentence on screen ("Captain Price", "No Russian") in about a third of the moments, never a fragment like "series at"; leave it empty when the moment has a graphic.
 Richer graphics when a sentence calls for one: a timeline when it moves through years; a span when it measures a gap in years; a versus when it compares this game with another entry in the ranking (both titles from the list given); a milestone for a record or a first; reviews when it gives critics' scores; a delay when a date slipped. Same rule: every figure must appear in that sentence.
+"other_game": when a sentence talks about a game other than this entry (a comparison, another entry in the ranking, a sequel, a game it borrowed from), that game's full title, and "show" names the exact moment of THAT game; the picture then shows that game, never this entry's footage. Leave it empty when the sentence is about this entry.
+"subject": what the picture must demonstrate: "moment" (a specific scene: "the tram ride into Black Mesa at the start"), "mechanic" (the mechanic in use: "the gravity gun pulling a radiator"), "character", "place", or "comparison" (both games). A line about how a game plays shows that mechanic being played; a line about a scene shows that scene.
 "person": when a sentence is mainly about one character or real person, give their full name ("Polina Petrova", "Viktor Reznov") so a portrait can remind viewers who they are, and leave the graphic as none for that moment; otherwise leave it empty.`;
 
 /** The sound editor's line, added to the shot-list prompt when DOC_SOUND_BEATS is on (the documentary's rule). */
@@ -714,6 +738,7 @@ ${hooks.map((h) => `- ${h}`).join("\n")}`
       youShortfall(before_, body.narration, rules.youFloor),
       sentenceShortfall(before_, body.narration, rules.sentenceGate),
       ...loopProblems(sentencesOf(body.narration), loops, spokenAt),
+      ...unnamedGameProblems(body.narration, order.map((x) => x.game_title)),
       ...(rules.namePayoff
         ? namedPayoffProblems(sentencesOf(body.narration), loops, spokenAt)
         : []),

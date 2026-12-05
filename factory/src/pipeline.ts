@@ -66,6 +66,7 @@ import { targetsFor, type FootageTarget } from "./assets/clipscore.ts";
 import type { OfficialMedia } from "./assets/officialTrailer.ts";
 import { cutsceneBudgetSeconds, cutscenePublisher, gatherCutsceneSources, reconcileCutsceneBudgets, type CutsceneClip, type CutsceneJob } from "./assets/cutscenes.ts";
 import { hasUsableIndex } from "./sceneindex/footage.ts";
+import { lineGames, splitByLineGame } from "./editorial/linebrief.ts";
 import { backgroundFor, embedderFor } from "./semantic/hook.ts";
 import { pinChapterMoments, pinShortStills, type ShortPins } from "./semantic/stills.ts";
 import { gamesOfScript, requestSceneIndexes } from "./sceneindex/job.ts";
@@ -11686,7 +11687,7 @@ export async function gatherMedia(
           if (indexedOnly && !(s.cfg.sceneIndex && (await hasUsableIndex(s.cfg.dataDir, entry.game_title, recent)))) continue;
           if (indexedOnly) cutscenesDone.add(beatIndex);
           const eapp = await steamAppForEntry(s, entry).catch(() => undefined);
-          const shots = docShotTargets(entry, chapterSentences(script, beatIndex), beatIndex);
+          const shots = docShotTargets(entry, chapterSentences(script, beatIndex), beatIndex, entries.map((x) => x.game_title));
           const want = script.beats[beatIndex]?.footage;
           const targets: FootageTarget[] = shots.length ? shots : want?.want === "none" ? [] : [{
             key: `beat:${beatIndex}`, text: script.beats[beatIndex]?.narration ?? entry.game_title,
@@ -11703,13 +11704,28 @@ export async function gatherMedia(
           );
           const placed = indexedBefore ? allPlaced.filter((t) => !filled.has(t.key)) : allPlaced;
           if (!placed.length) continue;
-          jobs.push({ gameTitle: entry.game_title,
+          // LONG_LINE_GAMES (5 Dec 2026): a line about another game ("the studio behind Opposing Force", a Terraria
+          // comparison) is gathered from that game, still pinned to its own sentence, never the entry's own footage.
+          const split = s.cfg.longLineGames ? splitByLineGame(placed, entry.game_title) : { own: placed, others: new Map<string, FootageTarget[]>() };
+          const otherJobs: typeof jobs = [];
+          for (const [other, group] of split.others) {
+            if (indexedOnly && !(s.cfg.sceneIndex && (await hasUsableIndex(s.cfg.dataDir, other, false)))) continue;
+            otherJobs.push({ gameTitle: other,
+              ...(indexedOnly ? { mode: "index" as const } : indexedBefore ? { mode: "search" as const } : {}), recentRelease: false,
+              episodeDir: path.join(dir, `entry_${beatIndex}`), pathPrefix: `entry_${beatIndex}`, beatIndex, targets: group, publisherNames: [],
+              // A chapter's own allowance is shared by its lines: the other game's lines take their share of it.
+              ...(perChapter ? { ownSeconds: Math.round(((retroCaps[beatIndex] ?? 0) * group.length) / placed.length) } : {}) });
+          }
+          const ownPlaced = split.own;
+          // The entry's own lines first, so the other games' never spend the shared allowance before them.
+          if (ownPlaced.length) jobs.push({ gameTitle: entry.game_title,
             ...(indexedOnly ? { mode: "index" as const } : indexedBefore ? { mode: "search" as const } : {}), recentRelease: entry.year >= s.now().getFullYear() - 1 || Boolean(remasterOk[beatIndex]), episodeDir: path.join(dir, `entry_${beatIndex}`),
             // LONG_MOVING_FIRST: a retrospective's chapter may carry a clip for every line, not 24 at most.
             ...(retroT && s.cfg.longMovingFirst ? { maxClips: Math.min(RETRO_MOVING_CLIPS, Math.max(24, targets.length)) } : {}),
-            pathPrefix: `entry_${beatIndex}`, beatIndex, targets: placed,
+            pathPrefix: `entry_${beatIndex}`, beatIndex, targets: ownPlaced,
             publisherNames: [...(eapp?.details?.publishers ?? []), ...(eapp?.details?.developers ?? [])],
             ...(perChapter ? { ownSeconds: retroCaps[beatIndex] ?? 0 } : {}) });
+          jobs.push(...otherJobs);
         }
       } else if (script.game_title && !indexedOnly) {
         jobs.push({ gameTitle: script.game_title, episodeDir: dir, targets: topicTargets,
@@ -11738,7 +11754,7 @@ export async function gatherMedia(
         ...added.map((c) => {
           // A remaster's footage in a chapter that allows it says which edition it is, on screen and in the record.
           const edition = c.beatIndex !== undefined && remasterOk[c.beatIndex] ? editionOf(c.youtubeSource?.title ?? "") : undefined;
-          const game = jobs.find((j) => j.beatIndex === c.beatIndex)?.gameTitle ?? script.game_title;
+          const game = /^Cutscenes for "([^"]+)"/.exec(c.provenance)?.[1] ?? jobs.find((j) => j.beatIndex === c.beatIndex)?.gameTitle ?? script.game_title;
           return {
             ...c,
             durationSeconds: c.durationSeconds ?? 4.8,
@@ -12531,12 +12547,15 @@ export function docShotTargets(
   entry: NonNullable<Script["entries"]>[number],
   sentences: string[],
   beatIndex: number,
+  /** The ranking's titles: given, each target records the game its line is about (src/editorial/linebrief.ts lineGames). */
+  titles?: string[],
 ): FootageTarget[] {
   return (entry.moments ?? []).flatMap((m, k) =>
     m.broll?.trim()
       ? []
       : [
           {
+            ...(titles ? { game: lineGames(entry.game_title, sentences[k] ?? "", m, titles)[0] } : {}),
             key: `beat:${beatIndex}#m${k}`,
             text: `${sentences[k] ?? ""} (show: ${m.show})`,
             want: "gameplay" as const,

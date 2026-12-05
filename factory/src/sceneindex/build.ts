@@ -518,6 +518,31 @@ async function uploadDetails(
   };
 }
 
+/**
+ * Whether the searches so far already hold the best kind of source the rest could find (pure): a clean movie, or a
+ * clean playthrough when no search left asks for a movie. Each search spends one of the day's Data API searches
+ * (YT_API_SEARCHES_PER_DAY, half for background work), and six a game left most games "no-source" once the day's
+ * share was gone (5 Dec 2026: 101 games, Half-Life among them); stopping here keeps one or two a game.
+ */
+export function enoughSearched(
+  hits: CutsceneUpload[],
+  rest: readonly string[],
+  game: string,
+  o: Parameters<typeof pickSource>[2] = {},
+): boolean {
+  const pick = pickSource(hits, game, o);
+  // A part of a series ("Part 1") is never enough: a later search may find the whole upload.
+  if (!pick || PARTIAL.test(pick.title)) return false;
+  // A complete source must prove 1080p once its details are in, and a flat result rarely says: until one is known to
+  // be tall enough, two clean whole candidates of the kind are wanted, so one that turns out short leaves another.
+  if (o.complete && (pick.height ?? 0) < 1080) {
+    const clean = hits.filter((h) => !PARTIAL.test(h.title) && pickSource([h], game, o)?.kind === pick.kind);
+    if (clean.length < 2) return false;
+  }
+  if (pick.kind === "movie") return true;
+  return !rest.some((q) => /\b(movie|cut\s*scenes?|cinematics?)\b/i.test(q));
+}
+
 /** Searches, confirms the best few uploads' details and picks one. Undefined when nothing clean is found. */
 export async function chooseSource(
   game: string,
@@ -532,7 +557,18 @@ export async function chooseSource(
     game = baseGameOf(game);
     o = { ...o, playthroughOnly: true } as typeof o;
   }
-  for (const query of gameplay ? playthroughQueries(game) : o.complete ? launchQueries(game) : sourceQueries(game)) {
+  const queries = gameplay ? playthroughQueries(game) : o.complete ? launchQueries(game) : sourceQueries(game);
+  // Only uploads that are still usable (not gone, refused or age-gated here) can end the search early.
+  const usable = new Map<string, boolean>();
+  const usableHits = async (): Promise<CutsceneUpload[]> => {
+    const out: CutsceneUpload[] = [];
+    for (const h of new Map(hits.map((x) => [x.videoId, x])).values()) {
+      if (!usable.has(h.videoId)) usable.set(h.videoId, await usableUpload(h.videoId, s));
+      if (usable.get(h.videoId)) out.push(h);
+    }
+    return out;
+  };
+  for (const [qi, query] of queries.entries()) {
     try {
       hits.push(
         ...(await (deps.search?.(query) ?? searchUploads(query, s.ytdlp, s.cookiesFile))),
@@ -543,6 +579,7 @@ export async function chooseSource(
         error: errorMessage(err),
       });
     }
+    if (qi < queries.length - 1 && enoughSearched(await usableHits(), queries.slice(qi + 1), game, { ...o, maxHours: s.maxHours })) break;
   }
   const pending: CutsceneUpload[] = [];
   for (const h of new Map(hits.map((x) => [x.videoId, x])).values())

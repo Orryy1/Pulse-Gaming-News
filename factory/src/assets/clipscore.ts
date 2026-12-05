@@ -66,6 +66,8 @@ export interface FootageTarget {
    * inside it, so the story is shown in its own scenes and in order.
    */
   within?: { from: number; to: number; at?: number; broll?: boolean };
+  /** The game this line is about when it is not the job's own (src/editorial/linebrief.ts lineGames; LONG_LINE_GAMES). */
+  game?: string;
 }
 
 /** A keyframe inside a trailer. */

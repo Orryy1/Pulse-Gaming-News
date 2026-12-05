@@ -106,7 +106,7 @@ test("nothing changes when off: the layer below is returned as is and the CLI is
     services,
     /createMaxLlm\(routed, \{\s*enabled: cfg\.claudeViaMax,/,
   );
-  assert.match(services, /withVoiceTags\(maxed\)/);
+  assert.match(services, /withVoiceTags\(apiFirst\(maxed, claude, /);
 });
 
 test("Max answers a text call with the tier's own model, no tools, and a priced-at-nothing usage line", async () => {

@@ -13,6 +13,7 @@
 // - new factory alerts (paused, needs you, gave up, QA failed), owner-only ones to the inbox.
 
 import { lacksReviewer } from "../reviewerwait.ts";
+import { ALLOWANCE_WAIT_HOURS, lacksAllowance } from "../editorial/spendcap.ts";
 import { lacksNarrator } from "../narratorwait.ts";
 import crypto from "node:crypto";
 import type { Fault } from "./gate.ts";
@@ -563,9 +564,15 @@ export function stuckFaults(
     const waiting =
       (lacksReviewer(e.status, e.last_error ?? "") || (e.status === "scripted" && lacksNarrator(e.last_error ?? ""))) &&
       age < 8 * HOUR;
-    const stuck = long
-      ? inStatus >= 10 * HOUR || age >= 30 * HOUR
-      : age >= 4 * HOUR && !waiting;
+    // A video waiting for paid allowance (API_MONTHLY_USD, src/editorial/spendcap.ts) is not stuck: it waits on purpose
+    // for Max or Codex, the worker tries it hourly, and a retry by hand would only spend its tries. Only one older than
+    // the longest wait and a half-day spare is looked at again, in case the worker stopped picking it up.
+    const allowance = lacksAllowance(e.last_error ?? "") && age < (ALLOWANCE_WAIT_HOURS + 12) * HOUR;
+    const stuck = allowance
+      ? false
+      : long
+        ? inStatus >= 10 * HOUR || age >= 30 * HOUR
+        : age >= 4 * HOUR && !waiting;
     if (stuck)
       out.push({
         key: `stuck:${e.id}:${e.status}`,

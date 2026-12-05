@@ -463,6 +463,11 @@ export interface MaxOptions {
   codexSites?: string[];
   /** True while Codex refuses everything (its weekly limit): a call with pictures then goes to Max, which can see too. */
   codexOut?: () => boolean;
+  /**
+   * True while the API key's allowance is spent (API_MONTHLY_USD, src/editorial/spendcap.ts): a call with pictures then
+   * goes to Max too, since the key below would only make it wait.
+   */
+  keyCapped?: () => boolean;
   /** MAX_FOR_CODEX_SITES (default off): Max answers the CODEX_CALLS steps too, before Codex. */
   forCodexSites?: boolean;
   /** CLAUDE_BIN: the CLI (default "claude"). */
@@ -474,11 +479,14 @@ export interface MaxOptions {
   onState?: (text: string) => void;
 }
 
+/** The Max router, with the same plan put in front of another layer (over: no Codex below, so its own steps too). */
+export type MaxLlm = Llm & { over?: (below: Llm) => Llm };
+
 /**
  * An Llm that answers text calls through Claude Code on the Max plan and hands everything else, and every failure, to
  * `next` (Codex's router over the API key). With `enabled` off it is `next` itself: nothing changes.
  */
-export function createMaxLlm(next: Llm, opts: MaxOptions): Llm {
+export function createMaxLlm(next: Llm, opts: MaxOptions): MaxLlm {
   if (!opts.enabled) return next;
   const cap = opts.capPercent ?? DEFAULT_WEEK_CAP_PERCENT;
   const timeoutMs = opts.timeoutMs ?? DEFAULT_MAX_TIMEOUT_MS;
@@ -545,162 +553,198 @@ export function createMaxLlm(next: Llm, opts: MaxOptions): Llm {
     return shared.open ? undefined : shared.why;
   };
 
-  // Down to the usual routing: Codex first when it is there, except a WRITER_SPLIT "claude" call, which keeps its hint.
-  const pass = <S extends z.ZodType>(o: StructuredOptions<S>) =>
-    opts.viaCodex && routeHintNow() !== "claude"
-      ? withRoute("codex", () => next.structured(o))
-      : next.structured(o);
+  // One router over a layer below: the factory's own (Codex's router, then the API key), or another through over(),
+  // which shares this plan's slots, holds and weekly readings, so a second caller can never run more CLIs at once.
+  const make = (below: Llm, viaCodex: boolean, codexSites: string[]): Llm => {
+    // Down to the usual routing: Codex first when it is there, except a WRITER_SPLIT "claude" call, which keeps its hint.
+    const pass = <S extends z.ZodType>(o: StructuredOptions<S>) =>
+      viaCodex && routeHintNow() !== "claude"
+        ? withRoute("codex", () => below.structured(o))
+        : below.structured(o);
 
-  return {
-    async structured<S extends z.ZodType>(
-      o: StructuredOptions<S>,
-    ): Promise<z.infer<S>> {
-      // Pictures, and a WRITER_SPLIT call meant for Codex: routed exactly as before.
-      // With Codex out, pictures go to Max: on 1 Dec 2026 they had only the API (no allowance) and the PC's relay left,
-      // and every Short's frame check died on a dropped connection, six finished Shorts in a day.
-      const pictures = imagesOf(o.content).length > 0;
-      const codexOut = opts.codexOut?.() ?? false;
-      if (pictures ? !codexOut : routeHintNow() === "codex" && !codexOut)
-        return next.structured(o);
-      const site = siteOf(o.site);
-      // A CODEX_CALLS step stays on Codex (its weekly allowance is lost if unused), unless MAX_FOR_CODEX_SITES. Without
-      // Codex below, or with it out (CODEX_PAUSE_UNTIL, its limit), it would only reach the API key, so Max takes it then.
-      if (
-        !pictures &&
-        opts.viaCodex &&
-        !codexOut &&
-        !opts.forCodexSites &&
-        siteListed(site, opts.codexSites ?? [])
-      )
-        return next.structured(o);
-      const why = await closed();
-      say(why);
-      if (why) return pass(o);
+    return {
+      async structured<S extends z.ZodType>(
+        o: StructuredOptions<S>,
+      ): Promise<z.infer<S>> {
+        // Pictures, and a WRITER_SPLIT call meant for Codex: routed exactly as before.
+        // With Codex out, pictures go to Max: on 1 Dec 2026 they had only the API (no allowance) and the PC's relay left,
+        // and every Short's frame check died on a dropped connection, six finished Shorts in a day.
+        const pictures = imagesOf(o.content).length > 0;
+        const codexOut = opts.codexOut?.() ?? false;
+        if (
+          pictures
+            ? !codexOut && !(opts.keyCapped?.() ?? false)
+            : routeHintNow() === "codex" && !codexOut
+        )
+          return below.structured(o);
+        const site = siteOf(o.site);
+        // A CODEX_CALLS step stays on Codex (its weekly allowance is lost if unused), unless MAX_FOR_CODEX_SITES. Without
+        // Codex below, or with it out (CODEX_PAUSE_UNTIL, its limit), it would only reach the API key, so Max takes it then.
+        if (
+          !pictures &&
+          viaCodex &&
+          !codexOut &&
+          !opts.forCodexSites &&
+          siteListed(site, codexSites)
+        )
+          return below.structured(o);
+        const why = await closed();
+        say(why);
+        if (why) return pass(o);
 
-      const runCap = codexCapNow();
-      const capped = Boolean(runCap && runCap > 0);
-      // A Short under its cap never queues for a slot: the wait would come out of its slot time.
-      if (capped && active >= limit) {
-        log("info", "max busy, a capped Short goes the usual way", { site });
-        return pass(o);
-      }
-      const model = pick(o.tier);
-      const effort = o.effort ?? "medium";
-      const budget = capped ? Math.min(timeoutMs, runCap!) : timeoutMs;
-      const input = textOf(o.content);
-      const started = Date.now();
-      await slot();
-      // The slot goes back before any fallback, so Codex's or the API's time never holds a Max slot.
-      let held = true;
-      const free = () => {
-        if (held) release();
-        held = false;
-      };
-      let reply: MaxReply | undefined;
-      try {
-        const jsonSchema = cliJsonSchema(o.schema);
-        const deadline = Date.now() + budget;
-        let lastError = "";
-        for (let attempt = 0; attempt < 2; attempt++) {
-          const left = deadline - Date.now();
-          if (attempt && left < MIN_RETRY_MS) break;
-          reply = await run({
-            system: o.system,
-            input: attempt
-              ? `${input}\n\nYour previous reply was not valid: ${lastError}\nReply again with one JSON object matching the schema.`
-              : input,
-            ...(pictures && typeof o.content !== "string"
-              ? {
-                  content: attempt
-                    ? ([
-                        ...o.content,
-                        { type: "text", text: `Your previous reply was not valid: ${lastError}\nReply again with one JSON object matching the schema.` },
-                      ] as LlmContent)
-                    : o.content,
-                }
-              : {}),
-            model,
-            effort,
-            jsonSchema,
-            maxTokens: o.maxTokens,
-            timeoutMs: Math.max(1000, left),
-          });
-          timeoutsInRow = 0;
-          if (reply.week) measured = mergeWeek(measured, reply.week);
-          if (reply.is_error || (reply.subtype && reply.subtype !== "success"))
-            throw new Error(
-              `claude -p failed: ${`${reply.subtype ?? "error"}: ${reply.result ?? ""}`.slice(0, 300)}`,
-            );
-          let parsed: unknown = reply.structured_output;
-          if (parsed === undefined || parsed === null) {
-            try {
-              parsed = JSON.parse(extractJson(reply.result ?? ""));
-            } catch (err) {
-              lastError = `not JSON (${(err as Error).message.slice(0, 120)})`;
-              continue;
+        const runCap = codexCapNow();
+        const capped = Boolean(runCap && runCap > 0);
+        // A Short under its cap never queues for a slot: the wait would come out of its slot time.
+        if (capped && active >= limit) {
+          log("info", "max busy, a capped Short goes the usual way", { site });
+          return pass(o);
+        }
+        const model = pick(o.tier);
+        const effort = o.effort ?? "medium";
+        const budget = capped ? Math.min(timeoutMs, runCap!) : timeoutMs;
+        const input = textOf(o.content);
+        const started = Date.now();
+        await slot();
+        // The slot goes back before any fallback, so Codex's or the API's time never holds a Max slot.
+        let held = true;
+        const free = () => {
+          if (held) release();
+          held = false;
+        };
+        let reply: MaxReply | undefined;
+        try {
+          const jsonSchema = cliJsonSchema(o.schema);
+          const deadline = Date.now() + budget;
+          let lastError = "";
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const left = deadline - Date.now();
+            if (attempt && left < MIN_RETRY_MS) break;
+            reply = await run({
+              system: o.system,
+              input: attempt
+                ? `${input}\n\nYour previous reply was not valid: ${lastError}\nReply again with one JSON object matching the schema.`
+                : input,
+              ...(pictures && typeof o.content !== "string"
+                ? {
+                    content: attempt
+                      ? ([
+                          ...o.content,
+                          { type: "text", text: `Your previous reply was not valid: ${lastError}\nReply again with one JSON object matching the schema.` },
+                        ] as LlmContent)
+                      : o.content,
+                  }
+                : {}),
+              model,
+              effort,
+              jsonSchema,
+              maxTokens: o.maxTokens,
+              timeoutMs: Math.max(1000, left),
+            });
+            timeoutsInRow = 0;
+            if (reply.week) measured = mergeWeek(measured, reply.week);
+            if (reply.is_error || (reply.subtype && reply.subtype !== "success"))
+              throw new Error(
+                `claude -p failed: ${`${reply.subtype ?? "error"}: ${reply.result ?? ""}`.slice(0, 300)}`,
+              );
+            let parsed: unknown = reply.structured_output;
+            if (parsed === undefined || parsed === null) {
+              try {
+                parsed = JSON.parse(extractJson(reply.result ?? ""));
+              } catch (err) {
+                lastError = `not JSON (${(err as Error).message.slice(0, 120)})`;
+                continue;
+              }
             }
-          }
-          const r = o.schema.safeParse(parsed);
-          if (r.success) {
-            const ms = Date.now() - started;
-            recordUsage(
-              {
-                t: new Date().toISOString(),
-                model,
-                job: jobOf(o.system),
-                in: reply.usage?.input_tokens ?? 0,
-                out: reply.usage?.output_tokens ?? 0,
-                cacheRead: reply.usage?.cache_read_input_tokens ?? 0,
-                cacheWrite: reply.usage?.cache_creation_input_tokens ?? 0,
-                provider: "max",
+            const r = o.schema.safeParse(parsed);
+            if (r.success) {
+              const ms = Date.now() - started;
+              recordUsage(
+                {
+                  t: new Date().toISOString(),
+                  model,
+                  job: jobOf(o.system),
+                  in: reply.usage?.input_tokens ?? 0,
+                  out: reply.usage?.output_tokens ?? 0,
+                  cacheRead: reply.usage?.cache_read_input_tokens ?? 0,
+                  cacheWrite: reply.usage?.cache_creation_input_tokens ?? 0,
+                  provider: "max",
+                  site,
+                  ms,
+                },
+                o.system,
+              );
+              log("info", "max answered", {
                 site,
+                model,
                 ms,
-              },
-              o.system,
-            );
-            log("info", "max answered", {
+                attempt,
+                ...(measured?.weekly !== undefined
+                  ? { weekPercent: measured.weekly }
+                  : {}),
+              });
+              return r.data as z.infer<S>;
+            }
+            lastError = r.error.issues
+              .slice(0, 6)
+              .map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`)
+              .join("; ");
+          }
+          throw new Error(`answer did not match the schema: ${lastError}`);
+        } catch (err) {
+          const message = (err as Error)?.message ?? String(err);
+          // A refusal can come as a JSON result or only on stderr: either way it holds Max.
+          const kind = maxFailureKind(message);
+          if (kind === "limit") hold("the CLI refused on its usage limit");
+          else if (kind === "auth") hold("the CLI is not signed in");
+          else if (/timed out/.test(message) && ++timeoutsInRow >= 2)
+            hold("two runs in a row timed out");
+          log(
+            "warn",
+            viaCodex && routeHintNow() !== "claude"
+              ? "max failed, Codex answers"
+              : "max failed, the API key answers",
+            {
               site,
               model,
-              ms,
-              attempt,
-              ...(measured?.weekly !== undefined
-                ? { weekPercent: measured.weekly }
-                : {}),
-            });
-            return r.data as z.infer<S>;
-          }
-          lastError = r.error.issues
-            .slice(0, 6)
-            .map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`)
-            .join("; ");
+              ms: Date.now() - started,
+              timeoutMs: budget,
+              error: message.slice(0, 300),
+            },
+          );
+          free();
+          return pass(o);
+        } finally {
+          free();
         }
-        throw new Error(`answer did not match the schema: ${lastError}`);
-      } catch (err) {
-        const message = (err as Error)?.message ?? String(err);
-        // A refusal can come as a JSON result or only on stderr: either way it holds Max.
-        const kind = maxFailureKind(message);
-        if (kind === "limit") hold("the CLI refused on its usage limit");
-        else if (kind === "auth") hold("the CLI is not signed in");
-        else if (/timed out/.test(message) && ++timeoutsInRow >= 2)
-          hold("two runs in a row timed out");
-        log(
-          "warn",
-          opts.viaCodex && routeHintNow() !== "claude"
-            ? "max failed, Codex answers"
-            : "max failed, the API key answers",
-          {
-            site,
-            model,
-            ms: Date.now() - started,
-            timeoutMs: budget,
-            error: message.slice(0, 300),
-          },
-        );
-        free();
-        return pass(o);
-      } finally {
-        free();
-      }
+      },
+    };
+  };
+  const main = make(next, Boolean(opts.viaCodex), opts.codexSites ?? []);
+  return Object.assign(main, { over: (below: Llm) => make(below, false, []) });
+}
+
+/** The steps the release gate's reviewer sends to Codex (src/services.ts codexOnly("releasegate")). */
+export const REVIEWER_SITES = ["releasegate", "gameplay", "vision"];
+
+/**
+ * The release gate's reviewer (UNATTENDED_EDITORIAL): Codex first, as always. While Codex is out (CODEX_PAUSE_UNTIL or
+ * its weekly limit) its steps go to Max, pictures included, and only when Max is paused or fails to the reviewer's own
+ * fallback (Gemini or local Ollama), so the last look at a finished video stays on a frontier model during the pause
+ * (5 Dec 2026). Without Max (CLAUDE_VIA_MAX off) it is the Codex reviewer itself. The gate's rules and its "reviewedBy"
+ * stamp do not change: they belong to the gate, not to whichever model answered.
+ */
+export function reviewerWhileCodexOut(
+  codexReviewer: Llm,
+  opts: { max: MaxLlm; codexOut: () => boolean; sites?: string[] },
+): Llm {
+  const viaMax = opts.max.over?.(codexReviewer);
+  if (!viaMax) return codexReviewer;
+  const sites = opts.sites ?? REVIEWER_SITES;
+  return {
+    structured<S extends z.ZodType>(o: StructuredOptions<S>): Promise<z.infer<S>> {
+      return opts.codexOut() && siteListed(siteOf(o.site), sites)
+        ? viaMax.structured(o)
+        : codexReviewer.structured(o);
     },
   };
 }

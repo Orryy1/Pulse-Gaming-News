@@ -384,6 +384,14 @@ export interface Config {
   whyHomeShare: number;
   /** The home shelf's franchises (WHY_HOME_FRANCHISES, "|" between them; names from HOME_SHELF). */
   whyHomeFranchises: string[];
+  /** CALLBACK_SHORTS (src/callbacks.ts): the callback chain Short, one GTA VI detail traced back through older games; default off. */
+  callbackShorts: boolean;
+  /** CALLBACK_SLOT: the Why slot (local "HH:MM", one of WHY_SLOTS) a callback takes on its days; no slot is added. */
+  callbackSlot: string;
+  /** CALLBACK_DAYS: the days it runs ("mon,...,sun"); about one a day by default. */
+  callbackDays: string[];
+  /** CALLBACK_FILE: the chain library; empty = callbacks.json beside package.json. */
+  callbackFile: string;
   /** The GTA File (src/gtafile.ts, plan item 4): the numbered daily GTA VI serial after launch (SERIES_GTA_FILE_ENABLED). */
   seriesGtaFileEnabled: boolean;
   /** Its slot, local "HH:MM": one of WHY_SLOTS, so no slot is added (SERIES_GTA_FILE_SLOT). */
@@ -2175,6 +2183,14 @@ export function loadConfig(): Config {
     whyHomeFranchises: parseHomeFranchises(
       str("WHY_HOME_FRANCHISES", "Grand Theft Auto|Resident Evil"),
     ),
+    callbackShorts: bool("CALLBACK_SHORTS", false),
+    callbackSlot: str("CALLBACK_SLOT", "12:00").trim(),
+    callbackDays: str("CALLBACK_DAYS", "mon,tue,wed,thu,fri,sat,sun")
+      .toLowerCase()
+      .split(",")
+      .map((d) => d.trim().slice(0, 3))
+      .filter(Boolean),
+    callbackFile: str("CALLBACK_FILE", ""),
     seriesGtaFileEnabled: bool("SERIES_GTA_FILE_ENABLED", false),
     seriesGtaFileSlot: str("SERIES_GTA_FILE_SLOT", "18:30"),
     seriesGtaFileRunFile: str("SERIES_GTA_FILE_RUN_FILE", ""),
@@ -3148,6 +3164,7 @@ export function redactedConfig(c: Config): Record<string, unknown> {
       ? `numbered, ${c.whyTargetSeconds ? `${c.whyTargetSeconds.min}-${c.whyTargetSeconds.max}s` : "default length"}${c.whyLengthAb ? " (30-35s on even UTC days, WHY_LENGTH_AB)" : ""}, home shelf ${Math.round(c.whyHomeShare * 100)}% (${c.whyHomeFranchises.join(", ")})`
       : "off",
     gtaFile: gtaFileSummary(c),
+    callbacks: c.callbackShorts ? `on, the ${c.callbackSlot} Why slot (${c.callbackDays.join(",")})` : "off",
     gtaDaily: gtaDailySummary(c),
     streamWeekly: streamWeeklySummary(c.streamWeekly),
     challengeSeries: c.challenge.enabled ? `on, ends after ${c.challenge.quietDays} quiet days` : "off",

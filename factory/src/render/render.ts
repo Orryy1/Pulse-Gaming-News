@@ -29,6 +29,7 @@ import type { ThumbProps } from "./Brand.tsx";
 import type { EngageProps } from "./Engage.tsx";
 import type { CutdownProps } from "./Cutdown.tsx";
 import type { GameplayShortProps } from "./GameplayShort.tsx";
+import type { CallbackShortProps } from "./CallbackShort.tsx";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { FFMPEG, FFPROBE } from "../lib/bin.ts";
@@ -1607,6 +1608,64 @@ export function servedHud(
       ? { endMap: { ...hud.endMap, image: url(hud.endMap.image) } }
       : {}),
   };
+}
+
+/** Renders the callback chain Short (src/render/CallbackShort.tsx), with a poster on its opening frame. */
+export async function renderCallbackShort(input: {
+  episodeDir: string;
+  props: Omit<CallbackShortProps, "videoSrc" | "voiceSrc"> & { videoFile: string; voiceFile: string };
+  outFile: string;
+  posterFile: string;
+  concurrency: number;
+  gl?: "swangle" | "angle" | "egl" | "swiftshader" | "vulkan" | "angle-egl";
+  browserExecutable?: string;
+}): Promise<void> {
+  const serveUrl = await getBundle();
+  const files = await serveDir(input.episodeDir);
+  try {
+    const { videoFile, voiceFile, ...rest } = input.props;
+    const props: CallbackShortProps = {
+      ...rest,
+      videoSrc: `${files.url}/${webPath(videoFile)}`,
+      voiceSrc: `${files.url}/${webPath(voiceFile)}`,
+    };
+    const browserExecutable = input.browserExecutable || undefined;
+    const chromiumOptions = { gl: input.gl ?? "swangle" } as const;
+    const composition = await selectComposition({
+      serveUrl,
+      id: "PulseCallbackShort",
+      inputProps: props,
+      browserExecutable,
+    });
+    await renderWithTurn(`callback ${path.basename(input.outFile)}`, {
+      composition,
+      serveUrl,
+      codec: "h264",
+      crf: 20,
+      pixelFormat: "yuv420p",
+      audioCodec: "aac",
+      audioBitrate: "192k",
+      outputLocation: input.outFile,
+      inputProps: props,
+      concurrency: input.concurrency,
+      browserExecutable,
+      chromiumOptions,
+      timeoutInMilliseconds: 180_000,
+    });
+    await renderStill({
+      composition,
+      serveUrl,
+      output: input.posterFile,
+      inputProps: props,
+      frame: Math.min(composition.durationInFrames - 1, Math.round(0.5 * composition.fps)),
+      imageFormat: "jpeg",
+      jpegQuality: 88,
+      browserExecutable,
+      chromiumOptions,
+    });
+  } finally {
+    await files.close();
+  }
 }
 
 /** Renders the rebuilt gameplay Short (src/render/GameplayShort.tsx), with a poster on the outcome. */

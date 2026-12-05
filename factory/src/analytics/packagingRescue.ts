@@ -5,6 +5,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { Db } from "../db.ts";
+import { CAPTURE_LABELS, LIVE_AT } from "../analytics.ts";
 
 export type PackagingAngle = "original" | "curiosity_gap" | "urgent_proof" | "mythic_scale";
 
@@ -20,6 +21,8 @@ export interface RescueCandidate {
   gameTitle: string;
   views: number;
   publishedAt: string;
+  /** When `views` was captured: the rate is views over the age at capture, not over the age now. */
+  viewsAt?: string;
   lane: string;
 }
 
@@ -114,7 +117,9 @@ export function evaluateVelocityForRescue(
     };
   }
   const ageHours = Math.max(0, (nowMs - publishedMs) / 3_600_000);
-  const viewsPerHour = ageHours > 0 ? candidate.views / ageHours : 0;
+  const capturedMs = candidate.viewsAt ? Date.parse(candidate.viewsAt) : NaN;
+  const rateHours = Number.isFinite(capturedMs) ? Math.max(1, (capturedMs - publishedMs) / 3_600_000) : ageHours;
+  const viewsPerHour = rateHours > 0 ? candidate.views / rateHours : 0;
   const baseline = Math.max(12, channelMedianViewsPerHour);
   const targetViewsPerHour = baseline * 0.65;
 
@@ -262,28 +267,38 @@ export async function runPackagingRescueJob(opts: {
     title: string;
     game_title: string | null;
     views: number | null;
-    published_at: string;
+    views_at: string | Date | null;
+    published_at: string | Date;
     lane: string | null;
   }>(
     `SELECT e.id AS episode_id,
             e.youtube_video_id,
-            COALESCE(e.title, '') AS title,
-            COALESCE(e.game_title, '') AS game_title,
-            COALESCE(vm.views, 0) AS views,
-            COALESCE(e.published_at, e.created_at) AS published_at,
+            COALESCE(e.script_json->'youtube'->>'title', e.script_json->>'headline', '') AS title,
+            COALESCE(e.script_json->>'game_title', '') AS game_title,
+            -- video_metrics holds one row per capture (episode_id, label); only the public age captures are view counts
+            -- (ctr, curve, curve_2d, reach and retention rows carry other numbers or 0).
+            v.views, v.captured_at AS views_at,
+            ${LIVE_AT("e")} AS published_at,
             COALESCE(e.lane, 'news') AS lane
        FROM episodes e
-  LEFT JOIN video_metrics vm ON vm.youtube_video_id = e.youtube_video_id
+       LEFT JOIN LATERAL (SELECT m.views, m.captured_at FROM video_metrics m
+                           WHERE m.episode_id = e.id AND m.label = ANY($1::text[])
+                           ORDER BY m.captured_at DESC LIMIT 1) v ON true
       WHERE e.youtube_video_id IS NOT NULL
-        AND e.state = 'published'
-      ORDER BY COALESCE(e.published_at, e.created_at) DESC
+        AND e.status = 'published'
+        AND e.lane <> 'twin'
+      ORDER BY ${LIVE_AT("e")} DESC
       LIMIT 40`,
+    [CAPTURE_LABELS.map((c) => c.label)],
   );
+  const iso = (t: string | Date | null) => (t == null ? undefined : new Date(t).toISOString());
 
   const nowMs = opts.nowMs ?? Date.now();
   const velocities = rows
     .map((r) => {
-      const ageH = Math.max(1, (nowMs - Date.parse(r.published_at)) / 3_600_000);
+      // The rate at capture: a 3h count divided by a 20-hour age would read as a fraction of its real speed.
+      const at = r.views_at ? new Date(r.views_at).getTime() : nowMs;
+      const ageH = Math.max(1, (at - new Date(r.published_at).getTime()) / 3_600_000);
       return Number(r.views ?? 0) / ageH;
     })
     .filter((v) => Number.isFinite(v) && v > 0)
@@ -300,7 +315,8 @@ export async function runPackagingRescueJob(opts: {
 
   for (const row of rows) {
     const existing = genome.entries[row.youtube_video_id];
-    const priorAttempts = existing?.attempts.length ?? 0;
+    // Only applied swaps use up a video's variants: dry-run suggestions are not attempts.
+    const priorAttempts = existing?.attempts.filter((a) => a.applied).length ?? 0;
     const decision = evaluateVelocityForRescue(
       {
         episodeId: row.episode_id,
@@ -308,7 +324,8 @@ export async function runPackagingRescueJob(opts: {
         title: existing?.originalTitle ?? row.title,
         gameTitle: row.game_title ?? "",
         views: Number(row.views ?? 0),
-        publishedAt: row.published_at,
+        publishedAt: iso(row.published_at) ?? "",
+        viewsAt: iso(row.views_at),
         lane: row.lane ?? "news",
       },
       medianVph,

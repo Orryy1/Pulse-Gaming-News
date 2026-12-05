@@ -1052,7 +1052,7 @@ import {
   recordFailure,
   seenHashes,
   transition,
-  countProducing,
+  countProducing, producingHolders,
   takenSlots,
 } from "./episodes.ts";
 import { footageGate, libraryHasFootage, markLibraryFaults, shortLibraryMedia, type ShortLibraryMedia } from "./assets/shortlibrary.ts";
@@ -2210,6 +2210,16 @@ export async function gameCapCounts(
   return gameCountsToday(db, cfg.gameDayCap, cfg.timezone, now, reserved);
 }
 
+let lastSeatHolders = "";
+/** Logs which Shorts hold the production seats, once each time the set changes. */
+async function logSeatHolders(db: Db): Promise<void> {
+  const holders = await producingHolders(db);
+  const key = holders.map((h) => `${h.id}:${h.status}`).join(",");
+  if (key === lastSeatHolders) return;
+  lastSeatHolders = key;
+  log("info", "selection waits: production seats taken", { holders });
+}
+
 export async function maybeSelect(s: Services): Promise<string | undefined> {
   const { db, cfg } = s;
   const now = s.now();
@@ -2243,9 +2253,12 @@ export async function maybeSelect(s: Services): Promise<string | undefined> {
       await logEvent(db, seated, "why_seat", { producing, max: cfg.maxProducing });
       return seated;
     }
+    // 4 Dec 2026: the 22:00 slot went by with the seats taken for five hours and no record of by what.
+    await logSeatHolders(db).catch((err) => log("warn", "seat holders not read", { error: errorMessage(err) }));
     await bigStep(`waiting: ${cfg.maxProducing} Shorts are already in production`);
     return undefined;
   }
+  lastSeatHolders = ""; // the seats freed: the next wait is logged even if the same Shorts cause it
   const big = await bigStep();
   if (big) return big;
   const cut = await maybeSelectCutdown(s).catch((err) => {

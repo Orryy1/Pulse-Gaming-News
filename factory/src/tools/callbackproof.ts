@@ -1,6 +1,6 @@
 // Callback chain proof (CALLBACK_SHORTS, src/callbacks.ts): one chain made through the real factory steps (select,
 // script with its fact check, voice, the callback render and its checks) in its own data folder. DRY_RUN and a stubbed
-// Discord mean nothing leaves the sandbox. The render is Remotion: run the render step inside the orchestrator.
+// Discord mean nothing leaves the sandbox; the orchestrator client is pointed at nothing, so wrap the run in orch.cmd. The render is Remotion: run the render step inside the orchestrator.
 //   node --import tsx src/tools/callbackproof.ts <sandbox dir> <library file> <chain id> [until: voiced|rendered]
 // SHOW_ENV names the .env to load (default C:/PulseFactory/factory/.env). The chain's clips are fetched into the
 // sandbox first (fetchPin): the owner's recordings and scene proxies from this machine, YouTube through its guard.
@@ -20,7 +20,7 @@ Object.assign(process.env, {
   EVERGREEN_ENABLED: "false",
   LONGFORM_ENABLED: "false",
   GAMEPLAY_ENABLED: "false",
-  ORCH_CLIENT: "file:///C:/nonexistent/orch.mjs",
+  ORCH_CLIENT: "file:///C:/nonexistent/no-orchestrator.js",
   PORT: "0",
   CALLBACK_SHORTS: "true",
   CALLBACK_FILE: LIBRARY,

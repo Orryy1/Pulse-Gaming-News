@@ -28,6 +28,8 @@ import { isVisionPaused } from "../assets/visionrelay.ts";
 import { COLOURS, type DiscordMessage } from "../approval/discord.ts";
 import { longFormatOf, longKindLabel } from "../longformat.ts";
 import { badTextMutes } from "./graphicscheck.ts";
+import { checkShowsSaid, missedMedia, type ShowsSaidOptions } from "./showssaid.ts";
+import { lineBriefs } from "../editorial/linebrief.ts";
 import { planSlate, scanVideo, type FrameScan, type SlateInput } from "./slate.ts";
 import {
   releaseWriterNotes,
@@ -96,6 +98,8 @@ export interface GateVisuals {
   footagePlenty: boolean;
   /** Graphics the check muted as placeholder or garbled text. */
   placeholders: number;
+  /** LONG_SHOWS_SAID_MIN: the lines judged against their briefs (src/qa/showssaid.ts); absent when not checked. */
+  showsSaid?: { share: number; judged: number; checked: number; movingExact: number };
 }
 
 /** Three of them are no accident; the check's own wording catches one now and then on a tight card. */
@@ -110,7 +114,12 @@ export interface GateLimits {
   minFootage?: number;
   minMean: number;
   maxZero: number;
+  /** LONG_SHOWS_SAID_MIN: the least share of checked lines whose picture shows what the line says (src/qa/showssaid.ts). */
+  minShowsSaid?: number;
 }
+
+/** Fewer judged lines than this say nothing about a whole video: the share is logged but never holds it. */
+export const SHOWS_SAID_MIN_LINES = 8;
 
 /** "12:34" */
 export const mmss = (s: number): string => {
@@ -244,6 +253,11 @@ export function gateDecision(
     )
       reasons.push(
         `only ${Math.round(visuals.footage * 100)}% of the video is game footage, for a game with plenty of it (needs ${Math.round(limits.minFootage * 100)}%)`,
+      );
+    const said = visuals.showsSaid;
+    if (limits.minShowsSaid && said && said.judged >= SHOWS_SAID_MIN_LINES && said.share < limits.minShowsSaid)
+      reasons.push(
+        `only ${Math.round(said.share * 100)}% of the lines checked show what they say (needs ${Math.round(limits.minShowsSaid * 100)}%)`,
       );
     if (visuals.placeholders >= MAX_PLACEHOLDERS)
       reasons.push(
@@ -537,7 +551,10 @@ export function heldNotice(
 /** The services the gate step needs (a slice of src/pipeline.ts Services, so tests can fake it). */
 export interface GateServices {
   db: Db;
-  cfg: Pick<Config, "unattendedEditorial" | "releaseGateMaxWeak" | "dataDir" | "releaseGateMinMean" | "releaseGateMaxZero" | "writerNotesGuard" | "releaseGateMaxSlate" | "releaseGateMinFootage" | "releaseGateMinFootageRanking">;
+  cfg: Pick<Config, "unattendedEditorial" | "releaseGateMaxWeak" | "dataDir" | "releaseGateMinMean" | "releaseGateMaxZero" | "writerNotesGuard" | "releaseGateMaxSlate" | "releaseGateMinFootage" | "releaseGateMinFootageRanking"> &
+    Partial<Pick<Config, "longShowsSaidMin">>;
+  /** The "shows what is said" judge (src/qa/showssaid.ts askLocalVision); tests swap in a stub. */
+  showsAsk?: ShowsSaidOptions["ask"];
   llm: Llm;
   notify(msg: DiscordMessage): Promise<unknown>;
   now(): Date;
@@ -550,6 +567,8 @@ export interface GateServices {
 }
 
 export interface GateResult {
+  /** LONG_SHOWS_SAID_MIN: the media behind lines that do not show what they say, dropped by a recut (src/qa/showssaid.ts missedMedia). */
+  showsMissed?: { files: string[]; fillers: string[] };
   /** Every reason it failed is about pictures, which a recut can change. */
   recuttable?: boolean;
   reviewedBy?: "codex";
@@ -665,6 +684,28 @@ export async function scoreEpisode(
     );
   const stats = gateStats(scored);
   const visuals = await gateVisuals(s, ep, windows, moments, video);
+  let showsMissed: GateResult["showsMissed"];
+  // LONG_SHOWS_SAID_MIN: a ranking's lines judged against their briefs, frame by frame, before the decision.
+  if ((s.cfg.longShowsSaidMin ?? 0) > 0 && longFormatOf(script) === "ranking") {
+    const said = await checkShowsSaid({
+      briefs: lineBriefs(script),
+      segments: ctx.segments,
+      words,
+      plan,
+      frame: (sec, dest) => grab(video, sec, dest),
+      workDir: path.join(dir, "qa", "shows"),
+      ...(s.showsAsk ? { ask: s.showsAsk } : {}),
+    }).finally(() => fs.rm(path.join(dir, "qa", "shows"), { recursive: true, force: true }).catch(() => undefined));
+    showsMissed = missedMedia(said.lines, assets);
+    visuals.showsSaid = { share: said.share, judged: said.judged, checked: said.checked, movingExact: said.movingExact };
+    await logEvent(s.db, ep.id, "shows_said", {
+      share: Math.round(said.share * 1000) / 1000,
+      judged: said.judged,
+      checked: said.checked,
+      movingExact: said.movingExact,
+      misses: said.lines.filter((l) => l.verdict === "no").slice(0, 12).map((l) => ({ at: mmss(l.start), line: l.text.slice(0, 90), show: l.show.slice(0, 80), seen: l.seen })),
+    });
+  }
   if (s.cfg.unattendedEditorial && visuals.frameSlate === undefined)
     throw new Error("release gate: the final picture scan is unavailable");
   const { pass, reasons } = gateDecision(
@@ -673,6 +714,7 @@ export async function scoreEpisode(
       minMean: s.cfg.releaseGateMinMean,
       maxZero: s.cfg.releaseGateMaxZero,
       maxSlate: s.cfg.releaseGateMaxSlate,
+      ...((s.cfg.longShowsSaidMin ?? 0) > 0 ? { minShowsSaid: s.cfg.longShowsSaidMin } : {}),
       // A documentary leans on footage; a ranking on its art; a recap reuses its Shorts and isn't held to a share.
       minFootage:
         longFormatOf(script) === "documentary"
@@ -702,7 +744,7 @@ export async function scoreEpisode(
   const unsafe = s.cfg.unattendedEditorial ? scored.filter((x) => x.unsafe) : [];
   if (unsafe.length)
     reasons.push(`${unsafe.length} shots may be unsafe for advertisers (${unsafe.map((x) => mmss(x.start)).slice(0, 5).join(", ")})`);
-  const pictures = reasons.filter((r) => /shows the wrong thing|generic visual|mean shot score|unsafe for advertisers/.test(r));
+  const pictures = reasons.filter((r) => /shows the wrong thing|generic visual|mean shot score|unsafe for advertisers|show what they say/.test(r));
   return {
     reviewedBy: s.cfg.unattendedEditorial ? "codex" : undefined,
     pass: pass && !weak && !unsafe.length,
@@ -711,6 +753,7 @@ export async function scoreEpisode(
     visuals,
     reasons,
     shots: scored,
+    ...(showsMissed ? { showsMissed } : {}),
     cost,
     checked_at: s.now().toISOString(),
     for:
@@ -792,7 +835,12 @@ export async function releaseGateStep(
   }
   if (s.cfg.unattendedEditorial) {
     const assets = ep.assets_json!;
-    const wrong = wrongMedia(result.shots, assets);
+    const scoredWrong = wrongMedia(result.shots, assets);
+    // A line that does not show what it says sends its media back too, so the recut sources it again.
+    const wrong = {
+      files: [...new Set([...scoredWrong.files, ...(result.showsMissed?.files ?? [])])],
+      fillers: [...new Set([...scoredWrong.fillers, ...(result.showsMissed?.fillers ?? [])])],
+    };
     const recuts = assets.releaseRepair ? (assets.releaseRepair.recuts ?? 1) : 0;
     // Only for what other media can put right: writer's notes, placeholders or the slate would fail the recut too.
     if (recuts < MAX_RECUTS && result.recuttable && (wrong.files.length || wrong.fillers.length)) {

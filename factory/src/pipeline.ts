@@ -66,7 +66,12 @@ import { targetsFor, type FootageTarget } from "./assets/clipscore.ts";
 import type { OfficialMedia } from "./assets/officialTrailer.ts";
 import { cutsceneBudgetSeconds, cutscenePublisher, gatherCutsceneSources, reconcileCutsceneBudgets, type CutsceneClip, type CutsceneJob } from "./assets/cutscenes.ts";
 import { hasUsableIndex } from "./sceneindex/footage.ts";
-import { lineGames, splitByLineGame } from "./editorial/linebrief.ts";
+import { lineBriefs, lineGames, splitByLineGame } from "./editorial/linebrief.ts";
+import { clipGame, gatherExactShots, pinExactShots, sameGamePins, screenAndJudge } from "./assets/exactshots.ts";
+import { canonicalGame } from "./sceneindex/gamenames.ts";
+import { spoilerAllow } from "./sceneindex/footage.ts";
+import { isLocalVideo } from "./render/components/localvideo/plan.ts";
+import { lineTimes } from "./qa/showssaid.ts";
 import { backgroundFor, embedderFor } from "./semantic/hook.ts";
 import { pinChapterMoments, pinShortStills, type ShortPins } from "./semantic/stills.ts";
 import { gamesOfScript, requestSceneIndexes } from "./sceneindex/job.ts";
@@ -14423,6 +14428,63 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
       await logEvent(s.db, ep.id, "game_maps", { entry: e, game, added: marked.added, failed: staged.failed }).catch(() => undefined);
     }
   }
+  // LONG_EXACT_SHOTS (owner, 5 Dec 2026: "It talks about Gordon's tram going by, that should be shown"): once per video,
+  // each line's moment from its game's scene index, cut from a local copy, joins the clips; the plan then plays it over
+  // its whole sentence (below). Games with no index or local copy are listed and keep today's pictures.
+  // Made against this voice: a re-voiced video's words move, so its pins are made again.
+  const exactVoice = `${assets.durationSeconds ?? 0}|${words.length}`;
+  if (assets.exactShots && assets.exactShots.voice !== exactVoice) {
+    const old = new Set(assets.exactShots.pins.map((p) => clipKey(p.file)));
+    assets.clips = (assets.clips ?? []).filter((c) => !old.has(clipKey(c.file)));
+    delete assets.exactShots;
+    delete assets.longPlan;
+  }
+  if (s.cfg.longExactShots && hasMoments && !assets.exactShots && longFormatOf(script) === "ranking") {
+    try {
+      const briefs = lineBriefs(script);
+      const ranked = [...(script.entries ?? [])].sort((x, y) => y.rank - x.rank);
+      const warned = hasSpoilerWarning([script.hook, script.beats[0]?.narration]);
+      const windows = spoilerWindows();
+      const got = await gatherExactShots({
+        briefs,
+        times: lineTimes(briefs, segments, words),
+        dataDir: s.cfg.dataDir,
+        episodeDir: dir,
+        // The cutscene path's rules: a remake's own index for a recent release, the spoiler guard, the publisher's allowance.
+        recent: (game) => ranked.some((e) => canonicalGame(e.game_title) === canonicalGame(game) && e.year >= s.now().getFullYear() - 1),
+        allow: (index, shot, line) => {
+          const w = s.cfg.spoilerGuard ? windowFor(windows, index.game, s.now()) : undefined;
+          return !w || spoilerAllow(w, { long: true, spoilerWarned: warned }, s.now())(index, shot.start, `beat:${(briefs[line]?.entry ?? 0) + 1}`);
+        },
+        // A stills-only publisher (Nintendo) gets none and a tight one (Rockstar's 10 s) its own cap; the rest the long video's.
+        capSeconds: (game) => {
+          const cap = cutscenePublisher(game).seconds;
+          return cap < 30 ? cap : undefined;
+        },
+        taken: (assets.clips ?? []).flatMap((c) => {
+          const id = /[?&]v=([\w-]{11})/.exec(c.span?.source ?? c.sourceUrl ?? "")?.[1];
+          return id && c.span ? [{ videoId: id, from: c.span.from, to: c.span.to }] : [];
+        }),
+        check: screenAndJudge,
+        // LONG_OPENING_CONTRACT=fix: the first two minutes cut fast, so one clip holds at most 4 s there.
+        ...(s.cfg.longOpeningContract === "fix" ? { opening: { until: 120, max: 4 } } : {}),
+      });
+      assets.clips = [...(assets.clips ?? []), ...got.clips];
+      assets.exactShots = { at: s.now().toISOString(), voice: exactVoice, pins: got.pins, wanted: got.wanted, found: got.clips.length, missing: got.games.missing };
+      delete assets.longPlan;
+      await logEvent(s.db, ep.id, "exact_shots", {
+        wanted: got.wanted,
+        found: got.clips.length,
+        exact: got.picks.filter((p) => p.how === "exact").length,
+        refused: got.refused,
+        indexed: got.games.indexed,
+        missing: got.games.missing,
+        lines: got.picks.slice(0, 20).map((p) => ({ line: briefs[p.line]!.text.slice(0, 80), shows: p.label, how: p.how })),
+      });
+    } catch (err) {
+      log("warn", "exact shots failed; the plan keeps its pictures", { episode: ep.id, error: errorMessage(err) });
+    }
+  }
   // GAME_AUDIO_BED (src/assets/gameaudio.ts): on the test's side, the cutscenes' own sound goes into their clips and
   // the long render's game-sound envelope plays it (under the voice, up in long pauses, silent under a quote).
   const gameAudio = gameAudioOn(s.cfg, ep.id, isRetrospective(ep.factcheck_json));
@@ -14894,6 +14956,40 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
     });
     plan = { ...plan, shots: deduped.shots };
     await logEvent(s.db, ep.id, "look_dedupe", { swapped: deduped.swapped, held: deduped.held, left: deduped.left });
+  }
+  // LONG_EXACT_SHOTS: each exact clip over its whole sentence, on a fresh plan (a cached plan already has them).
+  // Then a line about a game whose picture is still a still, a filler or another game's footage gets that game's own
+  // moving footage the video holds (its trailer or gameplay), the brief's fallback before a still (sameGamePins).
+  if (freshPlan && s.cfg.longExactShots && assets.exactShots) {
+    // By the clip's own name: the game-sound pass renames a clip it gives sound to (X.sound.mp4).
+    const at = new Map(clips.map((c, k) => [clipKey(c.file), k] as const));
+    const mapped = assets.exactShots.pins.flatMap((p) => {
+      const k = at.get(clipKey(p.file));
+      return k === undefined ? [] : [{ start: p.start, end: p.end, clip: k, frames: Math.floor((clips[k]!.durationSeconds ?? 0) * LONG_FPS) }];
+    });
+    plan = pinExactShots(plan, mapped);
+    const briefs = lineBriefs(script);
+    const times = lineTimes(briefs, segments, words);
+    const exactLines = new Set(briefs.flatMap((_, i) => (mapped.some((p) => Math.abs(p.start - times[i]!.start) < 0.05) ? [i] : [])));
+    const ranked = [...(script.entries ?? [])].sort((x, y) => y.rank - x.rank);
+    const stored = new Map((assets.clips ?? []).map((c) => [clipKey(c.file), c] as const));
+    const fallback = sameGamePins(
+      plan,
+      briefs,
+      times,
+      clips.map((c) => {
+        const rec = stored.get(clipKey(c.file));
+        return {
+          game: rec ? clipGame(rec, (b) => ranked[b]?.game_title) : undefined,
+          seconds: c.durationSeconds,
+          // Only the game's own footage stands in: never stock, a concept sketch or a freeze frame.
+          usable: !c.stock && !c.label && !isLocalVideo(c),
+        };
+      }),
+      { pinned: exactLines },
+    );
+    plan = pinExactShots(plan, fallback);
+    await logEvent(s.db, ep.id, "exact_shots_pinned", { exact: mapped.length, stored: assets.exactShots.pins.length, sameGame: fallback.length });
   }
   assets.longPlan = plan;
   // A video never renders on the empty slate: everything to fill it has been tried by here, so this one stops and says.

@@ -229,6 +229,8 @@ export interface EpisodeAssets {
   /** The plan the pre-render check last left behind (src/qa/preRenderGate.ts planKey). */
   preRenderChecked?: string;
   longPlanVisualInputs?: { version: 1; files: string[]; strict: boolean };
+  /** LONG_EXACT_SHOTS (src/assets/exactshots.ts): the exact clips' windows on the narration, by file, made once per video. */
+  exactShots?: { at: string; voice?: string; pins: Array<{ start: number; end: number; file: string }>; wanted: number; found: number; missing: string[] };
   longPlan?: import("./render/longplan.ts").LongPlan; // the long-form render plan
   /** A documentary's end card: the newest public documentary when this one was rendered (src/youtube/nextdoc.ts); null when there was none. */
   nextDoc?: {

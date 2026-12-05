@@ -1848,6 +1848,12 @@ export interface Config {
    */
   longShowsSaidMin: number;
   /**
+   * LONG_EXACT_SHOTS (5 Dec 2026, default off): before a long ranking is planned, each line's brief is looked up in its
+   * game's scene index and the moment is cut from a local whole copy (src/assets/exactshots.ts), then plays over its
+   * whole sentence. No request is made: games with no index or no local copy keep today's pictures.
+   */
+  longExactShots: boolean;
+  /**
    * LONG_CLIP_REMAINDERS: a clip used for a shorter slot is not spent: the long planner may play its unseen
    * remainder later from where the first shot stopped (a per-shot source offset, src/render/longplan.ts).
    */
@@ -3006,6 +3012,7 @@ export function loadConfig(): Config {
     longAccentStillSeconds: Math.min(8, Math.max(1.3, Number(str("LONG_ACCENT_STILL_SECONDS", "2.5")) || 2.5)),
     longIndexFirst: bool("LONG_INDEX_FIRST", false),
     longLineGames: bool("LONG_LINE_GAMES", false),
+    longExactShots: bool("LONG_EXACT_SHOTS", false),
     longShowsSaidMin: Math.min(1, Math.max(0, Number(str("LONG_SHOWS_SAID_MIN", "0")) || 0)),
     longClipRemainders: bool("LONG_CLIP_REMAINDERS", false),
     longChapterFootage: bool("LONG_CHAPTER_FOOTAGE", false),

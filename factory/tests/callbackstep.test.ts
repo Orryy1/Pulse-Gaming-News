@@ -16,9 +16,13 @@ import {
   localHhmm,
   reviewShots,
   selectCallback,
+  afterDrops,
   barsCrop,
   darkRuns,
   dropSpansArgs,
+  flashRuns,
+  lowAfterBars,
+  lumaFrames,
   spentChains,
   spliceArgs,
   verticalArgs,
@@ -282,6 +286,27 @@ test("letterbox bars are cut off before the vertical crop; a full frame is left 
   assert.equal(barsCrop("crop=640:200:0:440", 1920, 1080), "");
   assert.equal(barsCrop("", 1920, 1080), "");
   assert.ok(verticalArgs("in.mp4", 0, 5, "out.mp4", true, false, "crop=1920:800:0:140").join(" ").includes("crop=1920:800:0:140,crop="));
+});
+
+test("only short flashes are cut; a clip that is mostly dark is refused, and the heard moment moves with the cuts", () => {
+  assert.deepEqual(flashRuns([[3.467, 3.567]], 10), { drop: [[3.467, 3.567]], tooDark: false });
+  assert.equal(flashRuns([[1, 2]], 10).tooDark, true);
+  assert.equal(flashRuns([[0, 0.4], [1, 1.4], [2, 2.4], [3, 3.4], [4, 4.4], [5, 5.4]], 10).tooDark, true);
+  assert.equal(afterDrops(5, [[3.467, 3.567]]), 4.9);
+  assert.equal(afterDrops(2, [[3.467, 3.567]]), 2);
+  assert.equal(afterDrops(3.5, [[3.467, 3.567]]), undefined);
+  // Frames read as pairs, a negative first time included.
+  const log =
+    "[Parsed_metadata_1 @ 0] frame:0 pts:-1 pts_time:-0.021\n[Parsed_metadata_1 @ 0] lavfi.signalstats.YAVG=12\n" +
+    "[Parsed_metadata_1 @ 0] frame:1 pts:2 pts_time:0.0123\n[Parsed_metadata_1 @ 0] lavfi.signalstats.YAVG=80\n";
+  assert.deepEqual(lumaFrames(log), [
+    { t: -0.021, y: 12 },
+    { t: 0.0123, y: 80 },
+  ]);
+  // A letterboxed 720p trailer is low-res once its bars are gone; uneven margins are a dark sky, not bars.
+  assert.equal(lowAfterBars("crop=1280:536:0:92", 720), true);
+  assert.equal(lowAfterBars("", 1080), false);
+  assert.equal(barsCrop("crop=1920:800:0:40", 1920, 1080), "");
 });
 
 test("the voice is split at each heard moment with silence in the gap", () => {

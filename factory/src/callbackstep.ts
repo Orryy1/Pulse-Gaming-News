@@ -219,16 +219,24 @@ export function barsCrop(cropdetect: string, width: number, height: number): str
   const all = [...cropdetect.matchAll(/crop=(\d+):(\d+):(\d+):(\d+)/g)];
   const m = all.at(-1);
   if (!m || !width || !height) return "";
-  const [w, h] = [Number(m[1]), Number(m[2])];
+  const [w, h, x, y] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
   if (w < width * 0.5 || h < height * 0.5) return "";
+  // Bars are even: the same margin top and bottom (or left and right). A dark sky over a lit street is not bars.
+  if (Math.abs(y - (height - h - y)) > 8 || Math.abs(x - (width - w - x)) > 8) return "";
   return w < width * 0.95 || h < height * 0.95 ? `crop=${m[1]}:${m[2]}:${m[3]}:${m[4]}` : "";
+}
+
+/** Whether the picture left after any bars is under 720 lines (pure): a letterboxed 720p trailer is low-res. */
+export function lowAfterBars(bars: string, height: number): boolean {
+  const h = Number(bars.match(/^crop=\d+:(\d+):/)?.[1] ?? height);
+  return h > 0 && h < 720;
 }
 
 /** The letterbox bars over a source's stretch, if any, as a crop. */
 async function probeBars(file: string, start: number, seconds: number, width: number, height: number): Promise<string> {
   const { stderr } = await runCapped(
     FFMPEG,
-    ["-hide_banner", "-nostats", "-ss", start.toFixed(3), "-i", file, "-t", Math.min(4, seconds).toFixed(3), "-vf", "cropdetect=limit=24:round=2:reset=0", "-an", "-f", "null", "-"],
+    ["-hide_banner", "-nostats", "-ss", start.toFixed(3), "-i", file, "-t", Math.min(20, seconds).toFixed(3), "-vf", "cropdetect=limit=24:round=2:reset=0", "-an", "-f", "null", "-"],
     { timeout: 120_000 },
   ).catch((err: { stderr?: unknown }) => ({ stderr: String(err?.stderr ?? "") }));
   return barsCrop(String(stderr), width, height);
@@ -308,7 +316,7 @@ export async function fetchPin(
     );
     const p = await probeSource(raw);
     const bars = await probeBars(raw, 0, seconds, p.width, p.height);
-    await runCapped(FFMPEG, verticalArgs(raw, 0, seconds, tmp, p.audio, p.lowRes || !!pin.fit, bars), { timeout: 300_000 });
+    await runCapped(FFMPEG, verticalArgs(raw, 0, seconds, tmp, p.audio, lowAfterBars(bars, p.height) || !!pin.fit, bars), { timeout: 300_000 });
     await fsp.rename(tmp, out);
     await fsp.rm(raw, { force: true });
     return out;
@@ -320,7 +328,7 @@ export async function fetchPin(
       );
     const p = await probeSource(src);
     const bars = await probeBars(src, pin.start, seconds, p.width, p.height);
-    await runCapped(FFMPEG, verticalArgs(src, pin.start, seconds, tmp, p.audio, p.lowRes || !!pin.fit, bars), {
+    await runCapped(FFMPEG, verticalArgs(src, pin.start, seconds, tmp, p.audio, lowAfterBars(bars, p.height) || !!pin.fit, bars), {
       timeout: 300_000,
     });
   }
@@ -656,10 +664,34 @@ export async function darkSpans(file: string): Promise<Array<[number, number]>> 
     ["-hide_banner", "-nostats", "-i", file, "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG", "-an", "-f", "null", "-"],
     { timeout: 300_000, maxBuffer: 64 * 1024 * 1024 },
   ).catch((err: { stderr?: unknown }) => ({ stderr: String(err?.stderr ?? "") }));
-  const text = String(stderr);
-  const times = [...text.matchAll(/pts_time:([\d.]+)/g)].map((m) => Number(m[1]));
-  const ys = [...text.matchAll(/lavfi\.signalstats\.YAVG=([\d.]+)/g)].map((m) => Number(m[1]));
-  return darkRuns(times.slice(0, ys.length).map((t, i) => ({ t, y: ys[i]! })));
+  return darkRuns(lumaFrames(String(stderr)));
+}
+
+/** Each frame's time and mean brightness from ffmpeg's metadata print, read as pairs (pure). */
+export function lumaFrames(text: string): Array<{ t: number; y: number }> {
+  return [...text.matchAll(/pts_time:(-?[\d.]+)[^\n]*\n[^\n]*lavfi\.signalstats\.YAVG=([\d.]+)/g)].map((m) => ({
+    t: Number(m[1]),
+    y: Number(m[2]),
+  }));
+}
+
+/** The longest dark run a flash can be: a game's fade or transition is a few frames, never half a second. */
+export const FLASH_MAX_SECONDS = 0.5;
+
+/**
+ * Which dark runs of a clip are flashes to cut (pure), and whether the clip is simply too dark to use (a run longer
+ * than a flash, or over a fifth of it dark): a night scene is never cut to nothing.
+ */
+export function flashRuns(runs: Array<[number, number]>, clipSeconds: number): { drop: Array<[number, number]>; tooDark: boolean } {
+  const dark = runs.reduce((n, [a, b]) => n + (b - a), 0);
+  const long = runs.some(([a, b]) => b - a > FLASH_MAX_SECONDS);
+  return { drop: runs.filter(([a, b]) => b - a <= FLASH_MAX_SECONDS), tooDark: long || dark > clipSeconds * 0.2 };
+}
+
+/** A time in a pin's own seconds moved back by the flashes cut before it (pure); undefined if it falls in one. */
+export function afterDrops(t: number, drops: Array<[number, number]>): number | undefined {
+  if (drops.some(([a, b]) => t >= a && t < b)) return undefined;
+  return t - drops.filter(([, b]) => b <= t).reduce((n, [a, b]) => n + (b - a), 0);
 }
 
 /** ffmpeg arguments that drop the given spans from a clip, picture and sound together (pure). */
@@ -727,7 +759,13 @@ async function linkFile(
   dir: string,
   story: CallbackStory,
   i: number,
-): Promise<{ file: string; credits: Array<{ from: number; to: number; text: string }> }> {
+): Promise<{
+  file: string;
+  credits: Array<{ from: number; to: number; text: string }>;
+  /** The flashes cut from each pin, in the pin's own seconds. */
+  drops: Array<Array<[number, number]>>;
+}> {
+  const drops: Array<Array<[number, number]>> = [];
   const link = story.links[i]!;
   const pins = linkPins(link);
   const files: string[] = [];
@@ -736,10 +774,12 @@ async function linkFile(
     if (!fs.existsSync(f)) await fetchPin(cfg, p);
     // The source's own black frames (a game's menu or phone transition: 3 frames in the owner's Scooter Bros clip)
     // are cut out, so the Short never flashes black.
-    const dark = await darkSpans(f);
-    if (dark.length) {
+    const { drop, tooDark } = flashRuns(await darkSpans(f), await mediaSeconds(f));
+    if (tooDark) throw new Error(`callback clip ${pinKey(p)} is too dark to use: pick a lit moment`);
+    drops.push(drop);
+    if (drop.length) {
       const clean = path.join(dir, `cb_pin${i}_${k}.mp4`);
-      await runCapped(FFMPEG, dropSpansArgs(f, dark, clean), { timeout: 300_000 });
+      await runCapped(FFMPEG, dropSpansArgs(f, drop, clean), { timeout: 300_000 });
       files.push(clean);
     } else files.push(f);
   }
@@ -747,7 +787,7 @@ async function linkFile(
   const credits = creditSegments(pins, await Promise.all(files.map(mediaSeconds)));
   if (files.length === 1) {
     await fsp.copyFile(files[0]!, out);
-    return { file: out, credits };
+    return { file: out, credits, drops };
   }
   const inputs = files.flatMap((f) => ["-i", f]);
   const chain = files.map((_, k) => `[${k}:v][${k}:a]`).join("");
@@ -780,7 +820,7 @@ async function linkFile(
     ],
     { timeout: 300_000 },
   );
-  return { file: out, credits };
+  return { file: out, credits, drops };
 }
 
 /** What the render needs, worked out from the episode's voice and clips (shared by the step and the sample tool). */
@@ -845,10 +885,23 @@ export async function buildCallbackCut(
   const spans = buildSegments(inputs, plan.words, total);
   const files: string[] = [];
   const credits: Array<Array<{ from: number; to: number; text: string }>> = [];
+  const hearFrom: Array<number | undefined> = [];
   for (let i = 0; i < story.links.length; i++) {
     const made = await linkFile(cfg, dir, story, i);
     files.push(made.file);
     credits.push(made.credits);
+    const l = story.links[i]!;
+    if (!l.hear) {
+      hearFrom.push(undefined);
+      continue;
+    }
+    // The heard moment sits in the link's first pin; it moves back by the flashes cut before it.
+    const drops = made.drops[0] ?? [];
+    const from = afterDrops(l.hear.from - l.clip.start, drops);
+    const to = afterDrops(l.hear.to - l.clip.start - 0.001, drops);
+    if (from === undefined || to === undefined || drops.some(([a, b]) => a < l.hear!.to - l.clip.start && b > l.hear!.from - l.clip.start))
+      throw new Error(`callback clip ${pinKey(l.clip)}: its heard moment has a black flash in it`);
+    hearFrom.push(from);
   }
   const lens = await Promise.all(files.map(mediaSeconds));
   const shots = planShots(
@@ -856,7 +909,7 @@ export async function buildCallbackCut(
     plan.heard,
     story.links.map((l, i) => ({
       seconds: lens[i]!,
-      ...(l.hear ? { hearFrom: l.hear.from - l.clip.start } : {}),
+      ...(hearFrom[i] !== undefined ? { hearFrom: hearFrom[i] } : {}),
     })),
     total,
   );
@@ -947,7 +1000,7 @@ export async function stepRenderCallback(
   });
   const blacks = await blackSpans(final);
   // Every frame read, not just black runs over 0.4 s: a single dark frame is a flash on a phone.
-  const flashes = await darkSpans(final);
+  const flashes = (await darkSpans(final)).filter(([a, b]) => b - a <= FLASH_MAX_SECONDS);
   const problems = [
     ...tech.problems,
     ...blacks.map(

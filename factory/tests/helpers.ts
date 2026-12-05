@@ -236,6 +236,7 @@ export function testConfig(
     maxWeekCapPercent: 60,
     apiCycleUsd: 0,
     apiReserveUsd: 0,
+    apiSpendDir: "",
     maxForCodexSites: false,
     maxTimeoutMinutes: 15,
     maxConcurrency: 2,

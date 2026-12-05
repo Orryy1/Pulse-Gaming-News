@@ -517,7 +517,9 @@ test("a Codex failure while Claude is on its limit says why the fallback was ski
         thrown = e;
       }),
   );
-  assert.match(String((thrown as Error)?.message), /timed out after 1185 s/);
+  // 5 Dec 2026: the strongest work waits for Claude or Codex rather than failing (src/editorial/spendcap.ts), Codex's reason kept.
+  assert.match(String((thrown as Error)?.message), /^waiting for allowance until \S+: /);
+  assert.match(String(((thrown as Error)?.cause as Error)?.message), /timed out after 1185 s/);
   assert.equal(claudeCalls, 1);
   const skipped = second.find((l) => l.msg === "codex failed, no Claude fallback");
   assert.ok(skipped, "the skip is logged");
@@ -545,10 +547,11 @@ test("Claude refusing on its limit after a Codex failure does not run Codex a se
       throw new Error("codex hung");
     },
   });
-  // The step's failure keeps Codex's reason, with Claude's refusal noted.
+  // The step waits for Claude or Codex (the top tier never goes local), Claude's refusal kept as the reason.
   await assert.rejects(
     llm.structured({ system: "s", content: "c", schema: Answer, site: "search.write" } as any),
-    /codex hung \(Claude fallback refused: usage limit\)/,
+    (err: Error) =>
+      /^waiting for allowance until \S+: /.test(err.message) && /usage limit/.test(String((err.cause as Error)?.message)),
   );
   assert.equal(codexRuns, 1);
   assert.equal(claudeCalls, 1);

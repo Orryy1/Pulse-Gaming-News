@@ -564,10 +564,10 @@ export function stuckFaults(
     const waiting =
       (lacksReviewer(e.status, e.last_error ?? "") || (e.status === "scripted" && lacksNarrator(e.last_error ?? ""))) &&
       age < 8 * HOUR;
-    // A video waiting for paid allowance (API_MONTHLY_USD, src/editorial/spendcap.ts) is not stuck: it waits on purpose
-    // for Max or Codex, the worker tries it hourly, and a retry by hand would only spend its tries. Only one older than
-    // the longest wait and a half-day spare is looked at again, in case the worker stopped picking it up.
-    const allowance = lacksAllowance(e.last_error ?? "") && age < (ALLOWANCE_WAIT_HOURS + 12) * HOUR;
+    // A video waiting for paid allowance (API_CYCLE_USD, src/editorial/spendcap.ts) is not stuck: it waits on purpose
+    // for Max or Codex, the worker tries it hourly, and a retry by hand would only spend its tries. Only one in the same
+    // step for longer than the longest wait and a half-day spare is looked at again, in case the worker stopped.
+    const allowance = lacksAllowance(e.last_error ?? "") && inStatus < (ALLOWANCE_WAIT_HOURS + 12) * HOUR;
     const stuck = allowance
       ? false
       : long

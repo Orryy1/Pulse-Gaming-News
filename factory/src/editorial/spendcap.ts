@@ -21,6 +21,7 @@
 // few calls in flight can pass it: keep the reserve for that. This sits on the key itself, under Max and Codex, so it
 // only acts when a call would otherwise have been paid for.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import type { z } from "zod";
@@ -152,26 +153,45 @@ export function rethrowIfWaiting(err: unknown): void {
   if (isAllowanceWait(err)) throw err;
 }
 
+/** A small, steady spread (pure): the same key always lands on the same minute in 0..spreadMinutes-1. */
+function spreadOf(key: string, spreadMinutes: number): number {
+  let h = 0;
+  for (const c of key) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return h % spreadMinutes;
+}
+
+/** Minutes over which the videos waiting for the same reopening are spread, so they do not all rush the new allowance. */
+export const REOPEN_SPREAD_MINUTES = 30;
+
 /**
  * When to try again (pure): within the hour (times `gaps`), sooner if the allowance opens first, never within five
- * minutes.
+ * minutes. A try at the reopening is spread over REOPEN_SPREAD_MINUTES by `key` (the episode).
  */
-export function allowanceRetryAt(message: string, now: Date, gaps = 1): Date {
+export function allowanceRetryAt(message: string, now: Date, gaps = 1, key = ""): Date {
   const usual = now.getTime() + ALLOWANCE_RETRY_MINUTES * gaps * 60_000;
   const until = Date.parse(message.match(WAIT)?.[1] ?? "");
   if (!Number.isFinite(until)) return new Date(usual);
-  return new Date(
-    Math.min(usual, Math.max(until + 60_000, now.getTime() + 5 * 60_000)),
-  );
+  const reopen = until + 60_000 + spreadOf(key, REOPEN_SPREAD_MINUTES) * 60_000;
+  return new Date(Math.min(usual, Math.max(reopen, now.getTime() + 5 * 60_000)));
+}
+
+/**
+ * Where the pacer reads spend for a data folder (pure): a sandbox (data/smoke/<name>) reads the live data folder, which
+ * holds every sandbox's usage too, so a sandbox can never spend the live factory's allowance a second time.
+ */
+export function spendDirFor(dataDir: string): string {
+  const abs = path.resolve(dataDir);
+  return path.basename(path.dirname(abs)) === "smoke" ? path.dirname(path.dirname(abs)) : abs;
 }
 
 /**
  * The key's spend this credit cycle and today: every usage/<YYYY-MM-DD>.jsonl from the cycle's first day to today,
  * priced line by line as claudeSpend prices a day (Max, Codex and local lines cost nothing; Gemini is another bill),
- * the sandboxes' usage folders (data/smoke/<name>/usage, same key) included. A missing day is nothing spent; a usage
- * folder or day file that cannot be read throws, so the caller can fail closed. A torn line is skipped.
+ * the sandboxes' usage folders (data/smoke/<name>/usage, same key) included. A missing day is nothing spent; a live
+ * folder with no usage folder yet is nothing spent only if the folder itself can be read; anything that cannot be read
+ * throws, so the caller can fail closed. A torn line is skipped.
  */
-export function readSpend(dataDir: string, now: Date, renewDay: number): Spend {
+export function readSpend(dataDir: string, now: Date, renewDay: number, emptyOk = false): Spend {
   flushUsageSync();
   const { start, renews } = creditPeriod(now, renewDay);
   const range = {
@@ -179,7 +199,12 @@ export function readSpend(dataDir: string, now: Date, renewDay: number): Spend {
     to: renews.toISOString().slice(0, 10),
     today: now.toISOString().slice(0, 10),
   };
-  const total = spendIn(path.join(dataDir, "usage"), range);
+  const usage = path.join(dataDir, "usage");
+  let total: Spend;
+  if (emptyOk && !fs.existsSync(usage)) {
+    fs.readdirSync(dataDir); // throws when the data folder itself is missing or unreadable
+    total = { cycle: 0, today: 0 };
+  } else total = spendIn(usage, range);
   let smoke: string[] = [];
   try {
     smoke = fs.readdirSync(path.join(dataDir, "smoke"));
@@ -197,17 +222,12 @@ export function readSpend(dataDir: string, now: Date, renewDay: number): Spend {
 }
 
 /** One usage folder's spend on the key for days from `from` (inclusive) to `to` (exclusive), and on `today`. */
-function spendIn(
-  dir: string,
-  range: { from: string; to: string; today: string },
-): Spend {
+function spendIn(dir: string, range: { from: string; to: string; today: string }): Spend {
   const out: Spend = { cycle: 0, today: 0 };
   for (const name of fs.readdirSync(dir)) {
     const day = name.match(/^(\d{4}-\d{2}-\d{2})\.jsonl$/)?.[1];
     if (!day || day < range.from || day >= range.to) continue;
-    for (const line of fs
-      .readFileSync(path.join(dir, name), "utf8")
-      .split("\n")) {
+    for (const line of fs.readFileSync(path.join(dir, name), "utf8").split("\n")) {
       if (!line.trim()) continue;
       let r: Parameters<typeof usageCost>[0] & { provider?: string };
       try {
@@ -225,6 +245,9 @@ function spendIn(
   return out;
 }
 
+/** The spend reading, with refresh() to drop the cached figure (after a call on the key has been metered). */
+export type SpendFn = (() => Spend) & { refresh?: () => void };
+
 /**
  * The spend, read at most once every SPEND_CACHE_MS (a new day is read at once). A failed read gives Infinity, so the
  * key counts as spent (fail closed), and is tried again after a minute.
@@ -236,47 +259,59 @@ export function spendReader(
     ttlMs?: number;
     now?: () => Date;
     read?: (dataDir: string, now: Date, renewDay: number) => Spend;
+    /** The live folder, named on purpose: a missing usage folder there is nothing spent (else it fails closed). */
+    live?: boolean;
   } = {},
-): () => Spend {
+): SpendFn {
   const ttl = opts.ttlMs ?? SPEND_CACHE_MS;
   const now = opts.now ?? (() => new Date());
-  const read = opts.read ?? readSpend;
-  let cached:
-    | { at: number; day: string; spend: Spend; ttl: number }
-    | undefined;
+  const read = opts.read ?? ((d: string, n: Date, r: number) => readSpend(d, n, r, opts.live ?? false));
+  let cached: { at: number; day: string; spend: Spend; ttl: number } | undefined;
   let warned = false;
-  return () => {
+  const fn: SpendFn = () => {
     const t = now();
     const day = t.toISOString().slice(0, 10);
-    if (cached && cached.day === day && t.getTime() - cached.at < cached.ttl)
-      return cached.spend;
+    if (cached && cached.day === day && t.getTime() - cached.at < cached.ttl) return cached.spend;
     let spend: Spend;
     try {
       spend = read(dataDir, t, renewDay);
-      if (!Number.isFinite(spend.cycle) || !Number.isFinite(spend.today))
-        throw new Error("not a number");
+      if (!Number.isFinite(spend.cycle) || !Number.isFinite(spend.today)) throw new Error("not a number");
       warned = false;
     } catch (err) {
       spend = { cycle: Infinity, today: Infinity };
       if (!warned)
-        log(
-          "warn",
-          "API spend could not be read; the API key counts as spent",
-          {
-            error: ((err as Error)?.message ?? String(err)).slice(0, 200),
-          },
-        );
+        log("warn", "API spend could not be read; the API key counts as spent", {
+          error: ((err as Error)?.message ?? String(err)).slice(0, 200),
+        });
       warned = true;
     }
-    cached = {
-      at: t.getTime(),
-      day,
-      spend,
-      ttl: Number.isFinite(spend.cycle) ? ttl : 60_000,
-    };
+    cached = { at: t.getTime(), day, spend, ttl: Number.isFinite(spend.cycle) ? ttl : 60_000 };
     return spend;
   };
+  fn.refresh = () => {
+    cached = undefined;
+  };
+  return fn;
 }
+
+/**
+ * A rough cost per call on the key by tier, held against the allowance while the call runs (its usage line is only
+ * written when it ends), so calls made side by side cannot all pass under the same reading.
+ */
+export const IN_FLIGHT_USD: Record<"top" | "mid" | "low", number> = { top: 0.5, mid: 0.1, low: 0.02 };
+
+/** The refusal of a key that says it has no credit left (Anthropic's "credit balance is too low"). */
+export function isOutOfCredit(err: unknown): boolean {
+  return /credit balance|insufficient (?:credit|funds)|billing/i.test((err as Error)?.message ?? String(err));
+}
+
+/** The refusal's text once the key said it has no credit (pure). */
+export function noCreditMessage(reopens: Date, site: string): string {
+  return `waiting for allowance until ${reopens.toISOString()}: the API key refused for lack of credit, so it is closed until the cycle renews (${reopens.toISOString().slice(0, 10)}) (API_CYCLE_USD), and ${site} waits for Max or Codex rather than going to the local model`;
+}
+
+/** Marks a call apiFirst already sent to the key, with the key's error, so the layers below never pay for it twice. */
+const keyTried = new AsyncLocalStorage<{ err: unknown }>();
 
 export interface SpendCapOptions {
   /** API_CYCLE_USD: the credit per cycle; 0 or less, no pacer. */
@@ -286,7 +321,7 @@ export interface SpendCapOptions {
   /** CLAUDE_CREDIT_RENEW_DAY: the day the cycle starts (default 1). */
   renewDay?: number;
   /** The key's spend so far (spendReader); Infinity when it cannot be read. */
-  spent: () => Spend;
+  spent: SpendFn;
   /** The free fallback (Gemini or local Ollama) for the low tier and mid-tier text. */
   local?: Llm;
   /**
@@ -305,10 +340,7 @@ export interface SpendCapOptions {
 export type CappedLlm = Llm & { capped?: () => boolean };
 
 /** Whether a call may go to the free fallback (pure): never the top tier, never mid-tier pictures (the vision scorers). */
-export function localAllowed(
-  tier: "top" | "mid" | "low" | undefined,
-  pictures: boolean,
-): boolean {
+export function localAllowed(tier: "top" | "mid" | "low" | undefined, pictures: boolean): boolean {
   return tier === "low" || (tier === "mid" && !pictures);
 }
 
@@ -317,29 +349,35 @@ export function localAllowed(
  *  - simple work (localAllowed) goes to the free fallback first (pacer on, or Max and Codex both out), the key only if
  *    it fails and the allowance is open;
  *  - the top tier and pictures go to the key while the allowance is open, and otherwise wait;
- *  - simple work the fallback failed waits when the allowance is closed.
+ *  - simple work the fallback failed waits when the allowance is closed;
+ *  - a key that says it has no credit left is closed until the cycle renews, and the call waits (never "a usage
+ *    limit", which Codex's router would answer from its emergency fallback);
+ *  - a call apiFirst already sent to the key is never sent again.
  * With no pacer and no localFirst, the key itself.
  */
 export function withSpendCap(api: Llm, opts: SpendCapOptions): CappedLlm {
   const on = opts.cycleUsd > 0;
   if (!on && !opts.localFirst) return api;
   const now = opts.now ?? (() => new Date());
-  const reading = () =>
-    pace(opts.spent(), now(), {
+  let inFlight = 0;
+  let noCreditUntil = 0;
+  const reading = (): Pace => {
+    const s = opts.spent();
+    const p = pace({ cycle: s.cycle + inFlight, today: s.today + inFlight }, now(), {
       cycleUsd: opts.cycleUsd,
       reserveUsd: opts.reserveUsd ?? 0,
       renewDay: opts.renewDay ?? 1,
     });
+    if (now().getTime() < noCreditUntil) return { ...p, open: false, reopens: new Date(noCreditUntil) };
+    return p;
+  };
   const capped = () => on && !reading().open;
   return {
     capped,
-    async structured<S extends z.ZodType>(
-      o: StructuredOptions<S>,
-    ): Promise<z.infer<S>> {
+    async structured<S extends z.ZodType>(o: StructuredOptions<S>): Promise<z.infer<S>> {
       const site = siteOf(o.site);
-      const simple =
-        Boolean(opts.local) &&
-        localAllowed(o.tier, imagesOf(o.content).length > 0);
+      const pictures = imagesOf(o.content).length > 0;
+      const simple = Boolean(opts.local) && localAllowed(o.tier, pictures);
       if (simple && (on || opts.localFirst?.())) {
         try {
           return await opts.local!.structured({ ...o, site });
@@ -350,29 +388,55 @@ export function withSpendCap(api: Llm, opts: SpendCapOptions): CappedLlm {
           });
         }
       }
+      // apiFirst already paid the key for this call and it failed: its own error stands (a counted try), never a wait
+      // that would pay for it again every hour.
+      const tried = keyTried.getStore();
+      if (tried) throw tried.err;
       if (!on) return api.structured(o);
       const p = reading();
       opts.onPace?.(p);
-      if (p.open) return api.structured(o);
-      opts.onCapped?.(p);
-      throw new AllowanceWaitError(allowanceMessage(p, site));
+      if (!p.open) {
+        opts.onCapped?.(p);
+        throw new AllowanceWaitError(
+          now().getTime() < noCreditUntil ? noCreditMessage(p.reopens, site) : allowanceMessage(p, site),
+        );
+      }
+      const cost = IN_FLIGHT_USD[o.tier ?? "top"] * (pictures ? 2 : 1);
+      inFlight += cost;
+      try {
+        return await api.structured(o);
+      } catch (err) {
+        if (!isOutOfCredit(err)) throw err;
+        const reopens = creditPeriod(now(), opts.renewDay ?? 1).renews;
+        noCreditUntil = reopens.getTime();
+        log("warn", "API key has no credit left; closed until the cycle renews (a restart reopens it after a top-up)", {
+          site,
+          reopens: reopens.toISOString(),
+        });
+        opts.onCapped?.(reading());
+        throw new AllowanceWaitError(noCreditMessage(reopens, site));
+      } finally {
+        inFlight = Math.max(0, inFlight - cost);
+        opts.spent.refresh?.();
+      }
     },
   };
 }
 
 /**
- * Top-tier text work spends today's API allowance before Max (owner, 5 Dec 2026: unused credit is wasted): while the
- * pacer is open such a call goes to the key; when it is closed, or the key fails, it goes on to `next` (Max, then its
- * usual routing, whose own fallback to the key meets the same pacer). Pictures, simple work and calls a WRITER_SPLIT
- * test sends to Codex keep their routing. Off, or a key with no pacer: `next` itself.
+ * Top-tier text work spends today's API allowance before Max while Codex is out (owner, 5 Dec 2026: unused credit is
+ * wasted; with Codex available its steps go to Codex first, as before, so neither allowance is wasted): while the pacer
+ * is open such a call goes to the key; when it is closed, or the key fails, it goes on to `next` (Max, then its usual
+ * routing), marked so the key below is never asked for it again. Pictures, simple work and calls a WRITER_SPLIT test
+ * sends to Codex keep their routing. Off, or a key with no pacer: `next` itself.
  */
-export function apiFirst(next: Llm, key: CappedLlm, opts: { enabled: boolean }): Llm {
+export function apiFirst(next: Llm, key: CappedLlm, opts: { enabled: boolean; when?: () => boolean }): Llm {
   const capped = key.capped;
   if (!opts.enabled || !capped) return next;
   return {
     async structured<S extends z.ZodType>(o: StructuredOptions<S>): Promise<z.infer<S>> {
       const top = (o.tier ?? "top") === "top" && imagesOf(o.content).length === 0;
-      if (!top || routeHintNow() === "codex" || capped()) return next.structured(o);
+      if (!top || routeHintNow() === "codex" || !(opts.when?.() ?? true) || capped()) return next.structured(o);
       try {
         return await key.structured(o);
       } catch (err) {
@@ -380,7 +444,8 @@ export function apiFirst(next: Llm, key: CappedLlm, opts: { enabled: boolean }):
           site: siteOf(o.site),
           error: ((err as Error)?.message ?? String(err)).slice(0, 200),
         });
-        return next.structured(o);
+        // A wait cost nothing, so the key below may still be asked later; any other failure may have been paid for.
+        return isAllowanceWait(err) ? next.structured(o) : keyTried.run({ err }, () => next.structured(o));
       }
     },
   };

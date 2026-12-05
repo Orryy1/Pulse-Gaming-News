@@ -281,6 +281,8 @@ export interface Config {
   apiCycleUsd: number;
   /** API_RESERVE_USD (dollars, default 0): kept back from API_CYCLE_USD for other users of the key. */
   apiReserveUsd: number;
+  /** API_SPEND_DIR (empty: the live data folder, a sandbox's resolved back to it): where the pacer reads the key's spend. */
+  apiSpendDir: string;
   /** MAX_TIMEOUT_MINUTES (default 15): one `claude -p` run is killed after this (a Short's Codex cap bounds it too). */
   maxTimeoutMinutes: number;
   /** MAX_CONCURRENCY (default 2): `claude -p` runs at once. */
@@ -2066,6 +2068,7 @@ export function loadConfig(): Config {
     maxWeekCapPercent: int("MAX_WEEK_CAP_PERCENT", 60),
     apiCycleUsd: dollars("API_CYCLE_USD"),
     apiReserveUsd: dollars("API_RESERVE_USD"),
+    apiSpendDir: str("API_SPEND_DIR", ""),
     maxForCodexSites: bool("MAX_FOR_CODEX_SITES", false),
     maxTimeoutMinutes: Math.max(1, int("MAX_TIMEOUT_MINUTES", 15)),
     maxConcurrency: Math.max(1, int("MAX_CONCURRENCY", 2)),

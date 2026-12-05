@@ -25,7 +25,10 @@ import {
   paceLine,
   readSpend,
   rethrowIfWaiting,
+  spendDirFor,
   spendReader,
+  IN_FLIGHT_USD,
+  isOutOfCredit,
   withSpendCap,
   type Spend,
 } from "../src/editorial/spendcap.ts";
@@ -310,11 +313,16 @@ test("the spend: this cycle and today from the usage logs, sandboxes in, other c
 });
 
 test("fail closed: spend that cannot be read keeps everything off the key", async () => {
-  const dir = await tmpDir();
-  assert.throws(
-    () => readSpend(dir, NOW, 25),
-    "no usage folder is not nothing spent",
+  const live = await tmpDir();
+  assert.deepEqual(
+    readSpend(live, NOW, 25, true),
+    { cycle: 0, today: 0 },
+    "the named live folder with no usage yet is nothing spent",
   );
+  assert.throws(() => readSpend(live, NOW, 25), "anywhere else a missing usage folder is not nothing spent");
+  assert.deepEqual(spendReader(live, 25, { now: () => NOW })(), { cycle: Infinity, today: Infinity }, "a helper's sandbox fails closed");
+  const dir = path.join(live, "missing");
+  assert.throws(() => readSpend(dir, NOW, 25, true), "a missing data folder is not nothing spent");
   const read = spendReader(dir, 25, { now: () => NOW });
   assert.deepEqual(read(), { cycle: Infinity, today: Infinity });
   const api = fake("api");
@@ -542,7 +550,7 @@ test("without Max the reviewer is the Codex reviewer itself, and services wire i
   );
   assert.match(
     services,
-    /withVoiceTags\(apiFirst\(maxed, claude, \{ enabled: cfg\.apiCycleUsd > 0 \}\)\)/,
+    /withVoiceTags\(\s*apiFirst\(maxed, claude, \{ enabled: cfg\.apiCycleUsd > 0, when: /,
   );
   const localize = fs.readFileSync(
     path.join(import.meta.dirname, "../src/youtube/autoLocalize.ts"),
@@ -663,7 +671,25 @@ test("the hourly watch never calls a waiting video stuck, Short or long, and the
   assert.equal(count(ep("news", 50, "boom")), 1);
   assert.equal(count(ep("longform", 80, "boom")), 1);
   // Older than the longest wait and a spare: looked at again, in case the worker stopped picking it up.
-  assert.equal(count(ep("news", ALLOWANCE_WAIT_HOURS + 13, MSG)), 1);
+  // In the same step longer than the longest wait and a spare: looked at again, in case the worker stopped.
+  const old = {
+    ep_a: {
+      status: "scripted",
+      since: new Date(
+        now.getTime() - (ALLOWANCE_WAIT_HOURS + 13) * 3_600_000,
+      ).toISOString(),
+    },
+  };
+  assert.equal(
+    stuckFaults([ep("news", ALLOWANCE_WAIT_HOURS + 20, MSG)], old, now).faults
+      .length,
+    1,
+  );
+  assert.equal(
+    count(ep("news", ALLOWANCE_WAIT_HOURS + 20, MSG)),
+    0,
+    "a long-lived video newly waiting at this step is not",
+  );
   const long = {
     id: "ep_l",
     status: "scripted",
@@ -672,4 +698,162 @@ test("the hourly watch never calls a waiting video stuck, Short or long, and the
     last_error: MSG,
   } as never;
   assert.equal(isUrgentLong(long, now), false);
+});
+
+test("a key with no credit left closes until the cycle renews and the call waits, never a usage limit", async () => {
+  const api = fake(
+    "api",
+    new Error(
+      "400 invalid_request_error: Your credit balance is too low to access the Anthropic API.",
+    ),
+  );
+  const llm = withSpendCap(api.llm, {
+    ...PACER,
+    spent: () => spend(144.96, 0),
+    now: () => NOW,
+  });
+  assert.equal(
+    isOutOfCredit(new Error("Your credit balance is too low")),
+    true,
+  );
+  await assert.rejects(
+    llm.structured({ ...text, tier: "top" }),
+    (err: Error) => {
+      assert.ok(err instanceof AllowanceWaitError);
+      assert.match(
+        err.message,
+        /^waiting for allowance until 2026-12-25T00:00:00\.000Z: the API key refused for lack of credit/,
+      );
+      assert.equal(
+        isUsageLimit(err),
+        false,
+        "Codex's router must not read it as Claude's usage limit",
+      );
+      return true;
+    },
+  );
+  assert.equal(llm.capped?.(), true);
+  await assert.rejects(
+    llm.structured({ ...text, tier: "top" }),
+    AllowanceWaitError,
+  );
+  assert.equal(api.calls.length, 1, "closed: the key is not asked again");
+});
+
+test("a failed key call is never paid for twice: Max's fallback to the key gives back its error, a counted try", async () => {
+  const keyCalls: number[] = [];
+  const failingKey: Llm = {
+    structured: async () => {
+      keyCalls.push(1);
+      throw new Error("model output hit max_tokens");
+    },
+  };
+  const key = withSpendCap(failingKey, {
+    ...PACER,
+    spent: () => spend(144.96, 0),
+    now: () => NOW,
+  });
+  // Max held: straight to the key below, as its fallback does.
+  const maxThenKey: Llm = { structured: (o) => key.structured(o) };
+  await assert.rejects(
+    apiFirst(maxThenKey, key, { enabled: true }).structured({
+      ...text,
+      tier: "top",
+    }),
+    (err: Error) => /max_tokens/.test(err.message) && !isAllowanceWait(err),
+  );
+  assert.equal(keyCalls.length, 1);
+  // Outside that call the key answers as usual.
+  await assert.rejects(key.structured({ ...text, tier: "top" }), /max_tokens/);
+  assert.equal(keyCalls.length, 2);
+});
+
+test("apiFirst only while Codex is out", async () => {
+  const api = fake("api");
+  const key = withSpendCap(api.llm, {
+    ...PACER,
+    spent: () => spend(144.96, 0),
+    now: () => NOW,
+  });
+  let out = false;
+  const llm = apiFirst(fake("max").llm, key, {
+    enabled: true,
+    when: () => out,
+  });
+  assert.equal((await llm.structured({ ...text, tier: "top" })).title, "max");
+  out = true;
+  assert.equal((await llm.structured({ ...text, tier: "top" })).title, "api");
+});
+
+test("calls side by side are held against the allowance while they run", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const api: Llm = {
+    structured: async () => (await gate, { title: "api" } as never),
+  };
+  // $2.25 allowed today, $1.80 spent: room for one top-tier call in flight, not two.
+  const llm = withSpendCap(api, {
+    ...PACER,
+    spent: () => spend(144.96 + 1.8, 1.8),
+    now: () => NOW,
+  });
+  assert.equal(IN_FLIGHT_USD.top, 0.5);
+  const first = llm.structured({ ...text, tier: "top" });
+  const second = llm.structured({ ...text, tier: "top" });
+  await assert.rejects(second, AllowanceWaitError);
+  release();
+  assert.equal((await first).title, "api");
+});
+
+test("the reopening is spread across the waiting videos, and a sandbox reads the live spend", () => {
+  const msg = allowanceMessage(pace(spend(147.3, 2.34), NOW, PACER));
+  const late = new Date("2026-12-05T23:30:00Z");
+  const times = new Set(
+    ["ep_a", "ep_b", "ep_c", "ep_d", "ep_e"].map((k) =>
+      allowanceRetryAt(msg, late, 1, k).toISOString(),
+    ),
+  );
+  assert.ok(times.size > 1, "not all at the same minute");
+  for (const at of times)
+    assert.ok(
+      at >= "2026-12-06T00:01:00.000Z" && at < "2026-12-06T00:31:00.000Z",
+      at,
+    );
+  assert.equal(
+    allowanceRetryAt(msg, late, 1, "ep_a").toISOString(),
+    allowanceRetryAt(msg, late, 1, "ep_a").toISOString(),
+  );
+  assert.equal(
+    spendDirFor(path.join("/x", "data", "smoke", "s1")),
+    path.resolve("/x", "data"),
+  );
+  assert.equal(
+    spendDirFor(path.join("/x", "data")),
+    path.resolve("/x", "data"),
+  );
+  const services = fs.readFileSync(
+    path.join(import.meta.dirname, "../src/services.ts"),
+    "utf8",
+  );
+  assert.match(
+    services,
+    /const spendDir = cfg\.apiSpendDir \|\| spendDirFor\(cfg\.dataDir\);\s*const spentOnKey = spendReader\(spendDir, cfg\.claudeCreditRenewDay, \{/,
+  );
+  assert.match(
+    services,
+    /apiFirst\(maxed, claude, \{ enabled: cfg\.apiCycleUsd > 0, when: \(\) => !codexHere \|\| governor\.codex\.isOpen\(\) \}\)/,
+  );
+});
+
+test("the Codex router's wait is only for real unavailability: a format too big and a bad Codex answer stand", async () => {
+  const local = fake("local");
+  const router = createCodexLlm(fake("x", new Error("400: The compiled grammar is too large")).llm, {
+    enabled: true,
+    sites: [],
+    grammarFallback: true,
+    emergencyFallback: local.llm,
+    run: async () => "not json at all",
+  });
+  await assert.rejects(router.structured({ ...text, tier: "top" }), (err: Error) => !isAllowanceWait(err) && /schema|JSON/i.test(err.message));
+  assert.equal(local.calls.length, 0);
 });

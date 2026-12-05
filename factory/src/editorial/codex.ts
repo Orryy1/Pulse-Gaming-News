@@ -432,6 +432,23 @@ export function createCodexLlm(fallback: Llm, opts: CodexOptions): Llm {
     site: string,
     primaryErr: unknown,
   ): Promise<z.infer<S>> => {
+    // The strongest work (the top tier, and any call with pictures) never goes to the free fallback. When Claude and Codex
+    // are really unavailable (Claude's limit, Codex's breaker) it waits for them like a spent API allowance
+    // (src/editorial/spendcap.ts), its tries kept; any other failure (a format too big, a bad answer) stands (5 Dec 2026).
+    if ((o.tier ?? "top") === "top" || imagesOf(o.content).length > 0) {
+      if (!(claudeOut() || codexBreaker.isOpen() || isUsageLimit(primaryErr))) throw primaryErr;
+      const now = Date.now();
+      const breakerUntil = Date.parse(codexBreaker.snapshot().until ?? "");
+      const back = [limitUntil, breakerUntil].filter((t) => Number.isFinite(t) && t > now);
+      const until = new Date(back.length ? Math.min(...back) : now + LIMIT_HOLD_MS);
+      log("warn", "Claude and Codex unavailable; the strongest work waits rather than going local", { site });
+      const wait = new Error(
+        `waiting for allowance until ${until.toISOString()}: Claude's API key and Codex are both unavailable, so ${site} waits rather than going to the local model`,
+        { cause: primaryErr },
+      );
+      wait.name = "AllowanceWaitError";
+      throw wait;
+    }
     if (!opts.emergencyFallback) throw primaryErr;
     try {
       log("warn", "Claude and Codex unavailable; trying emergency fallback", {
@@ -457,7 +474,7 @@ export function createCodexLlm(fallback: Llm, opts: CodexOptions): Llm {
     try {
       return await fallback.structured(o);
     } catch (err) {
-      // The key's allowance is spent (API_MONTHLY_USD, src/editorial/spendcap.ts): Codex takes the call when it can,
+      // The key's allowance is spent (API_CYCLE_USD, src/editorial/spendcap.ts): Codex takes the call when it can,
       // and otherwise the wait goes up as it is, never to the emergency fallback (the top tier must not go local).
       if ((err as Error)?.name === "AllowanceWaitError") {
         if (!afterCodex && !codexBreaker.isOpen() && (!hasImages || opts.vision)) {
@@ -516,6 +533,7 @@ export function createCodexLlm(fallback: Llm, opts: CodexOptions): Llm {
     waiting?: unknown,
   ): Promise<z.infer<S>> => {
       if (codexBreaker.isOpen()) {
+        if (waiting) throw waiting;
         const snap = codexBreaker.snapshot();
         const holdErr = new Error(
           `codex circuit open until ${snap.until ?? "reset"} (${snap.lastReason ?? "usage limit"})`,

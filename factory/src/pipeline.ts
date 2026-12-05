@@ -19905,7 +19905,7 @@ async function waitForReviewer(s: Services, ep: Episode, msg: string): Promise<b
 }
 
 /**
- * A step that failed only because the month's paid allowance is spent (API_MONTHLY_USD, src/editorial/spendcap.ts)
+ * A step that failed only because the API key's allowance is used up for now (API_CYCLE_USD, src/editorial/spendcap.ts)
  * waits with its tries unspent, at any step and in any lane: no paid call was made, so nothing about the video is at
  * fault. It is tried hourly, and only past ALLOWANCE_WAIT_HOURS (long enough for Max's week and a paused Codex to come
  * back) does it count its tries again. Once a day a note says what is waiting and why.
@@ -19921,7 +19921,7 @@ async function waitForAllowance(s: Services, ep: Episode, msg: string): Promise<
   const now = s.now();
   if (since && now.getTime() - since.getTime() >= ALLOWANCE_WAIT_HOURS * 3_600_000) return false;
   // At "voiced" every try renders again, so it is looked at four times less often.
-  const retryAt = allowanceRetryAt(msg, now, ep.status === "voiced" ? 4 : 1);
+  const retryAt = allowanceRetryAt(msg, now, ep.status === "voiced" ? 4 : 1, ep.id);
   await s.db.query(
     `UPDATE episodes SET next_attempt_at = $2, last_error = $3, updated_at = now() WHERE id = $1 AND status = $4`,
     [ep.id, retryAt, msg.slice(0, 2000), ep.status],
@@ -19952,8 +19952,8 @@ async function allowanceNote(s: Services, msg: string, now: Date): Promise<void>
   );
   const names = waiting.slice(0, 5).map((w) => `"${(w.headline ?? w.id).slice(0, 60)}" (${w.lane}, ${w.status})`);
   const reopens = msg.match(/waiting for allowance until (\d{4}-\d{2}-\d{2})/)?.[1];
-  const why = msg.replace(/^.*?waiting for allowance until \S+?: /s, "").replace(/, so \S+ waits for Max or Codex.*$/s, "");
-  const text = `${waiting.length || 1} video${waiting.length === 1 ? " is" : "s are"} waiting for paid allowance${names.length ? `: ${names.join(", ")}${waiting.length > names.length ? ` and ${waiting.length - names.length} more` : ""}` : ""}. Why: ${why}, and Max and Codex are both unavailable for the step that needs the strongest model (writing, checks or picture scoring). Nothing is lost: they keep their tries, are looked at every hour, and go ahead by themselves when Max or Codex is back${reopens ? `, or when the API allowance reopens on ${reopens}` : ""}.`;
+  const why = msg.replace(/^.*?waiting for allowance until \S+?: /s, "").replace(/,? (?:so|and) \S+ waits (?:for Max|rather).*$/s, "");
+  const text = `${waiting.length || 1} video${waiting.length === 1 ? " is" : "s are"} waiting for paid allowance${names.length ? `: ${names.join(", ")}${waiting.length > names.length ? ` and ${waiting.length - names.length} more` : ""}` : ""}. Why: ${why}. The step needs the strongest model (writing, checks or picture scoring), which never goes to the local model. Nothing is lost: they keep their tries, are looked at again every hour (every four hours at the render step), and go ahead by themselves when Max or Codex is back${reopens && msg.includes("(API_CYCLE_USD") ? `, or when the API allowance reopens on ${reopens}` : ""}.`;
   await logEvent(s.db, null, "note", { text, allowanceDay: day });
   await s.notify({ level: "info", content: `⏳ ${text}` }).catch(() => undefined);
 }

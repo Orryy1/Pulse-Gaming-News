@@ -464,7 +464,7 @@ export interface MaxOptions {
   /** True while Codex refuses everything (its weekly limit): a call with pictures then goes to Max, which can see too. */
   codexOut?: () => boolean;
   /**
-   * True while the API key's allowance is spent (API_MONTHLY_USD, src/editorial/spendcap.ts): a call with pictures then
+   * True while the API key's allowance is spent (API_CYCLE_USD, src/editorial/spendcap.ts): a call with pictures then
    * goes to Max too, since the key below would only make it wait.
    */
   keyCapped?: () => boolean;

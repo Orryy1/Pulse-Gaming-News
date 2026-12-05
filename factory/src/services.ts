@@ -18,7 +18,7 @@ import { createGeminiFallbackLlm } from "./editorial/geminiFallback.ts";
 import { createLocalLlm } from "./editorial/localLlm.ts";
 import { createLocalFirstRouter } from "./editorial/localFirstRouter.ts";
 import { createMaxLlm, reviewerWhileCodexOut, weekReader } from "./editorial/maxplan.ts";
-import { apiFirst, pace, paceLine, spendReader, withSpendCap, type Pace } from "./editorial/spendcap.ts";
+import { apiFirst, pace, paceLine, spendDirFor, spendReader, withSpendCap, type Pace } from "./editorial/spendcap.ts";
 import { codexSubjectLook, setSubjectFallback } from "./assets/scenecheck.ts";
 import { codexSegmentLook, setSegmentLookFallback } from "./assets/localvision.ts";
 import { localVisionDown, onVisionRelayAlert } from "./assets/localvision.ts";
@@ -237,7 +237,12 @@ export function createServices(db: Db, cfg: Config): Services {
   // API_CYCLE_USD (src/editorial/spendcap.ts): the key's credit spread over its cycle. Today's allowance is what is left
   // divided by the days left; writers, fact checks and picture scorers use it first (apiFirst, above Max), then Max, then
   // wait; simple work goes to the free fallback first, the key only as a last resort. Unreadable spend counts as spent.
-  const spentOnKey = spendReader(cfg.dataDir, cfg.claudeCreditRenewDay);
+  // A missing usage folder is nothing spent only in the live folder (named, or not a sandbox or helper copy); anywhere
+  // else it fails closed, so a helper's sandbox on the PC can never see a full allowance.
+  const spendDir = cfg.apiSpendDir || spendDirFor(cfg.dataDir);
+  const spentOnKey = spendReader(spendDir, cfg.claudeCreditRenewDay, {
+    live: Boolean(cfg.apiSpendDir) || !/[\\/](?:smoke|scratch)[\\/]/i.test(spendDir),
+  });
   const pacer = { cycleUsd: cfg.apiCycleUsd, reserveUsd: cfg.apiReserveUsd, renewDay: cfg.claudeCreditRenewDay };
   let pacedDay = "";
   let cappedDay = "";
@@ -383,7 +388,7 @@ export function createServices(db: Db, cfg: Config): Services {
     codexSites: cfg.codexCalls,
     codexOut: () => governor.codex.isOpen(),
     forCodexSites: cfg.maxForCodexSites,
-    // The key's allowance spent (API_MONTHLY_USD): pictures go to Max too, rather than waiting on the key.
+    // The key's allowance used up (API_CYCLE_USD): pictures go to Max too, rather than waiting on the key.
     keyCapped: () => claude.capped?.() ?? false,
     bin: cfg.claudeBin,
     tmpRoot: path.join(cfg.dataDir, "tmp", "max"),
@@ -397,9 +402,11 @@ export function createServices(db: Db, cfg: Config): Services {
       text: `Claude now answers through the Max plan first (CLAUDE_VIA_MAX), paused at ${cfg.maxWeekCapPercent}% of the week; then ${routed !== claude ? "Codex, then " : ""}the API key.`,
     }).catch(() => undefined);
   // Codex's answers get the same treatment as Claude's: delivery tags out of every field, kept for the voice only.
-  // Top-tier text work spends today's API allowance before Max (unused credit is wasted); Max's own fallback to the key
-  // meets the same pacer, so nothing overspends.
-  const cloudLlm = withVoiceTags(apiFirst(maxed, claude, { enabled: cfg.apiCycleUsd > 0 }));
+  // While Codex is out, top-tier text work spends today's API allowance before Max (unused credit is wasted); with Codex
+  // available its steps go to Codex first as before. Max's own fallback to the key meets the same pacer.
+  const cloudLlm = withVoiceTags(
+    apiFirst(maxed, claude, { enabled: cfg.apiCycleUsd > 0, when: () => !codexHere || governor.codex.isOpen() }),
+  );
   // LOCAL_FIRST_ROUTING (src/editorial/localFirstRouter.ts): routes zero-quality-loss mechanical,
   // shot-mapping, translation, reply & overflow QA sites directly to the PC's RTX 4090 Ollama models
   // (qwen3.6:27b / qwen3-vl:30b / qwen3-vl:8b) with GPU-guard safety and WeeklyQuotaPacer balancing.

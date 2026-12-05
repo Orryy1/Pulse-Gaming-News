@@ -27,7 +27,7 @@ export function shortNarratorWaitHours(lane: string, setting: number): number {
 
 /** What each provider says when it has no voice to give, before anything is bought or rendered. */
 const UNAVAILABLE =
-  /^(?:ElevenLabs is not configured|ElevenLabs has -?\d+ characters left this month|ElevenLabs balance unknown\b.*|local voice server is not running at \S+(?: \(its start script only runs on Windows\))?|local voice server did not become ready within \d+ minutes)$/;
+  /^(?:ElevenLabs is not configured|ElevenLabs has -?\d+ characters left this month|ElevenLabs balance unknown\b.*|ElevenLabs keeps \d+ characters for the Shorts until its reset \(-?\d+ left\), so a long video waits for the local voice|local voice server is not running at \S+(?: \(its start script only runs on Windows\))?|local voice server did not become ready within \d+ minutes)$/;
 
 /**
  * The backup voice going away partway costs nothing but time, and its finished takes are kept (src/voice/local.ts), so

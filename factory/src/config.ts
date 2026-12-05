@@ -720,6 +720,8 @@ export interface Config {
   /** ElevenLabs: the plan's monthly credits (Pro: 500,000); unused credits above two months' worth are lost at the reset. */
   elevenLabsMonthlyCredits: number;
   elevenLabsReserve: number; // credits never spent, a cushion against overage
+  /** ELEVENLABS_SHORTS_DAILY_CHARS (0 = off): characters kept for each day's Shorts until the reset; long jobs use the rest. */
+  elevenLabsShortsDailyChars?: number;
   /** ELEVENLABS_BALANCE_STALE_HOURS: how old a balance kept on disk may be and still stand in when the check goes unanswered (0: never). */
   elevenLabsBalanceStaleHours: number;
   surplusDocDays: string[]; // extra documentary days while credits would otherwise be lost
@@ -2502,6 +2504,7 @@ export function loadConfig(): Config {
     docEnabled: bool("DOC_ENABLED", true),
     elevenLabsMonthlyCredits: int("ELEVENLABS_MONTHLY_CREDITS", 500_000),
     elevenLabsReserve: int("ELEVENLABS_RESERVE", 10_000),
+    elevenLabsShortsDailyChars: Math.max(0, int("ELEVENLABS_SHORTS_DAILY_CHARS", 0)),
     elevenLabsBalanceStaleHours: int("ELEVENLABS_BALANCE_STALE_HOURS", 12),
     surplusDocDays: str("SURPLUS_DOC_DAYS", "tue,thu,sat")
       .toLowerCase()

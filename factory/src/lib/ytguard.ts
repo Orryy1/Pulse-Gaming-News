@@ -890,7 +890,8 @@ export function cookiesUsable(state: GuardState, fileMtimeMs: number, now: numbe
 export class YtPausedError extends Error {
   constructor(
     readonly reason: HoldReason,
-    until?: number,
+    /** When the pause or hold is due to end, when known (callers that retry later wait until then, not hourly). */
+    readonly until?: number,
     readonly lane: Lane = "anon",
   ) {
     const signed = lane === "signed";

@@ -341,6 +341,16 @@ let fetching = false;
 const retryAt = new Map<string, number>();
 export const PIN_RETRY_MS = 3_600_000;
 
+/**
+ * When a failed pin is tried again (pure): after an hour, or when the guard said its pause ends (paused or recently
+ * failed calls carry `until`), whichever is later, at most two days on.
+ */
+export function pinRetryAt(err: unknown, now: number): number {
+  const until = Number((err as { until?: unknown } | undefined)?.until);
+  const at = (isYtPaused(err) || isYtRecentFailure(err)) && Number.isFinite(until) ? until + 60_000 : 0;
+  return Math.min(Math.max(now + PIN_RETRY_MS, at), now + 2 * 24 * 3_600_000);
+}
+
 /** One missing clip a tick for the chains that could be made; never blocks the tick, never two at once. */
 export async function prepareCallbackClips(
   s: Pick<Services, "cfg" | "db">,
@@ -360,9 +370,16 @@ export async function prepareCallbackClips(
       retryAt.delete(pinKey(pin));
       log("info", "callback clip fetched", { clip: pinKey(pin), file });
     } catch (err) {
-      retryAt.set(pinKey(pin), now + PIN_RETRY_MS);
+      retryAt.set(pinKey(pin), pinRetryAt(err, now));
+      // A kept whole copy of the video (YT_WHOLE_VIDEO, src/lib/ytwhole.ts) was tried first and needs no request; this
+      // pin's video is not on disk, so it is asked for again once the pause ends (not every hour), and the chains whose
+      // clips are all on disk go ahead meanwhile.
       if (isYtPaused(err) || isYtRecentFailure(err))
-        log("info", "callback clip waits for YouTube", { clip: pinKey(pin), error: errorMessage(err) });
+        log("info", "callback clip waits for YouTube", {
+          clip: pinKey(pin),
+          error: errorMessage(err),
+          retryAt: new Date(retryAt.get(pinKey(pin))!).toISOString(),
+        });
       else log("warn", "callback clip fetch failed", { clip: pinKey(pin), error: errorMessage(err) });
     }
   } catch (err) {

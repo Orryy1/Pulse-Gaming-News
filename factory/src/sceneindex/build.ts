@@ -11,6 +11,7 @@
 import { execFile } from "node:child_process";
 import { guardActive, guardedYt, isYtPaused, ytGuard } from "../lib/ytguard.ts";
 import { signedInArgs } from "../lib/ytsignin.ts";
+import { noteVideoDuration, viaWholeVideo } from "../lib/ytwhole.ts";
 import { promisify } from "node:util";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -102,7 +103,9 @@ export async function fetcherRun(
   // A build with cookies never goes anonymous (26 Nov 2026): cookies it cannot use now mean no call at all.
   if (s.cookiesFile && !signed.length)
     throw new Error("scene index: the download account's cookies cannot be used now; nothing is fetched anonymously");
-  return run(s.ytdlp, [...signed, ...args], o);
+  // YT_WHOLE_VIDEO: a section comes from a kept whole copy, or one request fetches the whole video (src/lib/ytwhole.ts).
+  const go = (a: string[], timeout = o.timeout) => run(s.ytdlp, a, { ...o, timeout });
+  return viaWholeVideo(s.ytdlp, [...signed, ...args], { section: (a) => go(a), whole: (a, timeoutMs) => go(a, timeoutMs) });
 }
 
 /** False for an upload YouTube age-gated anonymously while the fetcher cannot sign in: no call is wasted on it. */
@@ -694,6 +697,7 @@ export function frameSource(
       close: async () => undefined,
     };
   let current: { from: number; file: string } | undefined;
+  noteVideoDuration(index.source.videoId, index.source.duration);
   return {
     grab: async (times, tag) => {
       const out: string[] = [];

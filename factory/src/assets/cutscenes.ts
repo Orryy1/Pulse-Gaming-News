@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { runCapped } from "../lib/child.ts";
 import { isYtPaused } from "../lib/ytguard.ts";
 import { downloadSectionRetrying, streamRefused } from "../lib/ytsection.ts";
+import { isWholeCached, noteVideoDuration } from "../lib/ytwhole.ts";
 import { FFMPEG, YTDLP_TEXT } from "../lib/bin.ts";
 import { errorMessage, log } from "../lib/util.ts";
 import { namesOtherEntry, titleNamesGame } from "../sceneindex/gamenames.ts";
@@ -178,7 +179,7 @@ const EDITIONS =
 export function pickCutsceneUpload(
   candidates: CutsceneUpload[],
   gameTitle: string,
-  opts: { recentRelease?: boolean; sceneKeyword?: string } = {},
+  opts: { recentRelease?: boolean; sceneKeyword?: string; cached?: (videoId: string) => boolean } = {},
 ): CutsceneUpload | undefined {
   const game = titleWords(gameTitle);
   if (!game) return undefined;
@@ -189,6 +190,11 @@ export function pickCutsceneUpload(
   const edition = (item: CutsceneUpload) =>
     EDITIONS.test(titleWords(item.title));
   const cutsceneWords = /\b(cut\s*scenes?|movies?)\b/i;
+  const kept = new Map<string, boolean>();
+  const cached = (id: string) => {
+    if (!kept.has(id)) kept.set(id, (opts.cached ?? isWholeCached)(id));
+    return kept.get(id)!;
+  };
   return candidates
     .filter((item) => {
       if (
@@ -224,6 +230,8 @@ export function pickCutsceneUpload(
           Number(cutsceneWords.test(a.title)) ||
         Number(b.duration >= 1200) - Number(a.duration >= 1200) ||
         Number((b.height ?? 0) >= 1080) - Number((a.height ?? 0) >= 1080) ||
+        // YT_WHOLE_VIDEO: of two equally fitting uploads, one the library already keeps costs no YouTube request.
+        Number(cached(b.videoId)) - Number(cached(a.videoId)) ||
         (b.viewCount ?? 0) - (a.viewCount ?? 0) ||
         b.duration - a.duration,
     )[0];
@@ -756,6 +764,8 @@ async function downloadSection(
   hear = false,
 ): Promise<SpeechSpan[] | undefined> {
   const downloaded = `${file}.download.mp4`;
+  // An upload longer than YT_WHOLE_MAX_MINUTES keeps its section downloads (src/lib/ytwhole.ts).
+  noteVideoDuration(upload.videoId, upload.duration);
   try {
     // A 403 on the stream link is tried again with fresh formats, then another format (src/lib/ytsection.ts).
     await downloadSectionRetrying(

@@ -126,6 +126,85 @@ const Framed: React.FC<{
   </div>
 );
 
+/** The height of a picture-in-picture group's row (before the long video's scale). */
+export const PIP_ROW = 170;
+
+/** Each part's width in a picture-in-picture group's row, at PIP_ROW high (pure). */
+export function pipWidths(pictures: MentionPicture[]): number[] {
+  return pictures.map((p) => {
+    const a = p.aspect ?? (p.role === "box" ? 0.75 : 1.6);
+    if (p.role === "box") return Math.round(PIP_ROW * Math.min(1, Math.max(0.6, a)));
+    if (p.role === "logo") return Math.round(Math.min(260, Math.max(150, (PIP_ROW - 36) * Math.min(4, a) + 36)));
+    return Math.round(Math.min(320, Math.max(170, PIP_ROW * Math.min(2.4, a) + (p.cutout ? 0 : 20))));
+  });
+}
+
+/**
+ * A picture-in-picture group (LONG_PIP): the hardware itself (a cutout, or whole on a clean light card), its logo on a
+ * light card and a game's box art in the accent frame, popping in one after another, one name strip under the row.
+ */
+const PipGroup: React.FC<{
+  m: MentionInset;
+  accent: string;
+  pop: (k: number) => number;
+}> = ({ m, accent, pop }) => {
+  const pics = m.pictures.slice(0, 3);
+  const widths = pipWidths(pics);
+  const gap = 14;
+  const rowWidth = widths.reduce((a, b) => a + b, 0) + gap * Math.max(0, pics.length - 1);
+  const credit = pics.find((p) => p.credit)?.credit;
+  const enter = (k: number) => ({
+    opacity: Math.min(1, pop(k * 1.2) * 1.4),
+    transform: `translateY(${(1 - pop(k * 1.2)) * 26}px) scale(${0.92 + 0.08 * pop(k * 1.2)})`,
+  });
+  const card = (k: number, p: MentionPicture, w: number) => {
+    if (p.role === "box")
+      return (
+        <div key={k} style={enter(k)}>
+          <Framed src={p.src} width={w} height={PIP_ROW} accent={accent} />
+        </div>
+      );
+    if (p.cutout)
+      return (
+        <div key={k} style={{ ...enter(k), width: w, height: PIP_ROW }}>
+          <Img
+            src={p.src}
+            style={{ width: "100%", height: "100%", objectFit: "contain", filter: "drop-shadow(0 18px 30px rgba(0,0,0,0.65))" }}
+          />
+        </div>
+      );
+    const pad = p.role === "logo" ? 18 : 10;
+    return (
+      <div
+        key={k}
+        style={{
+          ...enter(k),
+          width: w,
+          height: PIP_ROW,
+          padding: pad,
+          boxSizing: "border-box",
+          borderRadius: 22,
+          background: "rgba(245,245,242,0.97)",
+          border: `5px solid ${p.role === "logo" ? accent : "rgba(245,245,242,0.97)"}`,
+          boxShadow: SHADOW,
+        }}
+      >
+        <Img src={p.src} style={{ width: "100%", height: "100%", objectFit: "contain" }} />
+      </div>
+    );
+  };
+  return (
+    <div style={{ width: rowWidth }}>
+      <div style={{ display: "flex", gap, alignItems: "flex-end" }}>
+        {pics.map((p, k) => card(k, p, widths[k]!))}
+      </div>
+      <div style={enter(pics.length)}>
+        <NameStrip p={{ src: "", label: m.label ?? pics[0]?.label ?? "", ...(credit ? { credit } : {}) }} width={rowWidth} />
+      </div>
+    </div>
+  );
+};
+
 /** What one inset draws, at the Short's sizes (the long video scales the whole block). */
 const Body: React.FC<{
   m: MentionInset;
@@ -161,6 +240,7 @@ const Body: React.FC<{
       </div>
     );
   }
+  if (m.kind === "hardware") return <PipGroup m={m} accent={accent} pop={pop} />;
   if (m.kind === "inworld") {
     // The in-game thing itself: its logo or sign on a light card, or the frame that shows it, named and credited.
     const p = m.pictures[0]!;

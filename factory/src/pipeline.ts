@@ -1077,6 +1077,7 @@ import {
   restoredAssets,
 } from "./premakerefresh.ts";
 import { mentionCap, mentionSlots, type MentionKind, type MentionLayout, type MentionInset, type MentionSlot } from "./render/mentions.ts";
+import { pipCreditLine } from "./assets/pip.ts";
 import { comparedGames, hardwareStory, isHardwareAsset } from "./assets/linevisuals.ts";
 import { libraryRoot, recordUsage } from "./assets/gamelib.ts";
 import { askExperiments } from "./streamasks/job.ts";
@@ -12384,8 +12385,14 @@ async function gatherPeople(
   return out;
 }
 
-/** MENTION_*: the mention kinds switched on (src/render/mentions.ts), in a fixed order. */
-export function mentionKinds(cfg: Pick<Config, "mentionGames" | "mentionLogos" | "mentionCharacters" | "mentionRealPlaces" | "mentionPlatforms" | "mentionReceipts" | "mentionOutlets" | "mentionInworld">): MentionKind[] {
+/**
+ * MENTION_*: the mention kinds switched on (src/render/mentions.ts), in a fixed order. A long video adds LONG_PIP's
+ * picture-in-picture groups (src/assets/pip.ts); a Short never shows them.
+ */
+export function mentionKinds(
+  cfg: Pick<Config, "mentionGames" | "mentionLogos" | "mentionCharacters" | "mentionRealPlaces" | "mentionPlatforms" | "mentionReceipts" | "mentionOutlets" | "mentionInworld"> & { longPip?: boolean },
+  layout: MentionLayout = "short",
+): MentionKind[] {
   const on: Array<[MentionKind, boolean]> = [
     ["game", cfg.mentionGames],
     ["logo", cfg.mentionLogos],
@@ -12395,6 +12402,7 @@ export function mentionKinds(cfg: Pick<Config, "mentionGames" | "mentionLogos" |
     ["receipt", cfg.mentionReceipts],
     ["outlet", cfg.mentionOutlets],
     ["inworld", cfg.mentionInworld],
+    ["hardware", layout === "long" && !!cfg.longPip],
   ];
   return on.filter(([, v]) => v).map(([k]) => k);
 }
@@ -12451,7 +12459,7 @@ export function mentionPlacement(
   /** Frames something else always holds (a Short's hook headline): never entered. */
   taken: Array<{ from: number; to: number }> = [],
 ): { insets: MentionInset[]; slots: MentionSlot[]; max: number } {
-  const kinds = new Set(mentionKinds(cfg));
+  const kinds = new Set(mentionKinds(cfg, layout));
   const max = mentionCap(layout, cfg.mentionMaxPerShort, plan.totalFrames / plan.fps);
   if (!kinds.size || !max) return { insets: [], slots: [], max };
   const insets = mentionsOnWords(found?.items ?? [], words, { kinds });
@@ -15601,7 +15609,7 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
   // MENTION_* (src/assets/mentions.ts): the mention insets' pictures, found once for the kinds switched on, from what
   // the narration actually says; the composition fits them around its own sentence graphics (Long.tsx).
   {
-    const kinds = mentionKinds(s.cfg);
+    const kinds = mentionKinds(s.cfg, "long");
     if (kinds.length && s.findMentions && !mentionsCover(assets.mentions, kinds)) {
       const input = mentionInputOf({ dir, kinds, script: script as never, story: ep.story_json as never, assets: assets as never });
       input.spoken = words.map((w) => w.text).join(" ");
@@ -18890,6 +18898,18 @@ export function videoMetadata(
       footage,
     ],
     [
+      // LONG_PIP: the picture-in-picture photos' authors, licences and pages, the logos' and box art's sources, for the
+      // groups the narration actually names. In the tail, which the length cut never takes.
+      long && ep.assets_json?.mentions?.kinds.includes("hardware")
+        ? (() => {
+            const items = ep.assets_json.mentions.items.filter((i) => i.kind === "hardware");
+            const said = new Set(
+              mentionsOnWords(items, ep.assets_json.words ?? [], { kinds: new Set(["hardware"]) }).map((m) => m.key),
+            );
+            const line = pipCreditLine(items.filter((i) => said.has(i.key)));
+            return line ? `\n${line}` : "";
+          })()
+        : "",
       pack
         ? `\n${disclosureLine(script)}\n${sourcesLine(pack.siteBase, ep.id)}`
         : script.gameplay?.direct

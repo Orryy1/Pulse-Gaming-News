@@ -38,6 +38,7 @@ import {
   phraseTokens,
   placePairAt,
   platformRuns,
+  mentionToken,
   type MentionInset,
   type MentionKind,
   type MentionPicture,
@@ -62,6 +63,12 @@ export interface MentionPictureFile {
   pageUrl?: string;
   /** A logo or sign drawn whole on a light card (an in-game logo from a wiki). */
   logo?: boolean;
+  /** A picture-in-picture group's part (src/assets/pip.ts): the hardware photo, its logo or a game's box art. */
+  role?: "photo" | "logo" | "box";
+  /** A photo with a transparent background, drawn as a cutout. */
+  cutout?: boolean;
+  /** The photo's author as the credit names them ("Evan-Amos"). */
+  author?: string;
 }
 
 /** One thing a video may show an inset for, before it is placed on the words. */
@@ -73,6 +80,12 @@ export interface MentionAsset {
   pictures: MentionPictureFile[];
   /** The video's own game: a partner in a comparison, never an inset of its own. */
   mainGame?: boolean;
+  /** A picture-in-picture group's name strip ("Sega Dreamcast"). */
+  label?: string;
+  /** Aliases that are everyday words ("Steam", "Gearbox"): never counted where they open a sentence. */
+  strictStart?: string[];
+  /** A name that may carry a version number after it ("Unreal Engine 5"). */
+  versioned?: boolean;
   /** A real place and its game version: both must be said together. */
   pair?: { game: string[]; real: string[] };
   /** A receipt: the outlet, the article date (ISO) and the outlet that carried it. */
@@ -643,6 +656,49 @@ function saidAsName(words: Word[], at: number): boolean {
   return !!w && /^[("“‘']*[A-Z0-9]/.test(w.text);
 }
 
+const ENDS_CLAUSE = /[,.;:!?]["”’)]?$/;
+const ENDS_SENTENCE = /[.!?]["”’)]?$/;
+const CAP = /^[("“‘']*[A-Z0-9]/;
+
+/**
+ * Whether a picture-in-picture name is really said at this word (pure): one of its aliases, word by word, each word
+ * written as the alias writes it (a capital or a digit where the alias has one: "Xbox one year later" is not the Xbox
+ * One, "id Tech" keeps its small "id"), with no comma or full stop inside it ("PlayStation, one of" is no PS1); not the
+ * start of a longer name ("Steam Deck", "Nintendo Switch 2"), though an engine may carry its version ("Unreal Engine
+ * 5"); and an everyday word (strictStart: "Steam", "Gearbox") never counts where it opens a sentence, where any word
+ * has a capital. A name the aligner split or joined differently falls back to a capital on its first word.
+ */
+export function hardwareSaid(
+  words: Word[],
+  at: number,
+  it: Pick<MentionAsset, "aliases" | "strictStart" | "versioned">,
+): boolean {
+  const i = words.findIndex((x) => Math.abs(x.start - at) < 0.001);
+  if (i < 0) return false;
+  const aliases = [...it.aliases].sort((a, b) => b.split(/\s+/).length - a.split(/\s+/).length);
+  for (const alias of aliases) {
+    const aw = alias.split(/\s+/).filter(Boolean);
+    const span = words.slice(i, i + aw.length);
+    if (span.length !== aw.length || !aw.every((a, j) => mentionToken(a) === mentionToken(span[j]!.text))) continue;
+    if (!aw.every((a, j) => !CAP.test(a) || CAP.test(span[j]!.text))) return false;
+    if (span.slice(0, -1).some((w) => ENDS_CLAUSE.test(w.text))) return false;
+    const opensSentence = i === 0 || ENDS_SENTENCE.test(words[i - 1]!.text);
+    if (aw.length === 1 && opensSentence && (it.strictStart ?? []).includes(alias)) return false;
+    const next = words[i + aw.length];
+    if (next && !ENDS_CLAUSE.test(span[span.length - 1]!.text)) {
+      const n = next.text.replace(/^[("“‘']+/, "");
+      // "the Dreamcast I loved": the narrator's "I" is no part of a longer name.
+      if (/^[A-Z]/.test(n) && !/^I(['’][a-z]+)?[,.;:!?]?$/.test(n)) return false;
+      if (/^[0-9]/.test(n) && !it.versioned) return false;
+    }
+    return true;
+  }
+  // The aligner wrote the name another way ("PS 5" for "PS5"): a capital on its first word, not a longer name, and an
+  // everyday name still never at the start of a sentence ("Steam-powered trains").
+  if ((it.strictStart ?? []).length && (i === 0 || ENDS_SENTENCE.test(words[i - 1]!.text))) return false;
+  return CAP.test(words[i]!.text) && !namesSomethingElse(words, at, it.aliases, !it.versioned);
+}
+
 // ---- Placing on the words (pure) --------------------------------------------------------------------------------
 
 type Word = { text: string; start: number; end?: number };
@@ -668,6 +724,8 @@ export function namesSomethingElse(
   words: Word[],
   at: number,
   aliases: string[],
+  /** A model number counts too ("Switch 2", "Xbox 360"): for hardware names. */
+  digits = false,
 ): boolean {
   const i = words.findIndex((w) => Math.abs(w.start - at) < 0.001);
   if (i < 0) return false;
@@ -678,7 +736,7 @@ export function namesSomethingElse(
   const last = words[i + Math.max(1, n) - 1];
   const next = words[i + Math.max(1, n)];
   if (!last || !next || /[.!?,;:]["”’)]?$/.test(last.text)) return false;
-  return /^[A-Z]/.test(next.text.replace(/^[("“‘']+/, ""));
+  return (digits ? /^[A-Z0-9]/ : /^[A-Z]/).test(next.text.replace(/^[("“‘']+/, ""));
 }
 
 const pic = (p: MentionPictureFile): MentionPicture => ({
@@ -688,6 +746,8 @@ const pic = (p: MentionPictureFile): MentionPicture => ({
   ...(p.credit ? { credit: p.credit } : {}),
   ...(p.aspect ? { aspect: p.aspect } : {}),
   ...(p.logo ? { logo: true } : {}),
+  ...(p.role ? { role: p.role } : {}),
+  ...(p.cutout ? { cutout: true } : {}),
 });
 
 /**
@@ -703,6 +763,9 @@ export function mentionsOnWords(
 ): MentionInset[] {
   const out: MentionInset[] = [];
   const main = items.find((i) => i.mainGame && i.kind === "game");
+  // A spoken list of platforms ("on PC, PS5 and Xbox Series X") is the platform row's, never one console's group.
+  const lists = o.kinds.has("hardware") ? platformRuns(words) : [];
+  const inPlatformList = (at: number) => lists.some((r) => at >= r.at - 0.5 && at <= r.at + 4);
   for (const it of items) {
     if (it.mainGame || !o.kinds.has(it.kind)) continue;
     if (it.kind === "receipt") {
@@ -740,11 +803,20 @@ export function mentionsOnWords(
     const times = [
       ...new Set(it.aliases.flatMap((a) => phraseTimes(words, a))),
     ].sort((a, b) => a - b);
+    // "Nintendo Switch 2" also holds "Switch 2" a word later: one saying, at its first word (counted after the checks,
+    // so a rejected "Steam Deck" never hides the real "Steam" after it).
+    let lastHardware = -Infinity;
     for (const at of times) {
       // A logo only on the company's own name: "Rockstar North", "EA Sports", "Microsoft Flight Simulator" and
       // "Nintendo Switch" name something else (the next word is a capitalised part of another name).
       if ((it.kind === "logo" || it.kind === "outlet") && namesSomethingElse(words, at, it.aliases))
         continue;
+      // A picture-in-picture group only on the thing's own whole name, said as a name: "Steam Deck" is not Steam,
+      // "Nintendo Switch 2" is not the Switch, and "steam" is no storefront.
+      if (it.kind === "hardware") {
+        if (at - lastHardware < 1.5 || !hardwareSaid(words, at, it) || inPlatformList(at)) continue;
+        lastHardware = at;
+      }
       // An outlet or an in-game name only where it is said as a name: "Edge", never "the edge".
       if ((it.kind === "outlet" || it.kind === "inworld") && !saidAsName(words, at)) continue;
       let pictures = it.pictures.map(pic);
@@ -765,7 +837,7 @@ export function mentionsOnWords(
             : [...pictures, ...mine];
         pictures = pictures.slice(0, 2);
       }
-      out.push({ kind: it.kind, key: it.key, at, pictures });
+      out.push({ kind: it.kind, key: it.key, at, pictures, ...(it.kind === "hardware" && it.label ? { label: it.label } : {}) });
     }
   }
   if (o.kinds.has("platform"))
@@ -798,6 +870,8 @@ export interface MentionDeps {
   cacheDir?: string;
   /** MENTION_INWORLD's sources (src/assets/inworld.ts): our frames, the library, the text reader. */
   inworld?: InworldDeps;
+  /** LONG_PIP's groups (src/assets/pip.ts findPip): hardware, engines, storefronts and studios the narration names. */
+  pip?: (input: { dir: string; spoken: string }) => Promise<MentionAsset[]>;
 }
 
 export interface MentionInput {
@@ -1405,6 +1479,14 @@ export async function findMentions(
           ],
         });
       }
+    });
+
+  if (kinds.has("hardware") && deps.pip)
+    await tryKind("hardware", async () => {
+      // A company the logo kind already answers for keeps its own chip.
+      const logoKeys = new Set(out.filter((i) => i.kind === "logo").flatMap((i) => i.aliases.map((a) => a.toLowerCase())));
+      for (const g of await deps.pip!({ dir, spoken: input.spoken }))
+        if (!g.aliases.some((a) => logoKeys.has(a.toLowerCase()))) out.push(g);
     });
 
   if (kinds.has("receipt"))

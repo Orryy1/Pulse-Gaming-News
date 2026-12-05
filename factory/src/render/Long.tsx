@@ -251,7 +251,7 @@ import {
 import { planSketchShots, type SketchDecision } from "./sketchplan.ts";
 import { DisplayShot, PhotoShot } from "./components/PhotoShot.tsx";
 import { MentionInsetView } from "./components/MentionInsets.tsx";
-import { mentionSlots, type MentionInset } from "./mentions.ts";
+import { mentionSlots, pipStandIns, PIP_WEAK_GRAPHICS, type MentionInset, type MentionSlot } from "./mentions.ts";
 import {
   planPhotoShots,
   type DisplayDecision,
@@ -3796,41 +3796,81 @@ export const Long: React.FC<LongProps> = (props) => {
   packRef.current = packFor;
   // MENTION_* (src/render/mentions.ts): a long video's insets go only where the frame is otherwise the footage's: inside
   // a sentence that draws nothing of its own (no graphic, kinetic caption, name tag, pop-in picture or filler shot),
-  // never over a quote, a chapter card, a breather or the opening. One at a time, larger, top right.
-  const mentionsPlaced = useMemo(() => {
-    if (!props.mentions?.length) return [];
+  // never over a quote, a chapter card, a breather, the opening, a 3D clip or any sentence's own card while it is up.
+  // One at a time, larger, top right. LONG_PIP's picture-in-picture groups may also take a weak sentence (a list or
+  // milestone card or a kinetic caption): that sentence's own card is left out only where a group is placed
+  // (pipStandIns), and its timing stays as if it drew it, so the line before still gives way on time.
+  const { mentionsPlaced, pipBlanked } = useMemo(() => {
+    if (!props.mentions?.length) return { mentionsPlaced: [] as MentionSlot[], pipBlanked: new Set<number>() };
     const free: Array<[number, number]> = [];
+    const weak: Array<[number, number]> = [];
+    const lines: Array<{ k: number; from: number; to: number; weak: boolean }> = [];
+    const busySpans: Array<{ from: number; to: number; weak: boolean }> = [];
     windows.forEach((w, k) => {
       const raw = props.moments?.[w.entry]?.[w.moment];
-      if (!raw || fillerShots.has(`${w.entry}:${w.moment}`)) return;
+      const key = `${w.entry}:${w.moment}`;
+      if (!raw || fillerShots.has(key) || blenderMoments.has(key)) return;
+      const pictured = props.images.some((im) => im.beatIndex === w.entry && im.moment === w.moment);
       const busy =
         (usefulGraphic(raw.graphic) && raw.graphic.kind !== "none") ||
         !!raw.emphasis?.trim() ||
         !!raw.person?.trim() ||
-        props.images.some((im) => im.beatIndex === w.entry && im.moment === w.moment);
-      if (busy) return;
+        pictured;
       const s = spanOf(k);
-      free.push([s.from, s.from + s.len]);
+      const span: [number, number] = [s.from, s.from + s.len];
+      if (!busy) {
+        free.push(span);
+        lines.push({ k, from: span[0], to: span[1], weak: false });
+        return;
+      }
+      // A pack-styled card fills the frame (an explainer), so it is never weak, whatever its kind.
+      const isWeak =
+        !raw.person?.trim() && !pictured && !packFor.has(k) && PIP_WEAK_GRAPHICS.has(raw.graphic?.kind ?? "none");
+      if (isWeak) {
+        weak.push(span);
+        lines.push({ k, from: span[0], to: span[1], weak: true });
+      }
+      busySpans.push({ from: span[0], to: span[1], weak: isWeak });
     });
-    // Everything else is taken: the complement of the free sentences, and the quotes.
-    const taken: Array<{ from: number; to: number }> = [];
-    let at = Math.max(150, 0);
-    for (const [a, z] of free.sort((x, y) => x[0] - y[0])) {
-      if (a > at) taken.push({ from: at, to: a });
-      at = Math.max(at, z);
-    }
-    taken.unshift({ from: 0, to: 150 });
-    taken.push({ from: at, to: durationInFrames });
-    for (const q of quoteSpans) taken.push({ from: q.from, to: q.from + q.frames });
-    return mentionSlots(props.mentions, {
+    // Everything else is taken: the complement of the free sentences (for a group, of the free and weak ones).
+    const complement = (open: Array<[number, number]>) => {
+      const out: Array<{ from: number; to: number }> = [{ from: 0, to: 150 }];
+      let at = 150;
+      for (const [a, z] of [...open].sort((x, y) => x[0] - y[0])) {
+        if (a > at) out.push({ from: at, to: a });
+        at = Math.max(at, z);
+      }
+      out.push({ from: at, to: durationInFrames });
+      return out;
+    };
+    const shared: Array<{ from: number; to: number }> = [];
+    for (const q of quoteSpans) shared.push({ from: q.from, to: q.from + q.frames });
+    // Never over an entry's rank card or a chapter card while it is up at full size (the 4 Dec 2026 idea: pop-ins
+    // off the rank card), a breather, a chapter's opening montage, a 3D clip or a filler shot.
+    for (const [a, z] of fullCards) shared.push({ from: a, to: z });
+    for (const b of breakFrames) shared.push({ from: b.from - 20, to: b.to + 30 });
+    for (const o of openings) shared.push({ from: o.from - 10, to: o.from + montageFrames(o.items.length) + 30 });
+    for (const c of blenderPlaced) shared.push({ from: c.from, to: c.from + c.len });
+    for (const sh of fillerShots.values()) shared.push({ from: sh.start, to: sh.end });
+    // A sentence's own card runs on past its sentence while it is read: its whole span is taken.
+    const taken = [...complement(free), ...shared, ...busySpans.map(({ from, to }) => ({ from, to }))];
+    const takenHardware = [
+      ...complement([...free, ...weak]),
+      ...shared,
+      ...busySpans.filter((b) => !b.weak).map(({ from, to }) => ({ from, to })),
+    ];
+    const slots = mentionSlots(props.mentions, {
       fps,
       totalFrames: durationInFrames,
       max: props.mentionMax ?? 5,
       layout: "long",
       taken: taken.sort((x, y) => x.from - y.from),
+      takenHardware: takenHardware.sort((x, y) => x.from - y.from),
     });
+    const placed = pipStandIns(slots, lines, fps);
+    return { mentionsPlaced: placed.slots, pipBlanked: new Set(placed.blanked) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.mentions, props.mentionMax, windows, props.moments, props.images, packFor, fps, durationInFrames]);
+  }, [props.mentions, props.mentionMax, windows, props.moments, props.images, packFor, fps, durationInFrames, openings, blenderPlaced, fillerShots]);
   // When the corner furniture gives way (src/render/hudyield.ts): the mark and chapter index under every
   // filler shot, the year counter under those and under every sentence graphic that is drawn.
   const hudSpans = useMemo(() => {
@@ -4357,7 +4397,8 @@ export const Long: React.FC<LongProps> = (props) => {
   const soundCands: LongSoundCandidate[] = windows
       .flatMap((w, k): LongSoundCandidate[] => {
         const raw = props.moments?.[w.entry]?.[w.moment];
-        if (!raw) return [];
+        // LONG_PIP: a card a picture-in-picture group stands in for is not drawn, so it plays no cue either.
+        if (!raw || pipBlanked.has(k)) return [];
         // A filler lands with its family's sound as its shot opens (a stamp as the first word hits).
         const fs = fillerShots.get(`${w.entry}:${w.moment}`);
         if (fs && raw.filler) {
@@ -5240,6 +5281,8 @@ export const Long: React.FC<LongProps> = (props) => {
         if (blenderMoments.has(`${w.entry}:${w.moment}`)) return null;
         // The sentence's filler shot is its whole picture: nothing of its own is drawn over it.
         if (fillerShots.has(`${w.entry}:${w.moment}`)) return null;
+        // LONG_PIP: a picture-in-picture group stands in for this weak card (pipStandIns).
+        if (pipBlanked.has(k)) return null;
         // A rank graphic repeats the rank card and a fragment ("SERIES AT") reads as a glitch: both are left out.
         // A graphic with no time to be read before the next one is left out, and a caption that would land on
         // an earlier graphic still on screen is too (src/render/momentspan.ts).

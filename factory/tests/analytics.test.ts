@@ -123,10 +123,17 @@ test("the evening summary lists what went live, TikTok drafts waiting and the ba
   assert.equal(await summaryDue(db, cfg as any, evening), undefined, "only once a day");
 });
 
-test("the weekly poll offers four fresh series (requests and focus first) and its winner steers the ranking", async () => {
+test("the weekly poll offers four fresh series (requests and focus first) and its winner steers the ranking", async (t) => {
   const { pollPlan, recordPollResult, readPoll, pollBlock } = await import("../src/social/poll.ts");
   const db = await testDb();
   const cfg = { ...testConfig(await tmpDir()), focusTopic: "Grand Theft Auto" };
+  // A live POLL_EXCLUDE (the PC's .env) must not steer this test (5 Dec 2026).
+  const pollExclude = process.env.POLL_EXCLUDE;
+  process.env.POLL_EXCLUDE = "";
+  t.after(() => {
+    if (pollExclude === undefined) delete process.env.POLL_EXCLUDE;
+    else process.env.POLL_EXCLUDE = pollExclude;
+  });
   await db.query(`INSERT INTO settings (key, value) VALUES ('audience_requests', $1)`, [JSON.stringify({ at: new Date().toISOString(), requests: [{ name: "Metal Gear Solid", count: 3 }] })]);
   await db.query(`INSERT INTO episodes (id, story_hash, status, story_json, lane, script_json) VALUES ('ep_l', 'l', 'published', '{"headline":"Call of Duty","items":[]}', 'longform', '{"game_title":"Call of Duty"}')`);
   const plan = await pollPlan(db, cfg as any, [{ name: "Call of Duty", source: "franchise seed" }, { name: "Resident Evil", source: "franchise seed" }, { name: "Halo", source: "franchise seed" }, { name: "Zelda", source: "franchise seed" }], new Date());

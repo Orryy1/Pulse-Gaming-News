@@ -806,14 +806,4 @@ export function allFaults(
   return { faults, memory: stuck.memory, thin: disk.thin };
 }
 
-const LIVE_STREAM_FFMPEG =
-  /liveclips[\\/]buffer|rtmps:\/\/a\.rtmps\.youtube\.com\/live2|ttvnw\.net|stream-relay/i;
-
-/** True while the Mac renders: remotion, headless Chrome, or a non-livestream ffmpeg job (pure over the probe's process list). */
-export function rendering(procs: readonly string[]): boolean {
-  return procs.some(
-    (p) =>
-      /remotion|chrome-headless-shell/i.test(p) ||
-      (/ffmpeg/i.test(p) && !LIVE_STREAM_FFMPEG.test(p)),
-  );
-}
+export { rendering } from "./rendering.ts";

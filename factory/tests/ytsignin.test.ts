@@ -410,7 +410,8 @@ test("no other call site signs in: signedInArgs and --cookies appear only where 
   ]);
   // No yt-dlp call of a build goes around fetcherRun: the one `run(s.ytdlp` left is fetcherRun's own.
   assert.equal(build.match(/\brun\(\s*s\.ytdlp/g)?.length, 1);
-  assert.match(build, /return run\(s\.ytdlp, \[\.\.\.signed, \.\.\.args\], o\);/);
+  // Every call of fetcherRun carries the sign-in arguments, a section through the whole-video library too (5 Dec 2026).
+  assert.match(build, /return viaWholeVideo\(s\.ytdlp, \[\.\.\.signed, \.\.\.args\], \{ section: \(a\) => go\(a\), whole: \(a, timeoutMs\) => go\(a, timeoutMs\) \}\);/);
   // The tool sets the cookies file from fetcherCookiesFile only, and the job hands it to every turn.
   const tool = fs.readFileSync(
     path.join(src, "tools", "sceneindex.ts"),

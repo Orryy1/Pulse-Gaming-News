@@ -10,6 +10,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { runCapped } from "../lib/child.ts";
 import { downloadSectionRetrying, streamRefused } from "../lib/ytsection.ts";
+import { noteVideoDuration } from "../lib/ytwhole.ts";
 import { FFMPEG } from "../lib/bin.ts";
 import { errorMessage, log } from "../lib/util.ts";
 import {
@@ -407,6 +408,8 @@ export async function indexedCutsceneClips(
   });
   if (!plan.length) return [];
   const src = o.index.source;
+  // A full movie longer than YT_WHOLE_MAX_MINUTES keeps its section downloads: no request spent on a whole copy.
+  noteVideoDuration(src.videoId, src.duration);
   const url = `https://www.youtube.com/watch?v=${src.videoId}`;
   const assets = path.join(o.episodeDir, "assets");
   await fs.mkdir(assets, { recursive: true });
@@ -703,6 +706,7 @@ export async function proxyPrecheck(
   const proxy = path.join(dataDir, "sceneindex", index.slug || sceneSlug(index.game), index.proxy?.file || "proxy.mp4");
   const here = await fs.stat(proxy).then((s) => s.size > 0).catch(() => false);
   if (!here && !sectionsVia) return undefined;
+  if (!here) noteVideoDuration(index.source.videoId, index.source.duration);
   return async (from, seconds, ask) => {
     const dir = await fs.mkdtemp(path.join(workDir, "scenematch_"));
     try {
@@ -1043,6 +1047,7 @@ export async function indexedSceneStills(
       : (deps.precheck ??
         (await proxyPrecheck(cfg.dataDir, index, o.episodeDir, cfg.archiveSections ? cfg.ytdlpPath : undefined)));
   const src = index.source;
+  noteVideoDuration(src.videoId, src.duration);
   const url = `https://www.youtube.com/watch?v=${src.videoId}`;
   await fs.mkdir(path.join(o.episodeDir, "assets"), { recursive: true });
   const work = await fs.mkdtemp(path.join(o.episodeDir, "scenestill_work_"));

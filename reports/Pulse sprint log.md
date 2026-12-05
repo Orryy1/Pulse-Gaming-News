@@ -75,3 +75,11 @@ Daily record of the 30-day growth sprint (21 Nov to 20 Dec 2026), written by the
 - Check Studio for auto-dubbing in the PC's Brave: NOT DONE. Brave's Studio tab never finished loading (page stuck past 45 s, twice); the built-in browser is signed in to a different channel, not Pulse. Carried to 5 Dec.
 - Carried items checked: Instagram Trial Reels are already on (IG_TRIAL_SHARE=0.5 on the Mac), so that item is closed. CUTDOWNS_ENABLED (still off, default false), gap writer proof, social cut and trending sound: not reached; carried in that order.
 - Fault work (not a sprint item): duplicate Halo Short traced and the same-story guard built (see the fault ledger, 4 Dec).
+
+## Sat 5 Dec (daily review, run at about 09:35-11:00 UK)
+
+- Long-video verdict: DONE. Judged by strand on home-page reach and watch hours (pass mark a third of San Andreas, about 20 hours in 14 days). Documentaries on beloved older games: San Andreas 61 h and 1,517 home-page views (pass); the GTA 6 docs 7 h each. Older-series rankings: Metal Gear 12 h and 793 home-page views in 6 days (on course), Mass Effect 4 h, others 0-2 h. GTA 6 guide lists: "Before You Buy" 2 h, "10 GTA 5 Things" 0 h, the location quiz long videos 0 h (fail). Verdict: keep documentaries and rankings of beloved older series; stop the GTA 6 guide lists in the long slots: GTA_GUIDES=false on the Mac (backup .env.bak-20261205a), live at the next restart (the pending deploy restarts it). Re-judge rankings when Metal Gear and Monster Hunter reach 14 days (13 and 18 Dec).
+- Ocarina retrospective (carried): NOT switched on. Documentaries passed, but the long lane published 1 video in the last 6 days and the release gate is rejecting rankings; a further long strand would compete for the same Mac render time. Carried until the long yield fix proves out.
+- Studio auto-dubbing check (carried): not reached. Carried to Sun 6 Dec with the Facebook step.
+- CUTDOWNS_ENABLED, gap writer proof, social cut, trending sound: not reached; carried in that order.
+- Fault work: see the fault ledger, 5 Dec (QA misreading our own word stamps as trailer lettering, fixed on claude/qa-stamp-texts).

@@ -452,3 +452,10 @@ test("the Mac not answering ends the run quietly (the next run catches up); othe
   };
   assert.equal(await runSync(m.mac, m.c, m.logf, { once: true }), 1);
 });
+
+test("the installer keeps the script copy on D:, which every session sees (an agent's AppData writes are not real)", () => {
+  const cmd = fs.readFileSync(path.resolve("windows/install-ytlibrary-sync.cmd"), "utf8");
+  const dest = /set "DEST=([^"]+)"/.exec(cmd)?.[1] ?? "";
+  assert.match(dest, /^D:/i);
+  assert.ok(!/LOCALAPPDATA%\Pulse/i.test(dest));
+});

@@ -68,6 +68,16 @@ export function isCodexUsageLimit(err: unknown): boolean {
   );
 }
 
+/**
+ * CODEX_PAUSE_UNTIL as epoch ms (pure): only a full time with Z or an offset ("2026-12-10T07:41Z"), so the moment
+ * never depends on the machine's clock zone; anything else is NaN (no pause).
+ */
+export function codexPauseMs(value: string | undefined): number {
+  const v = (value ?? "").trim();
+  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)$/i.test(v)) return NaN;
+  return Date.parse(v);
+}
+
 /** Error thrown cleanly when a non-essential experimental step is shed to protect core slots. */
 export class QuotaShedError extends Error {
   readonly site: string;
@@ -103,6 +113,8 @@ export class ProviderCircuitBreaker {
   private readonly maxHoldMs: number;
   private readonly nowFn: () => number;
   private holdUntil = 0;
+  /** pauseUntil: an owner's pause (CODEX_PAUSE_UNTIL), never cleared by a healthy call or a trip. */
+  private pausedUntil = 0;
   private consecutiveTrips = 0;
   private totalTrips = 0;
   private lastReason: string | null = null;
@@ -124,6 +136,7 @@ export class ProviderCircuitBreaker {
   /** True while the circuit is tripped open (provider must not be called). */
   isOpen(): boolean {
     const now = this.nowFn();
+    if (this.pausedUntil > now) return true;
     if (this.holdUntil > now) return true;
     if (this.holdUntil > 0 && this.holdUntil <= now) {
       this.holdUntil = 0;
@@ -133,7 +146,17 @@ export class ProviderCircuitBreaker {
 
   /** Milliseconds remaining in the open hold, or 0 when closed. */
   remainingMs(): number {
-    return Math.max(0, this.holdUntil - this.nowFn());
+    return Math.max(0, Math.max(this.holdUntil, this.pausedUntil) - this.nowFn());
+  }
+
+  /**
+   * Keeps the provider unused until untilMs whatever its calls do (5 Dec 2026: the owner needed Codex's weekly allowance
+   * kept for his own work). Every call then takes the path an exhausted provider takes. A past time does nothing.
+   */
+  pauseUntil(untilMs: number, reason: string): void {
+    if (!Number.isFinite(untilMs) || untilMs <= this.nowFn()) return;
+    this.pausedUntil = untilMs;
+    this.lastReason = reason.slice(0, 240);
   }
 
   /** Trips the breaker open on a usage-limit refusal. Returns the hold expiry epoch ms. */
@@ -172,7 +195,7 @@ export class ProviderCircuitBreaker {
     const open = this.isOpen();
     return {
       open,
-      until: open ? new Date(this.holdUntil).toISOString() : null,
+      until: open ? new Date(Math.max(this.holdUntil, this.pausedUntil)).toISOString() : null,
       trips: this.totalTrips,
       lastReason: this.lastReason,
     };

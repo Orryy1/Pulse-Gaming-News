@@ -2,6 +2,7 @@
 // Each step reads its inputs from Postgres/disk and writes its outputs before
 // the status moves, so any step can crash and be retried safely.
 
+import { recapBriefLine, recapEligible } from "./discovery/recapbrief.ts";
 import { captureCtr, ctrCaptureDue, type ReachClient } from "./reach.ts";
 import { planKey, runPreRenderGate } from "./qa/preRenderGate.ts";
 import { scorePackagingConcept } from "./packaging/titleFirst.ts";
@@ -4304,7 +4305,7 @@ export async function maybeSelectWeekly(
        WHERE first_seen > $1 AND (has_official OR item_count >= 2) ORDER BY max_score DESC LIMIT 12`,
       [new Date(now.getTime() - 7 * 86_400_000)],
     );
-    const stories = rows.filter((r) => !r.cluster_json?.rumourSignals);
+    const stories = rows.filter(recapEligible);
     if (stories.length >= 5) {
       const topic = {
         candidate_index: 0,
@@ -4314,13 +4315,7 @@ export async function maybeSelectWeekly(
         criterion: "How much each story changes things for players",
         reason: "weekly recap",
       };
-      const brief = stories
-        .slice(0, 10)
-        .map(
-          (r) =>
-            `- ${r.headline} | reported by ${(r.cluster_json?.sources ?? []).slice(0, 3).join(", ") || "outlets"}${r.has_official ? " (official)" : ""} | first seen ${new Date(r.first_seen).toISOString().slice(0, 10)} | ${(r.cluster_json?.items?.[0]?.summary ?? "").slice(0, 220)}`,
-        )
-        .join("\n");
+      const brief = stories.slice(0, 10).map(recapBriefLine).join("\n");
       return make(
         "recap",
         base(`weekly:recap:${today}`, topic.title_idea, "Gaming news"),

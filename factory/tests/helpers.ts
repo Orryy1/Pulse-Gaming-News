@@ -855,6 +855,8 @@ export function testConfig(
     longMovingFirst: false,
     longAccentStillSeconds: 2.5,
     longIndexFirst: false,
+    longLineGames: false,
+    longShowsSaidMin: 0,
     longClipRemainders: false,
     longChapterFootage: false,
     funnelTest: false,

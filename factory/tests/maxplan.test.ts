@@ -463,7 +463,7 @@ test("budgetView passes only the guard's fields from the orchestrator's file", (
 // 1 Dec 2026: with Codex at its weekly limit every frame check died on the relay; six finished Shorts were lost in a day.
 test("with Codex out, a call with pictures goes to Max, pictures and all, even from a CODEX_CALLS step", async () => {
   const next = fakeNext();
-  const cli = fakeRun([ok({ title: 1 }), ok({ title: "seen", score: 2 })]);
+  const cli = fakeRun([ok({ title: 1 }), ok({ title: "seen", score: 2 }), ok({ title: "max", score: 3 })]);
   let out = true;
   const llm = createMaxLlm(next.llm, {
     ...base,
@@ -481,12 +481,14 @@ test("with Codex out, a call with pictures goes to Max, pictures and all, even f
   assert.equal((cli.seen[1]!.content as unknown[]).length, 3, "the second ask says what was wrong");
   assert.ok(cliArgs(cli.seen[0]!, "/s").includes("--input-format"));
   assert.equal(next.calls.length, 0);
-  await llm.structured({ ...call, site: "doc.chapter" });
-  assert.equal(next.calls.length, 1, "a text call from a CODEX_CALLS step is routed as before");
+  // 5 Dec 2026: with Codex out a CODEX_CALLS text step goes to Max too, not on to the API key
+  assert.equal((await llm.structured({ ...call, site: "doc.chapter" })).title, "max");
+  assert.equal(next.calls.length, 0);
   out = false;
   await llm.structured({ ...call, site: "vision", content });
-  assert.equal(next.calls.length, 2);
-  assert.equal(cli.seen.length, 2);
+  await llm.structured({ ...call, site: "doc.chapter" });
+  assert.equal(next.calls.length, 2, "with Codex back both are routed as before");
+  assert.equal(cli.seen.length, 3);
 });
 
 test("the CLI's flags and environment: no tools, no settings, never the API key", () => {
@@ -773,6 +775,15 @@ test("CODEX_CALLS steps stay on Codex and skip Max unless MAX_FOR_CODEX_SITES", 
     codexSites: sites,
   });
   assert.equal((await noCodex.structured(call)).title, "max");
+  // Codex out (paused or on its limit): Max takes a listed step rather than the API key
+  const out = createMaxLlm(fakeNext().llm, {
+    ...base,
+    run: fakeRun([ok({ title: "max", score: 4 })]).run,
+    viaCodex: true,
+    codexSites: sites,
+    codexOut: () => true,
+  });
+  assert.equal((await out.structured(call)).title, "max");
   assert.equal(loadConfig().maxForCodexSites, false);
   const services = fs.readFileSync(path.join(import.meta.dirname, "../src/services.ts"), "utf8");
   assert.match(services, /codexSites: cfg\.codexCalls,\s*codexOut: \(\) => governor\.codex\.isOpen\(\),\s*forCodexSites: cfg\.maxForCodexSites,/);

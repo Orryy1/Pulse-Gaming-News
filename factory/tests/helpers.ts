@@ -313,6 +313,7 @@ export function testConfig(
     forecastDiskFloorGb: 20,
     forecastPcDiskUrl: "",
     codexWeeklyCalls: 0,
+    codexPauseUntil: "",
     codexWeekResetDay: 1,
     gameplayEnabled: false,
     gameplayRoot: "",

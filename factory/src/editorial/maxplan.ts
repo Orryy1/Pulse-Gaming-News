@@ -560,14 +560,15 @@ export function createMaxLlm(next: Llm, opts: MaxOptions): Llm {
       // and every Short's frame check died on a dropped connection, six finished Shorts in a day.
       const pictures = imagesOf(o.content).length > 0;
       const codexOut = opts.codexOut?.() ?? false;
-      if (pictures ? !codexOut : routeHintNow() === "codex")
+      if (pictures ? !codexOut : routeHintNow() === "codex" && !codexOut)
         return next.structured(o);
       const site = siteOf(o.site);
       // A CODEX_CALLS step stays on Codex (its weekly allowance is lost if unused), unless MAX_FOR_CODEX_SITES. Without
-      // Codex below it would only reach the API key, so Max takes it then.
+      // Codex below, or with it out (CODEX_PAUSE_UNTIL, its limit), it would only reach the API key, so Max takes it then.
       if (
         !pictures &&
         opts.viaCodex &&
+        !codexOut &&
         !opts.forCodexSites &&
         siteListed(site, opts.codexSites ?? [])
       )

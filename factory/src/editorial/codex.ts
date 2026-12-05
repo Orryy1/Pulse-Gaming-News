@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { log } from "../lib/util.ts";
-import {
+import { codexPauseMs,
   isCodexUsageLimit,
   ProviderCircuitBreaker,
   QuotaShedError,
@@ -423,6 +423,9 @@ export function createCodexLlm(fallback: Llm, opts: CodexOptions): Llm {
     new ProviderCircuitBreaker("codex", {
       baseHoldMs: opts.codexLimitHoldMs ?? LIMIT_HOLD_MS,
     });
+  // CODEX_PAUSE_UNTIL holds for the hand and proof tools too, which bring no breaker of their own.
+  if (!opts.codexBreaker)
+    codexBreaker.pauseUntil(codexPauseMs(process.env.CODEX_PAUSE_UNTIL), "paused by the owner (CODEX_PAUSE_UNTIL)");
   const tryEmergency = async <S extends z.ZodType>(
     o: StructuredOptions<S>,
     site: string,

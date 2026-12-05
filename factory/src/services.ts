@@ -13,7 +13,7 @@ import type { Db } from "./db.ts";
 import type { Services } from "./pipeline.ts";
 import { createClaude, withVoiceTags } from "./editorial/llm.ts";
 import { codexRunnerPresent, createCodexLlm } from "./editorial/codex.ts";
-import { QuotaGovernor } from "./editorial/governor.ts";
+import { codexPauseMs, QuotaGovernor } from "./editorial/governor.ts";
 import { createGeminiFallbackLlm } from "./editorial/geminiFallback.ts";
 import { createLocalLlm } from "./editorial/localLlm.ts";
 import { createLocalFirstRouter } from "./editorial/localFirstRouter.ts";
@@ -255,6 +255,17 @@ export function createServices(db: Db, cfg: Config): Services {
     shedExperimentalAt: Number(process.env.QUOTA_SHED_EXPERIMENTAL_AT || 75),
     shedStandardAt: Number(process.env.QUOTA_SHED_STANDARD_AT || 92),
   });
+  // CODEX_PAUSE_UNTIL: every Codex router shares governor.codex, so this one pause covers them all.
+  const codexPause = codexPauseMs(cfg.codexPauseUntil);
+  const codexPaused = Number.isFinite(codexPause) && codexPause > Date.now();
+  if (cfg.codexPauseUntil.trim() && !Number.isFinite(codexPause))
+    log("warn", "CODEX_PAUSE_UNTIL ignored: give a full time with Z or an offset, e.g. 2026-12-10T07:41Z", {
+      value: cfg.codexPauseUntil,
+    });
+  if (codexPaused) {
+    governor.codex.pauseUntil(codexPause, `paused by the owner until ${cfg.codexPauseUntil} (CODEX_PAUSE_UNTIL)`);
+    log("info", "Codex paused", { until: new Date(codexPause).toISOString() });
+  }
   const localOnly =
     process.env.LOCAL_LLM_FALLBACK !== "false" ? createLocalLlm() : undefined;
   const localFallback = process.env.GEMINI_API_KEY?.trim()
@@ -363,7 +374,11 @@ export function createServices(db: Db, cfg: Config): Services {
     capPercent: cfg.maxWeekCapPercent,
   });
   const llm = localRouter.llm;
-  if (routed !== claude)
+  if (codexPaused)
+    logEvent(db, null, "note", {
+      text: `Codex is paused until ${new Date(codexPause).toISOString()} (CODEX_PAUSE_UNTIL), so the owner's own Codex work keeps its weekly allowance. Its steps use Max, then the API key; the release gate's picture checks use the free fallback.`,
+    }).catch(() => undefined);
+  else if (routed !== claude)
     logEvent(db, null, "note", {
       text: `Codex (the ChatGPT plan) now answers these steps instead of Claude, with Claude as the fallback: ${cfg.codexCalls.join(", ")}${cfg.codexVision ? " (vision checks included)" : ""}.`,
     }).catch(() => undefined);

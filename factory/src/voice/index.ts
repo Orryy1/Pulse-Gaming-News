@@ -46,7 +46,7 @@ export function providerOrder(
 }
 
 /** The last balance ElevenLabs gave, so one unanswered check does not stop the narrator. */
-let lastCredits: { left: number; at: number } | undefined;
+let lastCredits: { left: number; at: number; resetAt?: number } | undefined;
 /** How long a known balance stands in for an unanswered check (job spend since then is subtracted by the caller's cushion). */
 const CREDITS_STALE_MS = 2 * 60 * 60 * 1000;
 /**
@@ -66,6 +66,29 @@ export interface ElevenLabsBalance {
   source: "live" | "memory" | "disk";
   /** Age of the reading in milliseconds (0 when live). */
   ageMs: number;
+  /** When the month's characters reset (epoch ms), when ElevenLabs said so. */
+  resetAt?: number;
+}
+
+/**
+ * ELEVENLABS_SHORTS_DAILY_CHARS (5 Dec 2026: 355,000 characters left a month before the reset, about three days at
+ * the pace long videos were spending them): a long job may only use what is left beyond each remaining day's Shorts
+ * until the reset, plus the reserve; past that the local voice takes it, so the Shorts never run out. Pure.
+ */
+export function elevenLabsLongRoom(o: {
+  left: number;
+  jobChars: number;
+  reserve: number;
+  shortsDailyChars: number;
+  resetAt?: number;
+  now: number;
+}): { ok: boolean; kept: number; days: number } {
+  const day = 86_400_000;
+  // An unknown reset date is taken as a full month away: the safe side for the Shorts.
+  const until = o.resetAt && o.resetAt > o.now ? o.resetAt : o.now + 31 * day;
+  const days = Math.ceil((until - o.now) / day);
+  const kept = o.shortsDailyChars * days;
+  return { ok: o.left - o.jobChars * 1.2 >= o.reserve + kept, kept, days };
 }
 
 export interface CreditsOpts {
@@ -84,11 +107,12 @@ export interface CreditsOpts {
 
 async function readBalanceFile(
   file: string,
-): Promise<{ left: number; at: number } | undefined> {
+): Promise<{ left: number; at: number; resetAt?: number } | undefined> {
   try {
     const j = JSON.parse(await fs.readFile(file, "utf8")) as {
       left?: unknown;
       at?: unknown;
+      resetAt?: unknown;
     };
     if (
       typeof j.left === "number" &&
@@ -96,7 +120,11 @@ async function readBalanceFile(
       Number.isFinite(j.left) &&
       Number.isFinite(j.at)
     )
-      return { left: j.left, at: j.at };
+      return {
+        left: j.left,
+        at: j.at,
+        ...(typeof j.resetAt === "number" && Number.isFinite(j.resetAt) ? { resetAt: j.resetAt } : {}),
+      };
   } catch {
     /* no file yet, or unreadable */
   }
@@ -141,7 +169,7 @@ export async function noteElevenLabsSpend(
   if (!file) return;
   await serialBalance(async () => {
     const b = await readBalanceFile(file);
-    if (b) await writeBalanceFile(file, { left: b.left - chars, at: b.at });
+    if (b) await writeBalanceFile(file, { ...b, left: b.left - chars });
   });
 }
 
@@ -172,16 +200,18 @@ export async function elevenLabsBalance(
       const s = (await res.json()) as {
         character_count?: number;
         character_limit?: number;
+        next_character_count_reset_unix?: number;
       };
       if (s.character_limit == null || s.character_count == null) continue;
       const left = s.character_limit - s.character_count;
-      lastCredits = { left, at: now() };
+      const resetAt = s.next_character_count_reset_unix ? s.next_character_count_reset_unix * 1000 : undefined;
+      lastCredits = { left, at: now(), ...(resetAt ? { resetAt } : {}) };
       const reading = lastCredits;
       if (opts.file) {
         const f = opts.file;
         await serialBalance(() => writeBalanceFile(f, reading));
       }
-      return { left, source: "live", ageMs: 0 };
+      return { left, source: "live", ageMs: 0, ...(resetAt ? { resetAt } : {}) };
     } catch {
       /* try again */
     }
@@ -191,6 +221,7 @@ export async function elevenLabsBalance(
       left: lastCredits.left,
       source: "memory",
       ageMs: now() - lastCredits.at,
+      ...(lastCredits.resetAt ? { resetAt: lastCredits.resetAt } : {}),
     };
   if (opts.file && opts.staleMs && opts.staleMs > 0) {
     const b = await readBalanceFile(opts.file);
@@ -199,7 +230,12 @@ export async function elevenLabsBalance(
       const unseen = Math.ceil(
         (UNSEEN_CHARS_PER_DAY * Math.max(age, 60 * 60 * 1000)) / 86_400_000,
       );
-      return { left: Math.max(0, b.left - unseen), source: "disk", ageMs: age };
+      return {
+        left: Math.max(0, b.left - unseen),
+        source: "disk",
+        ageMs: age,
+        ...(b.resetAt ? { resetAt: b.resetAt } : {}),
+      };
     }
   }
   return undefined;
@@ -421,6 +457,23 @@ export async function narrate(
           left < spoken.length * 1.2 + cfg.elevenLabsReserve
         )
           throw new Error(`ElevenLabs has ${left} characters left this month`);
+        // ELEVENLABS_SHORTS_DAILY_CHARS: a long job leaves each remaining day's Shorts their characters.
+        let keptForShorts = 0;
+        if (left !== undefined && spoken.length > LONG_TEXT_CHARS && (cfg.elevenLabsShortsDailyChars ?? 0) > 0) {
+          const room = elevenLabsLongRoom({
+            left,
+            jobChars: spoken.length,
+            reserve: cfg.elevenLabsReserve,
+            shortsDailyChars: cfg.elevenLabsShortsDailyChars ?? 0,
+            resetAt: balance?.resetAt,
+            now: Date.now(),
+          });
+          keptForShorts = room.kept;
+          if (!room.ok)
+            throw new Error(
+              `ElevenLabs keeps ${room.kept} characters for the Shorts until its reset (${left} left), so a long video waits for the local voice`,
+            );
+        }
         const elOpts = {
           apiKey: cfg.elevenLabsApiKey,
           voiceId: voice?.id ?? cfg.elevenLabsVoiceId,
@@ -436,7 +489,7 @@ export async function narrate(
             ? 0
             : left === undefined
               ? undefined
-              : Math.max(0, left - spoken.length * 1.2 - cfg.elevenLabsReserve);
+              : Math.max(0, left - spoken.length * 1.2 - cfg.elevenLabsReserve - keptForShorts);
         // What this job may spend at most, taken off the remembered balance even if it fails part-way (an upper
         // bound errs low, which is the safe side; the next live reading corrects it).
         const longJob = spoken.length > LONG_TEXT_CHARS;

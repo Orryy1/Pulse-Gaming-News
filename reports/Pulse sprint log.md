@@ -83,3 +83,10 @@ Daily record of the 30-day growth sprint (21 Nov to 20 Dec 2026), written by the
 - Studio auto-dubbing check (carried): not reached. Carried to Sun 6 Dec with the Facebook step.
 - CUTDOWNS_ENABLED, gap writer proof, social cut, trending sound: not reached; carried in that order.
 - Fault work: see the fault ledger, 5 Dec (QA misreading our own word stamps as trailer lettering, fixed on claude/qa-stamp-texts).
+
+## Sun 6 Dec (daily review, about 09:45-10:15 UK)
+
+- Claude's week at 100% (resets Wed 9 Dec 11:00 UTC): steps 1 and 2 done as reading only; no builds.
+- Facebook step 1 (read the Page recommendation status in Brave): NOT DONE, held for the usage limit. Carried to Mon 7 Dec, so the owner step on 7 Dec moves to 8 Dec if still needed.
+- Carried items (Studio auto-dubbing check, Ocarina retrospective, CUTDOWNS_ENABLED, gap writer proof, social cut, trending sound): not reached; carried in that order.
+- Main finding: no Short can pass its picture check until Codex comes back Tue 8 Dec 13:00 UTC (see the fault ledger, 6 Dec). Owner told in inbox 47.

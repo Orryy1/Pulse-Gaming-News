@@ -7,16 +7,25 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { log } from "../lib/util.ts";
+import type { Config } from "../config.ts";
+import type { Db } from "../db.ts";
+import { publishHeld, quotaCall, quotaCalls } from "../lanes.ts";
 import { readMegaCompilations, type MegaCompilationBlueprint } from "./megaCompilation.ts";
 import {
   renderMegaCompilation,
   type CompilationRenderResult,
 } from "./megaCompilationRender.ts";
-import { buildResource, markerTag, type VideoMetadata } from "../youtube/upload.ts";
+import {
+  buildResource,
+  markerTag,
+  SessionGone,
+  type VideoMetadata,
+} from "../youtube/upload.ts";
 
 export interface CompilationLedgerEntry extends CompilationRenderResult {
   youtubeVideoId?: string;
   uploadedAt?: string;
+  uploadSessionUri?: string;
 }
 
 export interface MegaCompilationYouTubeAdapter {
@@ -71,6 +80,11 @@ export async function runWeeklyMegaCompilationJob(opts: {
   episodeDir: (episodeId: string) => string;
   enabled?: boolean;
   upload?: boolean;
+  dryRun?: boolean;
+  publishHeld?: boolean;
+  db?: Db;
+  cfg?: Pick<Config, "dryRun" | "uploadCallsPerDay">;
+  now?: () => Date;
   yt?: MegaCompilationYouTubeAdapter;
   notify?: (content: string) => Promise<void>;
   runFfmpeg?: (bin: string, args: string[]) => Promise<void>;
@@ -91,20 +105,65 @@ export async function runWeeklyMegaCompilationJob(opts: {
     bp: MegaCompilationBlueprint,
   ): Promise<CompilationLedgerEntry> => {
     if (!opts.upload || !opts.yt || entry.youtubeVideoId) return entry;
-    const marker = markerTag(entry.slug);
-    const existing = await opts.yt.findByMarker(marker);
-    if (existing) {
-      entry.youtubeVideoId = existing;
-      entry.uploadedAt = new Date().toISOString();
-      ledger.rendered[key] = entry;
-      ledger.updatedAt = entry.uploadedAt;
-      await writeLedger(opts.dataDir, ledger);
+    const isDryRun = opts.dryRun ?? opts.cfg?.dryRun ?? false;
+    if (isDryRun) {
+      log("info", "mega-compilation upload skipped: dryRun", { slug: entry.slug });
       return entry;
     }
-    const stat = await fs.stat(entry.videoPath);
-    const resource = buildResource(buildCompilationUploadMeta(bp), marker);
-    const sessionUri = await opts.yt.createSession(resource, stat.size);
-    const videoId = await opts.yt.uploadToSession(sessionUri, entry.videoPath);
+    const now = (opts.now ?? (() => new Date()))();
+    const held = opts.publishHeld ?? (opts.db ? await publishHeld(opts.db) : false);
+    if (held) {
+      log("info", "mega-compilation upload deferred: publish hold active", { slug: entry.slug });
+      return entry;
+    }
+    if (opts.db) {
+      const limit = opts.cfg?.uploadCallsPerDay ?? 100;
+      const used = await quotaCalls(opts.db, now, "upload");
+      if (used >= limit) {
+        log("warn", "mega-compilation upload deferred: daily upload quota reached", {
+          slug: entry.slug,
+          used,
+          limit,
+        });
+        return entry;
+      }
+    }
+    const marker = markerTag(entry.slug);
+    let sessionUri = entry.uploadSessionUri;
+    if (!sessionUri) {
+      const existing = await opts.yt.findByMarker(marker);
+      if (existing) {
+        entry.youtubeVideoId = existing;
+        entry.uploadedAt = new Date().toISOString();
+        delete entry.uploadSessionUri;
+        ledger.rendered[key] = entry;
+        ledger.updatedAt = entry.uploadedAt;
+        await writeLedger(opts.dataDir, ledger);
+        return entry;
+      }
+      const stat = await fs.stat(entry.videoPath);
+      const resource = buildResource(buildCompilationUploadMeta(bp), marker);
+      sessionUri = await opts.yt.createSession(resource, stat.size);
+      // Opening the session is the videos.insert call: count it and persist sessionUri BEFORE uploading bytes.
+      if (opts.db) await quotaCall(opts.db, now, "upload");
+      entry.uploadSessionUri = sessionUri;
+      ledger.rendered[key] = entry;
+      ledger.updatedAt = new Date().toISOString();
+      await writeLedger(opts.dataDir, ledger);
+    }
+    let videoId: string;
+    try {
+      videoId = await opts.yt.uploadToSession(sessionUri, entry.videoPath);
+    } catch (err) {
+      if (err instanceof SessionGone) {
+        delete entry.uploadSessionUri;
+        ledger.rendered[key] = entry;
+        ledger.updatedAt = new Date().toISOString();
+        await writeLedger(opts.dataDir, ledger);
+      }
+      throw err;
+    }
+    delete entry.uploadSessionUri;
     entry.youtubeVideoId = videoId;
     entry.uploadedAt = new Date().toISOString();
     ledger.rendered[key] = entry;
@@ -130,7 +189,10 @@ export async function runWeeklyMegaCompilationJob(opts: {
       if (opts.upload && opts.yt && !existing.youtubeVideoId) {
         try {
           const uploaded = await maybeUpload(key, existing, bp);
-          return { rendered: uploaded, reason: "uploaded_existing" };
+          if (uploaded.youtubeVideoId) {
+            return { rendered: uploaded, reason: "uploaded_existing" };
+          }
+          return { rendered: uploaded, reason: "upload_deferred" };
         } catch (err) {
           log("warn", "mega-compilation upload skipped", {
             slug: existing.slug,
@@ -143,7 +205,7 @@ export async function runWeeklyMegaCompilationJob(opts: {
 
     const resolveVideoPath = async (episodeId: string): Promise<string | null> => {
       const dir = opts.episodeDir(episodeId);
-      for (const name of ["video.mp4", "final.mp4", "out.mp4"]) {
+      for (const name of ["short.mp4", "video.mp4", "final.mp4", "out.mp4"]) {
         const p = path.join(dir, name);
         try {
           const st = await fs.stat(p);
@@ -179,8 +241,11 @@ export async function runWeeklyMegaCompilationJob(opts: {
     });
 
     if (opts.upload && opts.yt) {
-      await maybeUpload(key, result, bp);
-      return { rendered: ledger.rendered[key]!, reason: "rendered_and_uploaded" };
+      const after = await maybeUpload(key, result, bp);
+      if (after.youtubeVideoId) {
+        return { rendered: ledger.rendered[key]!, reason: "rendered_and_uploaded" };
+      }
+      return { rendered: ledger.rendered[key]!, reason: "rendered_upload_deferred" };
     }
 
     if (opts.notify) {

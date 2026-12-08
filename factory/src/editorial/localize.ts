@@ -49,11 +49,12 @@ export async function translateMetadata(
     .map((l) => `${l} (${LANGUAGE_NAMES[l] ?? l})`)
     .join(", ");
   const r = await llm.structured({
+    site: "translate.localize",
     system: PROMPT,
     content: `Languages: ${asked}\n\nTitle: ${meta.title}\n\nDescription:\n${meta.description}`,
     schema: LocalizationsSchema,
     effort: "low",
-    tier: "mid",
+    tier: "low",
     // Each upload and the backfill come back to the same instructions over the hour.
     cache: "1h",
   });

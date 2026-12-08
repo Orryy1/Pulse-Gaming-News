@@ -261,6 +261,7 @@ export async function selectEvergreenTopic(
 ): Promise<EvergreenTopic> {
   return llm.structured({
     site: "evergreen.topic",
+    tier: "mid",
     system: topicPrompt(),
     content: `Candidates:\n${candidates.map((c, i) => `${i}. ${c.name} (${c.source}${c.note ? `: ${c.note}` : ""})`).join("\n")}\n\nCovered in the last six months:\n${covered.map((c) => `- ${c}`).join("\n") || "- none"}${demand ? `\n\n${demand}\n\nWhen two candidates are equally strong, prefer the franchise that is trending above or that viewers asked for.` : ""}\n\nFormats: ${EVERGREEN_FORMATS.filter(
       (f) => !WEEKLY_FORMATS.has(f),

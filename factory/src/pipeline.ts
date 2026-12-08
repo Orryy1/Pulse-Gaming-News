@@ -19092,7 +19092,10 @@ async function stepUpload(s: Services, ep: Episode): Promise<void> {
   // session itself says how much arrived and the rest is sent below. A video found only by its marker
   // tag can be a stub whose bytes never finished (three sat at "Processing will begin shortly" after a
   // dropped connection and restarts, 26 Oct 2026), so it is adopted only when YouTube has the whole file.
-  if (!ep.upload_session_uri && ep.attempts > 0) {
+  let markerChecked = false;
+  const tryAdoptCompleteUpload = async (): Promise<boolean> => {
+    if (markerChecked || ep.upload_session_uri || ep.attempts <= 0) return false;
+    markerChecked = true;
     const existing = await yt.findByMarker(marker);
     const st = existing
       ? await yt.status(existing).catch(() => undefined)
@@ -19114,9 +19117,11 @@ async function stepUpload(s: Services, ep: Episode): Promise<void> {
         youtube_video_id: existing,
       });
       await logEvent(s.db, ep.id, "upload_adopted", { videoId: existing });
-      return;
+      return true;
     }
-  }
+    return false;
+  };
+  if (await tryAdoptCompleteUpload()) return;
   // A time word checked again at upload, against the moment it goes public, for every Short (scheduled or going
   // out now): one written days earlier, or from a day-old article, can still say "before launch" after launch (two
   // did on 19 Nov 2026). Only the owner's approval of a draft this check already held lets it through unchanged.
@@ -19212,6 +19217,9 @@ async function stepUpload(s: Services, ep: Episode): Promise<void> {
       } as Episode;
     }
   }
+  // If rescheduling above cleared a previous upload_session_uri whose bytes already finished on YouTube,
+  // adopt the completed video before opening a brand-new duplicate upload session.
+  if (await tryAdoptCompleteUpload()) return;
   let session = ep.upload_session_uri;
   // PACKAGING_LAB (src/packaging/lab.ts): the title (and a long video's main thumbnail) scored and, under "pick",
   // chosen before the first byte goes up. Once per episode; any trouble leaves the writer's packaging as it was.
@@ -19381,10 +19389,11 @@ export async function confirmPublished(s: Services): Promise<void> {
     youtube_video_id: string;
     title: string | null;
     account: string;
+    publish_at: string | Date;
   }>(
     // Every tick for the first two hours after the slot, then once an hour for three days: an outage or
     // a slow YouTube no longer ends the check, so "published" is only ever confirmed, not assumed.
-    `SELECT e.id, e.youtube_video_id, e.script_json->'youtube'->>'title' AS title, COALESCE(e.story_json->'twin'->>'account', '') AS account FROM episodes e
+    `SELECT e.id, e.youtube_video_id, e.script_json->'youtube'->>'title' AS title, COALESCE(e.story_json->'twin'->>'account', '') AS account, e.publish_at FROM episodes e
       WHERE e.status = 'published' AND e.youtube_video_id IS NOT NULL AND e.publish_at IS NOT NULL
         AND e.publish_at < $1::timestamptz - interval '10 minutes' AND e.publish_at > $1::timestamptz - interval '72 hours'
         AND NOT EXISTS (SELECT 1 FROM events v WHERE v.episode_id = e.id AND v.kind IN ('public_confirmed','made_public'))
@@ -19407,6 +19416,16 @@ export async function confirmPublished(s: Services): Promise<void> {
       // Now it is public it can join its series playlist (SERIES_PLAYLISTS; off, it joined at upload).
       if (live && s.cfg.seriesPlaylists) await addToSeries(s, live, "public");
     } else if (st?.privacyStatus === "private") {
+      // YouTube scheduled publishing can lag past publish_at; keep polling for up to 60 minutes
+      // before assuming the owner made it private and permanently marking it skipped.
+      const minutesPast =
+        (s.now().getTime() - new Date(ep.publish_at).getTime()) / 60_000;
+      if (minutesPast < 60) {
+        await logEvent(s.db, ep.id, "public_pending", {
+          was: st.privacyStatus,
+        });
+        continue;
+      }
       // Never publish it ourselves: the owner may have made it private on purpose, and YouTube cannot say who did.
       await logEvent(s.db, ep.id, "made_public", {
         skipped: true,
@@ -19757,7 +19776,10 @@ async function stepConfirm(s: Services, ep: Episode): Promise<void> {
   if (ep.assets_json?.srt && ep.script_json?.runtime === "long")
     await addCaptions(s, ep);
   // YouTube refuses comments on a video that is still private: a scheduled one is commented once it is public.
-  if (!ep.publish_at || new Date(ep.publish_at) <= s.now())
+  if (
+    st.privacyStatus === "public" &&
+    (!ep.publish_at || new Date(ep.publish_at) <= s.now())
+  )
     await addPinnedComment(s, ep);
   if (ep.assets_json?.thumb) {
     await setThumbnail(s, ep);

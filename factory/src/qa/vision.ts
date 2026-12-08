@@ -207,7 +207,7 @@ export async function visionQa(
       content,
       schema: VisionQaSchema,
       effort: "low",
-      ...(context.format === "graphics" ? { tier: "mid" as const } : {}),
+      ...(context.format === "graphics" || context.format === "shortgraphics" ? { tier: "mid" as const } : {}),
     })
     .catch(whenVisionPaused(VISION_SKIPPED));
 }

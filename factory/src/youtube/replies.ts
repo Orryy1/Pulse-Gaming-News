@@ -138,6 +138,7 @@ export async function judgeComments(
     ? `\n\nRecent reply openings (do not open the same way):\n${recentOpenings.map((o) => `- ${o}`).join("\n")}`
     : "";
   return llm.structured({
+    site: "reply.write",
     system: extraRules ? `${SYSTEM}\n\n${extraRules}` : SYSTEM,
     content: `Script facts:\n${factsOf(script)}\n\nNewest comments (id: text):\n${comments.map((c) => `${c.id}: ${c.text.slice(0, 500).replace(/\s+/g, " ")}`).join("\n")}${avoid}`,
     schema: DecisionSchema,

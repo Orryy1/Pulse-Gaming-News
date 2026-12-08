@@ -424,6 +424,7 @@ export async function selectDocTopic(
 ): Promise<DocTopic | undefined> {
   const t = await llm.structured({
     site: "doc.topic",
+    tier: "mid",
     system: `${HOUSE}
 
 You are choosing the next long documentary. Two shapes: a franchise history told game by game (25-40 minutes, needs at least five major games), or a single story told in turning points (20-30 minutes: one event, decision, flop or downfall). Single stories broke out for small channels far more often than franchise histories (a 24-minute story of one Xbox reveal drew 100 times its channel's subscribers), so prefer a single story unless a franchise is in the news right now (a new release, trailer or anniversary) and has a dramatic history. Every pick needs one engine: a person, a hunt or mystery (something unreleased, hidden or lost), one failure moment, a rivalry, or an underdog; in a study of 1,573 long gaming videos those angles carried the strongest, while even-paced surveys of well-covered subjects (a fourth "history of PlayStation") sat with the weakest however well they were made. Pick what will pull the most viewers now. Never repeat anything already covered (listed).`,

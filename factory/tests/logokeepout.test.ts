@@ -28,18 +28,27 @@ const src = (f: string) =>
   fs.readFileSync(path.join(import.meta.dirname, "..", f), "utf8");
 
 test("both brand rows draw the logo from the keep-out's own numbers", () => {
+  // Each number in its own place: the row's position and gap, the mark's size and corners, the wordmark's size.
   const short = src("src/render/components/Overlays.tsx");
-  for (const k of ["top", "left", "row", "gap", "mark", "radius", "font"])
-    assert.ok(
-      short.includes(`LOGO_BUG.short.${k}`),
-      `TopBar uses LOGO_BUG.short.${k}`,
-    );
+  assert.match(
+    short,
+    /top: LOGO_BUG\.short\.top,\s*left: LOGO_BUG\.short\.left,\s*right: [^,]+,\s*height: LOGO_BUG\.short\.row,\s*display: "flex",\s*alignItems: "center",\s*gap: LOGO_BUG\.short\.gap,/,
+  );
+  assert.match(
+    short,
+    /width: LOGO_BUG\.short\.mark,\s*height: LOGO_BUG\.short\.mark,\s*borderRadius: LOGO_BUG\.short\.radius,/,
+  );
+  assert.match(short, /fontSize: LOGO_BUG\.short\.font,[^}]*\}\}\s*>\s*PULSE<span/);
   const long = src("src/render/Long.tsx");
-  for (const k of ["top", "left", "gap", "mark", "radius", "font"])
-    assert.ok(
-      long.includes(`LOGO_BUG.long.${k}`),
-      `Long Brand uses LOGO_BUG.long.${k}`,
-    );
+  assert.match(
+    long,
+    /left: LOGO_BUG\.long\.left,\s*top: LOGO_BUG\.long\.top,\s*display: "flex",\s*alignItems: "center",\s*gap: LOGO_BUG\.long\.gap,/,
+  );
+  assert.match(
+    long,
+    /width: LOGO_BUG\.long\.mark,\s*height: LOGO_BUG\.long\.mark,\s*borderRadius: LOGO_BUG\.long\.radius,/,
+  );
+  assert.match(long, /fontSize: LOGO_BUG\.long\.font,[^}]*\}\}\s*>\s*PULSE<span/);
 });
 
 test("the logo box covers the logo as it renders", () => {

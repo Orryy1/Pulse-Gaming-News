@@ -972,3 +972,31 @@ The worktree could not be created: .git/refs/heads/claude/engine-gatewait-202612
 ## 122. 8 Dec public title observation: a ranking advertised as one game
 
 **Observed only, not this run's selected change; unreserved.** New video M5nQkibsd_s is titled "1 Half-Life: Blue Shift Games Ranked Worst to Best" (8 Dec 15:30, 14 lifetime views at 19:40). Inspect the actual episode, script, distinct entry count, title generator and loaded revision before proposing a fix. The title does not prove that the rendered ranking has one entry. Search found existing ranking/SEO paths but not this exact generated phrase in available canonical source, so its origin is unproven. Reuse any existing minimum-entry or factual-title guard; do not add a competing packaging experiment. No public title was changed. Evidence: C:/Claude/analytics/pulse/engine_20261208_1937/rss.json.
+
+## Frontier check 2026-12-09
+
+From the weekly frontier check (report: `reports/frontier/Frontier check 2026-12-09.md`). Blind marks, drift-corrected: Pulse 4.2 against 4.1 for the same 10 human breakouts (last week 3.1 against 4.5); 0 of 12 Shorts at 7.5. No Codex fallback scripts published this week. Each proposal below starts off and is split 50/50.
+
+## 123. Read the rival Shorts on the same story before writing the angle (frontier check 9 Dec)
+
+**Why:** Pulse's Kirby Short ("Kirby's $79.99 Box Is a Game-Key Card", 2 Dec) was this week's best-marked script (5.7 blind) and drew 128 views. On the same story Joeshi 2 (5,810 subscribers) drew 232,000 with "Nintendo Explained Kirby's Game Key Card", and "Why Is Kirby A Game Key Card?!" also ran. Good writing is not the limit there: the angle is. Pulse titles state the fact; the hits name who acted and pose the question. In the retention rerun (101 Shorts), conflict has the strongest link to average viewed (0.20) and a stated stance is negative (minus 0.17). Not item 16 (official drops only) or 52 (writers' room premises only).
+
+**Build:** `RIVAL_ANGLE_CHECK` (off by default; 0.5 by news Short). On arm B, before writing, one YouTube Data API search for the story (last 48 h, Shorts, at most 8 searches a day within the search bucket) passes the writer the top 3 rival titles with views. The writer must choose an angle with a named actor and an open question that the rivals have not used, and never reuse a rival title or its wording. Record the rival titles and the chosen angle on the episode. With no rivals found, the Short is written as now and counted apart.
+
+**Measure:** median 7-day views at least 1.5 times arm A, average viewed no lower; 20 Shorts a side. Report the no-rival Shorts separately.
+
+## 124. A daily strand on the hottest non-GTA release, built on testable questions (frontier check 9 Dec)
+
+**Why:** KnightPohtaytoe (210,000 subscribers) put 24 of its last 30 Shorts on the Ocarina of Time remake, one a day at 20:00 UK, median 442,000 views: "Can you Bomb Hover in...", "Is Hyrule Field ACTUALLY Bigger...", "Nintendo CHANGED how Stalchildren work...". hChatNation's Ocarina remake Short drew 727,000 and Joeshi 2's Pokemon Short 1.5M on 5,810 subscribers. Pulse made no Ocarina Short this week, and its GTA Shorts drew a fifth of the others' views (19 Nov). Item 8's strand is GTA only and rests on the owner's captures; this one follows whichever new game the scan shows is hot.
+
+**Build:** `HOT_GAME_STRAND` (off by default; on alternate days). Each Wednesday the frontier scan names the non-GTA game with the most breakouts at 3 times the channel median or more in 7 days. On strand days one Short is a "can you", "did they change" or "is it actually" check on that game, answered from a sourced fact pack and official or library footage of the exact thing, with the answer held to the last third. Skip a day when the game has no matching footage. Spoiler rule applies.
+
+**Measure:** median 7-day views on strand Shorts at least 2 times the same day's other Shorts, and subscribers per 1,000 views no lower; 20 strand Shorts against 20 from non-strand days.
+
+## 125. Catch repeated words and lines before voicing (frontier check 9 Dec)
+
+**Why:** "sounds human" is Pulse's widest gap: 3.9 against 6.1 for the human breakouts, and it has the strongest link to stayed-versus-swiped in the retention rerun (0.31). The judges' notes on this week's Shorts are mostly repetition, which a count can catch: "not confirmed" three times (GTA weapon selling), "Half-Life 2" and "September" repeated, "best-selling game" twice (Minecraft), the price said twice (Satisfactory), and the Blue Shift Short opens with the same line twice. Per the lessons rule, a measurable fault gets a code check, not more prompt text.
+
+**Build:** `REPEAT_GUARD` (off by default; 0.5 by episode), extending the existing name check in src/editorial/desk.ts rather than adding a new judge. It counts a phrase of 3 or more content words said twice, a proper noun said 3 or more times in a Short, and a sentence said twice. On arm B a hit gets one rewrite of only the sentences involved, then one recount (no re-rolls); a sentence said twice is fixed on both arms, since that is a fault, not a test. Log the counts on every episode so arm A has a baseline.
+
+**Measure:** blind "sounds human" at least 1.0 higher on arm B at a frontier sitting and the stayed rate no lower; 20 Shorts a side.

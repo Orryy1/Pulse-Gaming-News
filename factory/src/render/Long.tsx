@@ -3823,9 +3823,21 @@ export const Long: React.FC<LongProps> = (props) => {
         lines.push({ k, from: span[0], to: span[1], weak: false });
         return;
       }
-      // A pack-styled card fills the frame (an explainer), so it is never weak, whatever its kind.
+      // A pack-styled card fills the frame (an explainer), so it is never weak, whatever its kind. A line's own
+      // picture counts only where it would pop in over moving footage; a still that is the line's whole shot is
+      // the background, which a group may sit over (as the 5 Dec 2026 Half-Life proof showed on "a Dreamcast version").
+      const shot = plan.shots.find((x) => span[0] >= x.start && span[0] < x.end);
+      const popsIn = pictured && shot?.media.type === "clip" && w.moment > 0;
+      // A card with no time to be read is never drawn (the drawing loop's "short"): the line shows only its picture.
+      const drawn = usefulGraphic(raw.graphic) && raw.graphic.kind !== "none" && !s.short;
+      // A list restates the line in a few words, so a group may stand in for it even in a pack's style (then its
+      // explainer treatments go with it: teaser, accents and the camera skip a blanked line). Any other pack card
+      // fills the frame with its own fact and is never weak.
+      const kind = raw.graphic?.kind ?? "none";
       const isWeak =
-        !raw.person?.trim() && !pictured && !packFor.has(k) && PIP_WEAK_GRAPHICS.has(raw.graphic?.kind ?? "none");
+        !raw.person?.trim() &&
+        !popsIn &&
+        (!drawn || (PIP_WEAK_GRAPHICS.has(kind) && (kind === "list" || !packFor.has(k))));
       if (isWeak) {
         weak.push(span);
         lines.push({ k, from: span[0], to: span[1], weak: true });
@@ -3870,7 +3882,7 @@ export const Long: React.FC<LongProps> = (props) => {
     const placed = pipStandIns(slots, lines, fps);
     return { mentionsPlaced: placed.slots, pipBlanked: new Set(placed.blanked) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.mentions, props.mentionMax, windows, props.moments, props.images, packFor, fps, durationInFrames, openings, blenderPlaced, fillerShots]);
+  }, [props.mentions, props.mentionMax, windows, props.moments, props.images, packFor, fps, durationInFrames, openings, blenderPlaced, fillerShots, plan]);
   // When the corner furniture gives way (src/render/hudyield.ts): the mark and chapter index under every
   // filler shot, the year counter under those and under every sentence graphic that is drawn.
   const hudSpans = useMemo(() => {
@@ -3941,7 +3953,8 @@ export const Long: React.FC<LongProps> = (props) => {
           g.kind !== kind ||
           !usefulGraphic(g) ||
           seen.has(w.entry) ||
-          w.start < 60
+          w.start < 60 ||
+          pipBlanked.has(k)
         )
           return;
         if (
@@ -4013,6 +4026,7 @@ export const Long: React.FC<LongProps> = (props) => {
     let n = props.variant;
     const covered = (f: number) =>
       windows.some((w, k) => {
+        if (pipBlanked.has(k)) return false;
         const style = packFor.get(k);
         const g = props.moments?.[w.entry]?.[w.moment]?.graphic;
         if (
@@ -4119,6 +4133,7 @@ export const Long: React.FC<LongProps> = (props) => {
   const explainerSpans = useMemo(
     () =>
       windows.flatMap((w, k) => {
+        if (pipBlanked.has(k)) return [];
         const g = props.moments?.[w.entry]?.[w.moment]?.graphic;
         const full =
           packFor.get(k) ||

@@ -1,21 +1,27 @@
-// Picture-in-picture groups in long videos (LONG_PIP, owner 5 Dec 2026, on the Half-Life ranking: "When dreamcast is
+// Picture-in-picture groups (LONG_PIP in long videos, owner 5 Dec 2026, on the Half-Life ranking: "When dreamcast is
 // mentioned, a dreamcast console, logo and dreamcast game box art should all be shown picture in picture. Things like
-// this that keep it engaging."). When the narration names a piece of hardware, an engine, a storefront or a studio, a
-// small group of up to three pictures pops in on that word, over the moving footage: the hardware itself, its logo
-// and the box art of a game it is known for. The mention engine places and draws it (kind "hardware",
-// src/render/mentions.ts, components/MentionInsets.tsx); this file finds the names and the pictures.
+// this that keep it engaging."; SHORT_PIP in Shorts, owner 9 Dec 2026, on the Samsung TV Short: "That latest version
+// surely should be showing Samsung TVs, Samsung logos and stuff when it's mentioned. We need content aware
+// visualisations everywhere"). When the narration names a piece of hardware, a TV or its maker, an engine, a
+// storefront or service, or a studio, a small group of up to three pictures pops in on that word, over the moving
+// footage: the thing itself, its logo and the box art of a game it is known for (a service: its logo and a TV running
+// it). The mention engine places and draws it (kind "hardware", src/render/mentions.ts, components/MentionInsets.tsx);
+// this file finds the names and the pictures.
 //
 // Finding the names, with no frontier call per line:
-// - a curated dictionary first (PIP_ENTITIES: consoles, handhelds, VR headsets and peripherals, engines, storefronts
-//   and studios the logo list does not already cover), matched on the voice's words as whole names;
+// - a curated dictionary first (PIP_ENTITIES: consoles, handhelds, VR headsets and peripherals, TVs and electronics
+//   makers, PC hardware makers, engines, storefronts, cloud and subscription services, and studios the logo list does
+//   not already cover), matched on the voice's words as whole names;
 // - then, optionally, the local model (PC Ollama, free) lists other such names in the narration; each is kept only if
 //   its Wikipedia article's Wikidata item describes it as hardware, an engine, a storefront or a games company.
 //
 // The pictures, each with its source and licence, cached between videos under <data>/mentioncache/pip:
-// - the hardware photo: the item's own Wikidata image (P18) on Wikimedia Commons, under a free licence that allows
-//   commercial use (CC0, CC BY, CC BY-SA, public domain), credited on screen when the licence asks and in the
-//   description; a transparent PNG is drawn as a cutout, anything else whole on a clean light card;
-// - the logo: the item's own Wikidata logo (P154) on Commons, free or public domain (logoAllowed);
+// - the hardware photo: the item's own Wikidata image (P18) on Wikimedia Commons, or a Commons file the dictionary
+//   names (a TV, or a still from a company's own CC BY video of its service running on a TV), under a free licence
+//   that allows commercial use (CC0, CC BY, CC BY-SA, public domain), credited on screen when the licence asks and in
+//   the description; a transparent PNG is drawn as a cutout, anything else whole on a clean light card;
+// - the logo: the item's own Wikidata logo (P154) on Commons (or its maker's, for a TV: the Samsung wordmark on a
+//   Samsung TV), or a Commons logo file the dictionary names, free or public domain (logoAllowed);
 // - the box art: the IGDB cover (publisher material) of one of the games the dictionary names for that hardware.
 // Never a random web picture: a picture that cannot be found or verified is simply not there.
 
@@ -45,7 +51,16 @@ export type PipClass =
   | "peripheral"
   | "engine"
   | "store"
-  | "studio";
+  | "studio"
+  // A TV range ("Samsung TVs"): a photo of one and its maker's logo.
+  | "tv"
+  // An electronics or PC hardware maker said on its own ("Samsung", "Nvidia"): its logo.
+  | "maker"
+  // A cloud or subscription service ("Xbox Cloud Gaming", "PlayStation Plus"): its logo and, where a free picture
+  // shows it, a TV or phone running it.
+  | "service"
+  // PC hardware (a graphics card, a gaming PC): a photo and its maker's logo.
+  | "pc";
 
 /** One thing a picture-in-picture group can show. */
 export interface PipEntity {
@@ -58,6 +73,16 @@ export interface PipEntity {
   /** The English Wikipedia article whose Wikidata item files its photo (P18) and logo (P154). */
   article: string;
   /**
+   * A Commons file to show as the photo instead of the item's P18 (a TV range has no photo of its own), still checked
+   * for a free licence (photoAllowed). A video file needs photoSeek: the still is Commons' own frame at that second.
+   */
+  photoFile?: string;
+  photoSeek?: number;
+  /** A Commons file to show as the logo instead of the item's P154, still checked (logoAllowed). */
+  logoFile?: string;
+  /** The article whose Wikidata item files the logo (P154), when it is not the thing's own (a TV: its maker's). */
+  logoArticle?: string;
+  /**
    * Games it is known for, with their first release year: the first whose IGDB cover is found is the box art. Only
    * games that came out first on this machine, under a title no other machine's game shares (IGDB's cover is the
    * first release's).
@@ -66,7 +91,7 @@ export interface PipEntity {
 }
 
 /** Names that are also everyday words: never counted where they open a sentence ("Steam rises from the vents"). */
-export const EVERYDAY_NAMES: ReadonlySet<string> = new Set(["Steam", "Gearbox", "Respawn"]);
+export const EVERYDAY_NAMES: ReadonlySet<string> = new Set(["Steam", "Gearbox", "Respawn", "Intel"]);
 
 /** Which pictures a class shows, in order. */
 export const PIP_ROLES: Record<PipClass, Array<"photo" | "logo" | "box">> = {
@@ -77,6 +102,10 @@ export const PIP_ROLES: Record<PipClass, Array<"photo" | "logo" | "box">> = {
   engine: ["logo"],
   store: ["logo"],
   studio: ["logo"],
+  tv: ["photo", "logo"],
+  maker: ["logo"],
+  service: ["logo", "photo"],
+  pc: ["photo", "logo"],
 };
 
 const hw = (
@@ -86,6 +115,7 @@ const hw = (
   names: string[],
   article: string,
   games?: Array<[string, number]>,
+  files?: Pick<PipEntity, "photoFile" | "photoSeek" | "logoFile" | "logoArticle">,
 ): PipEntity => ({
   key,
   cls,
@@ -93,6 +123,7 @@ const hw = (
   names,
   article,
   ...(games ? { games } : {}),
+  ...(files ?? {}),
 });
 
 /**
@@ -402,6 +433,10 @@ export const PIP_ENTITIES: PipEntity[] = [
   ),
   // PC hardware and VR
   hw("steamdeck", "handheld", "Steam Deck", ["Steam Deck"], "Steam Deck"),
+  hw("psportal", "handheld", "PlayStation Portal", ["PlayStation Portal", "PS Portal"], "PlayStation Portal", undefined, {
+    photoFile: "PlayStation Portal.jpg",
+  }),
+  hw("rogally", "handheld", "ROG Ally", ["ROG Ally", "Asus ROG Ally", "ROG Xbox Ally"], "ROG Ally"),
   hw("valveindex", "vr", "Valve Index", ["Valve Index"], "Valve Index"),
   hw("vive", "vr", "HTC Vive", ["HTC Vive"], "HTC Vive"),
   hw("rift", "vr", "Oculus Rift", ["Oculus Rift"], "Oculus Rift"),
@@ -458,6 +493,47 @@ export const PIP_ENTITIES: PipEntity[] = [
     ["Xbox Game Pass", "Game Pass"],
     "Xbox Game Pass",
   ),
+  // Cloud and subscription services: the logo, then a TV or phone running it where a free picture shows one (the
+  // Xbox still is Xbox México's own CC BY 3.0 tutorial on Commons: a Samsung TV playing through the cloud).
+  hw("xcloud", "service", "Xbox Cloud Gaming", ["Xbox Cloud Gaming", "xCloud"], "Xbox Cloud Gaming", undefined, {
+    logoFile: "Xbox Cloud Gaming logo.png",
+    photoFile: "Tutorial- ¿Cómo jugar Xbox Game Pass sin una consola en una TV Samsung-.webm",
+    photoSeek: 10,
+  }),
+
+  hw("geforcenow", "service", "GeForce Now", ["GeForce Now", "GeForce NOW"], "GeForce Now", undefined, {
+    logoFile: "GeForce Now logo (2022).svg",
+  }),
+  hw("luna", "service", "Amazon Luna", ["Amazon Luna"], "Amazon Luna"),
+  hw("ubisoftplus", "service", "Ubisoft+", ["Ubisoft+", "Ubisoft Plus"], "Ubisoft+"),
+  hw("eaplay", "service", "EA Play", ["EA Play"], "EA Play"),
+  // TVs and the makers behind them: a TV range shows a photo of one and its maker's logo; the maker alone, its logo.
+  hw(
+    "samsungtv",
+    "tv",
+    "Samsung Smart TV",
+    ["Samsung Smart TVs", "Samsung Smart TV", "Samsung smart TVs", "Samsung smart TV", "Samsung TVs", "Samsung TV"],
+    "Samsung Electronics",
+    undefined,
+    { photoFile: "Samsung QLED TV 8K - 75 inches - 2018-11-02.jpg", logoArticle: "Samsung Electronics" },
+  ),
+  hw(
+    "lgtv",
+    "tv",
+    "LG TV",
+    ["LG OLED TVs", "LG OLED TV", "LG Smart TVs", "LG smart TVs", "LG TVs", "LG TV", "LG OLED"],
+    "LG Electronics",
+    undefined,
+    { photoFile: "LG OLED TV.jpg", logoArticle: "LG Electronics" },
+  ),
+  hw("samsung", "maker", "Samsung", ["Samsung Electronics", "Samsung"], "Samsung Electronics"),
+  hw("lg", "maker", "LG", ["LG Electronics", "LG"], "LG Electronics"),
+  hw("nvidia", "maker", "Nvidia", ["Nvidia", "NVIDIA"], "Nvidia"),
+  hw("amd", "maker", "AMD", ["AMD"], "AMD"),
+  hw("intel", "maker", "Intel", ["Intel"], "Intel"),
+  hw("asus", "maker", "Asus", ["Asus", "ASUS"], "Asus"),
+  hw("logitech", "maker", "Logitech", ["Logitech"], "Logitech"),
+  hw("razer", "maker", "Razer", ["Razer Inc.", "Razer"], "Razer Inc."),
   // Studios and publishers the logo list (src/assets/mentions.ts COMPANIES) does not already carry
   hw(
     "gearbox",
@@ -599,8 +675,17 @@ export function classOfDescription(desc: string): PipClass | undefined {
   )
     return "peripheral";
   if (/game engine|physics engine/.test(d)) return "engine";
+  if (/cloud gaming|game[- ]streaming|cloud game/.test(d)) return "service";
   if (/digital distribution|storefront|game store|subscription service/.test(d))
     return "store";
+  if (/graphics (card|processing unit)|video card|\bgpu\b|gaming (pc|laptop|computer)/.test(d)) return "pc";
+  if (/(smart )?television (set|range|line|series)|line of (smart )?televisions|smart tv/.test(d)) return "tv";
+  if (
+    /(consumer )?electronics (company|corporation|manufacturer|maker)|semiconductor (company|manufacturer)|computer hardware (company|manufacturer)|peripherals? (company|manufacturer|maker)|multinational (technology|electronics) (company|corporation)/.test(
+      d,
+    )
+  )
+    return "maker";
   if (
     /video game (developer|publisher|company|studio)|game developer|games developer/.test(
       d,
@@ -789,12 +874,11 @@ async function itemOf(
     redirects: "1",
     format: "json",
   });
-  const page = (
-    Object.values(
-      (await getJson(`https://en.wikipedia.org/w/api.php?${pp}`, fetchFn))
-        ?.query?.pages ?? {},
-    ) as any[]
-  )[0];
+  const answer = await getJson(`https://en.wikipedia.org/w/api.php?${pp}`, fetchFn);
+  // A redirect to a section of another article ("PlayStation Plus" is a part of "PlayStation Network") names the
+  // whole article's item, whose logo is another thing's: never used.
+  if ((answer?.query?.redirects ?? []).some((r: any) => r?.tofragment)) return undefined;
+  const page = (Object.values(answer?.query?.pages ?? {}) as any[])[0];
   const qid = page?.pageprops?.wikibase_item as string | undefined;
   if (!qid || page?.pageprops?.disambiguation !== undefined) return undefined;
   const e = (
@@ -854,6 +938,18 @@ export function shortAuthor(artist: string): string {
   return a.slice(0, 34);
 }
 
+/**
+ * Commons' own still of a video file at a second (pure): its thumbnail address with the seek in the file part
+ * ("960px-seek=10-Name.webm.jpg"), on the upload host, without the tracking query. Empty when the address is not a
+ * Commons thumbnail.
+ */
+export function seekStill(thumbUrl: string, seconds: number): string {
+  const clean = thumbUrl.split("?")[0]!.replace(/^https:\/\/thumb\.wikimedia\.org\//, "https://upload.wikimedia.org/");
+  const m = clean.match(/^(https:\/\/upload\.wikimedia\.org\/wikipedia\/commons\/thumb\/.+\/)(\d+px-)(?:seek=[\d.]+-)?([^/]+\.jpg)$/);
+  if (!m) return "";
+  return `${m[1]}960px-seek=${Math.max(0, Math.round(seconds))}-${m[3]}`;
+}
+
 /** Whether a licence asks for the author on screen (pure): CC BY and CC BY-SA do, CC0 and public domain do not. */
 export const needsCredit = (license: string): boolean =>
   /cc[ -]by/i.test(license);
@@ -893,8 +989,11 @@ async function groupFor(
   let passing = false;
   const pictures: MentionPictureFile[] = [];
   let item: Awaited<ReturnType<typeof itemOf>>;
+  let logoItem: Awaited<ReturnType<typeof itemOf>>;
   try {
     item = await itemOf(e.article, fetchFn);
+    // A TV's logo is its maker's (the Samsung wordmark on a Samsung TV).
+    logoItem = e.logoArticle && e.logoArticle !== e.article ? await itemOf(e.logoArticle, fetchFn) : item;
   } catch (err) {
     // A refused or failed lookup is not cached: the next video asks again.
     log("info", "picture-in-picture: lookup failed", {
@@ -905,19 +1004,25 @@ async function groupFor(
   }
   if (!item) return undefined;
   await fs.mkdir(cache, { recursive: true });
-  if (roles.includes("photo") && item.photo) {
+  // The dictionary's own Commons file wins over the item's P18 (a TV range has none; a service's is its logo).
+  const photoName = e.photoFile ?? item.photo;
+  const fromItem = !e.photoFile;
+  if (roles.includes("photo") && photoName) {
     await sleep(pause);
-    const meta = await commonsFile(item.photo, fetchFn, 900).catch(
+    const meta = await commonsFile(photoName, fetchFn, 900).catch(
       () => undefined,
     );
     if (!meta) passing = true;
     const ok = meta
       ? photoAllowed(meta)
       : ({ ok: false, why: "no file facts" } as const);
-    if (meta && ok.ok) {
-      const ext = /\.png$/i.test(meta.url.split("?")[0]!) ? ".png" : ".jpg";
+    const video = /\.(webm|ogv|ogg|mp4)$/i.test(photoName);
+    // A video file is shown as Commons' own still at the dictionary's second (never the whole video).
+    const url = meta ? (video ? seekStill(meta.url, e.photoSeek ?? 0) : meta.url) : "";
+    if (meta && ok.ok && (!video || url)) {
+      const ext = !video && /\.png$/i.test(meta.url.split("?")[0]!) ? ".png" : ".jpg";
       const file = `${e.key}_photo${ext}`;
-      if (await save(meta.url, path.join(cache, file), fetchFn, 4000)) {
+      if (await save(url, path.join(cache, file), fetchFn, 4000)) {
         const pr = await probe(path.join(cache, file));
         if (pr && Math.min(pr.w, pr.h) >= 200) {
           const author = shortAuthor(meta.artist);
@@ -928,11 +1033,13 @@ async function groupFor(
             aspect: pr.w / pr.h,
             ...(pr.alpha ? { cutout: true } : {}),
             ...(needsCredit(meta.license)
-              ? { credit: `Photo: ${author}, ${meta.license}` }
+              ? { credit: `${video ? "Video still" : "Photo"}: ${author}, ${meta.license}` }
               : {}),
             author,
-            provenance: `${e.label}'s own Wikidata photo (${item.qid}, P18): Wikimedia Commons ${meta.title} by ${meta.artist}, ${meta.license}`,
-            sourceUrl: meta.url,
+            provenance: fromItem
+              ? `${e.label}'s own Wikidata photo (${item.qid}, P18): Wikimedia Commons ${meta.title} by ${meta.artist}, ${meta.license}`
+              : `${video ? `Still at ${e.photoSeek ?? 0} s of` : "Photo of"} ${e.label} on Wikimedia Commons: ${meta.title} by ${meta.artist}, ${meta.license}`,
+            sourceUrl: url,
             license: meta.license,
             pageUrl: meta.pageUrl,
           });
@@ -943,9 +1050,11 @@ async function groupFor(
       }
     } else refused.push(`photo: ${ok.ok ? "?" : ok.why}`);
   }
-  if (roles.includes("logo") && item.logo) {
+  const logoName = e.logoFile ?? logoItem?.logo;
+  if (roles.includes("logo") && e.logoArticle && !e.logoFile && !logoItem) passing = true;
+  if (roles.includes("logo") && logoName) {
     await sleep(pause);
-    const meta = await commonsFile(item.logo, fetchFn, 600).catch(
+    const meta = await commonsFile(logoName, fetchFn, 600).catch(
       () => undefined,
     );
     if (!meta) passing = true;
@@ -965,7 +1074,9 @@ async function groupFor(
               ? meta.thumbWidth / meta.thumbHeight
               : undefined,
           author: shortAuthor(meta.artist),
-          provenance: `${e.label}'s logo as Wikidata files it (${item.qid}, P154): Wikimedia Commons ${meta.title}, ${meta.license}`,
+          provenance: e.logoFile
+            ? `${e.label}'s logo on Wikimedia Commons: ${meta.title}, ${meta.license}`
+            : `${e.logoArticle ? `${e.label}'s maker's` : `${e.label}'s`} logo as Wikidata files it (${logoItem?.qid}, P154): Wikimedia Commons ${meta.title}, ${meta.license}`,
           sourceUrl: meta.url,
           license: meta.license,
           pageUrl: meta.pageUrl,
@@ -1014,6 +1125,8 @@ async function groupFor(
       passing = true;
     }
   }
+  // In the order the class shows them (a service: its logo, then a TV running it).
+  pictures.sort((a, b) => roles.indexOf(a.role ?? "photo") - roles.indexOf(b.role ?? "photo"));
   const group: CachedGroup = {
     at: new Date().toISOString(),
     key: e.key,

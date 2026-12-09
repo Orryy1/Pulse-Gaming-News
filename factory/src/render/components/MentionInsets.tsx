@@ -16,10 +16,19 @@ import { SPRING } from "../motion.ts";
 import { platformColour } from "./cards/helpers.ts";
 import {
   insetFrame,
+  PIP_GAP,
+  PIP_ROW,
+  pipWidths,
+  SHORT_PIP_EDGE,
+  SHORT_PIP_TOP,
+  shortPipScale,
   type MentionInset,
   type MentionLayout,
   type MentionPicture,
 } from "../mentions.ts";
+
+// The group geometry lives with the schedule (pure, so the pipeline's face check measures the same box).
+export { PIP_ROW, pipWidths };
 
 const clamp = { extrapolateLeft: "clamp", extrapolateRight: "clamp" } as const;
 const PANEL = "rgba(11,11,14,0.88)";
@@ -126,22 +135,10 @@ const Framed: React.FC<{
   </div>
 );
 
-/** The height of a picture-in-picture group's row (before the long video's scale). */
-export const PIP_ROW = 170;
-
-/** Each part's width in a picture-in-picture group's row, at PIP_ROW high (pure). */
-export function pipWidths(pictures: MentionPicture[]): number[] {
-  return pictures.map((p) => {
-    const a = p.aspect ?? (p.role === "box" ? 0.75 : 1.6);
-    if (p.role === "box") return Math.round(PIP_ROW * Math.min(1, Math.max(0.6, a)));
-    if (p.role === "logo") return Math.round(Math.min(260, Math.max(150, (PIP_ROW - 36) * Math.min(4, a) + 36)));
-    return Math.round(Math.min(320, Math.max(170, PIP_ROW * Math.min(2.4, a) + (p.cutout ? 0 : 20))));
-  });
-}
-
 /**
- * A picture-in-picture group (LONG_PIP): the hardware itself (a cutout, or whole on a clean light card), its logo on a
- * light card and a game's box art in the accent frame, popping in one after another, one name strip under the row.
+ * A picture-in-picture group (LONG_PIP, SHORT_PIP): the thing itself (a cutout, or whole on a clean light card), its
+ * logo on a light card and a game's box art in the accent frame, popping in one after another, one name strip under
+ * the row.
  */
 const PipGroup: React.FC<{
   m: MentionInset;
@@ -150,7 +147,7 @@ const PipGroup: React.FC<{
 }> = ({ m, accent, pop }) => {
   const pics = m.pictures.slice(0, 3);
   const widths = pipWidths(pics);
-  const gap = 14;
+  const gap = PIP_GAP;
   const rowWidth = widths.reduce((a, b) => a + b, 0) + gap * Math.max(0, pics.length - 1);
   const credit = pics.find((p) => p.credit)?.credit;
   const enter = (k: number) => ({
@@ -465,12 +462,36 @@ export const MentionInsetView: React.FC<{
   len: number;
   accent: string;
   layout: MentionLayout;
-}> = ({ m, len, accent, layout }) => {
+  /** SHORT_PIP: the side a Short's group sits on (src/assets/pipfaces.ts keeps it clear of faces). */
+  anchor?: "left" | "right";
+}> = ({ m, len, accent, layout, anchor }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const at = insetFrame(layout);
   const s = spring({ frame, fps, config: SPRING.ENTER });
   const out = interpolate(frame, [len - 8, len], [1, 0], clamp);
+  // A Short's picture-in-picture group: larger (read on a phone), at the top on its side (src/render/mentions.ts
+  // shortPipRect, the box the face check measured).
+  if (layout === "short" && m.kind === "hardware") {
+    const scale = shortPipScale(m.pictures);
+    const left = anchor === "left";
+    return (
+      <div
+        style={{
+          position: "absolute",
+          top: SHORT_PIP_TOP,
+          ...(left ? { left: SHORT_PIP_EDGE } : { right: SHORT_PIP_EDGE }),
+          display: "flex",
+          justifyContent: left ? "flex-start" : "flex-end",
+          opacity: out * Math.min(1, s * 1.4),
+          transform: `translateY(${(1 - s) * 40}px) scale(${scale * (0.9 + 0.1 * s)})`,
+          transformOrigin: left ? "0% 0%" : "100% 0%",
+        }}
+      >
+        <Body m={m} accent={accent} frame={frame} fps={fps} />
+      </div>
+    );
+  }
   return (
     <div
       style={{

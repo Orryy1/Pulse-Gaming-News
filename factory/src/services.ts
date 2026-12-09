@@ -103,7 +103,7 @@ import { findPip } from "./assets/pip.ts";
 import { z } from "zod";
 import { siteFor } from "./assets/publishersite.ts";
 import { ffmpegFinish, storeTrailerSource, type StoreId } from "./assets/storetrailers.ts";
-import { readBoxes } from "./assets/applevision.ts";
+import { appleVisionReady, readBoxes } from "./assets/applevision.ts";
 import { findIgdbGame, fetchIgdbArt, fetchIgdbCharacter, findIgdbSeries } from "./assets/igdb.ts";
 import { gameplayClips, judgeGameplay } from "./assets/gameplay.ts";
 import { footageFirstDeps } from "./assets/footagedeps.ts";
@@ -530,6 +530,15 @@ export function createServices(db: Db, cfg: Config): Services {
       const st = await ytGuard.state();
       return anonClosedWindow(st, Date.now(), guardSettings());
     },
+    // SHORT_PIP: Apple Vision's faces (the Mac mini), for keeping picture-in-picture groups clear of them; a picture it
+    // could not read is left out of the map, so the group keeps its place (src/assets/pipfaces.ts).
+    readFaces: async (files) => {
+      const boxes = await readBoxes(files);
+      return new Map(
+        [...boxes].map(([f, b]) => [f, { width: b.width, height: b.height, faces: b.faces.map(({ x, y, w, h }) => ({ x, y, w, h })) }]),
+      );
+    },
+    facesReady: () => appleVisionReady(),
     // MENTION_*: the pictures behind the mention insets (src/assets/mentions.ts): Steam capsules, Commons logos and
     // place photos under free licences, the publisher site's named gallery pictures, and the story's own sources.
     // Outlet logos and in-world pictures are cached between videos under <data>/mentioncache; in-world pictures come

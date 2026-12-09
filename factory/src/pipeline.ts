@@ -426,7 +426,7 @@ import {
   type Segment,
   type SegmentInput,
 } from "./render/timeline.ts";
-import { buildPlan, TAIL_SECONDS, MAX_SFX } from "./render/plan.ts";
+import { buildPlan, TAIL_SECONDS, MAX_SFX, type RenderPlan } from "./render/plan.ts";
 import { readShortMemory, restoreV3Sound, shapeShort, soundShort, soundStepDue } from "./untemplatestep.ts";
 import { planPanelStep } from "./planpanelstep.ts";
 import { frameFocusStep } from "./framefocusstep.ts";
@@ -1062,7 +1062,8 @@ import { namesGame } from "./assets/linevisuals.ts";
 import { stingPlacement } from "./render/cleanframe.ts";
 import { nameSpokenAt, placeTracklist, soundtrackStory, MAX_PEOPLE } from "./render/people.ts";
 import { peopleCandidates, tracksFromScript } from "./assets/people.ts";
-import { mentionsOnWords, type MentionsFound, type MentionInput } from "./assets/mentions.ts";
+import { mentionsOnWords, type MentionAsset, type MentionsFound, type MentionInput } from "./assets/mentions.ts";
+import { pipFaceAnchors } from "./assets/pipfaces.ts";
 import { readLaunches } from "./discovery/launches.ts";
 import {
   footageRetryAssets,
@@ -1150,6 +1151,13 @@ export interface Services {
   ): Promise<import("./assets/people.ts").PersonPortrait | undefined>;
   /** The anonymous YouTube lane's bot-check pause (src/lib/ytguard.ts), for SHORT_FOOTAGE_WAIT; absent in tests. */
   youtubePause?(): Promise<{ since?: number; until?: number } | undefined>;
+  /**
+   * SHORT_PIP: the faces Apple Vision finds in pictures (absolute paths), as fractions of each picture; a picture it
+   * could not read is missing from the map (off the Mac every one is). Absent in tests.
+   */
+  readFaces?(files: string[]): Promise<Map<string, import("./assets/pipfaces.ts").FacesRead>>;
+  /** SHORT_PIP: whether faces can be read on this machine at all (Apple Vision on the Mac); absent in tests. */
+  facesReady?(): Promise<boolean>;
   /** MENTION_*: the pictures behind the mention insets (src/assets/mentions.ts); absent in tests. */
   findMentions?(
     input: import("./assets/mentions.ts").MentionInput,
@@ -12426,11 +12434,11 @@ async function gatherPeople(
 }
 
 /**
- * MENTION_*: the mention kinds switched on (src/render/mentions.ts), in a fixed order. A long video adds LONG_PIP's
- * picture-in-picture groups (src/assets/pip.ts); a Short never shows them.
+ * MENTION_*: the mention kinds switched on (src/render/mentions.ts), in a fixed order. The picture-in-picture groups
+ * (src/assets/pip.ts) have a setting per format: LONG_PIP for long videos, SHORT_PIP for Shorts.
  */
 export function mentionKinds(
-  cfg: Pick<Config, "mentionGames" | "mentionLogos" | "mentionCharacters" | "mentionRealPlaces" | "mentionPlatforms" | "mentionReceipts" | "mentionOutlets" | "mentionInworld"> & { longPip?: boolean },
+  cfg: Pick<Config, "mentionGames" | "mentionLogos" | "mentionCharacters" | "mentionRealPlaces" | "mentionPlatforms" | "mentionReceipts" | "mentionOutlets" | "mentionInworld"> & { longPip?: boolean; shortPip?: boolean },
   layout: MentionLayout = "short",
 ): MentionKind[] {
   const on: Array<[MentionKind, boolean]> = [
@@ -12442,9 +12450,33 @@ export function mentionKinds(
     ["receipt", cfg.mentionReceipts],
     ["outlet", cfg.mentionOutlets],
     ["inworld", cfg.mentionInworld],
-    ["hardware", layout === "long" && !!cfg.longPip],
+    ["hardware", layout === "long" ? !!cfg.longPip : !!cfg.shortPip],
   ];
   return on.filter(([, v]) => v).map(([k]) => k);
+}
+
+/** The kinds switched on that the gather kept in an episode's assets has not looked for yet (pure). */
+export const mentionsMissing = (found: MentionsFound | undefined, kinds: MentionKind[]): MentionKind[] =>
+  found ? kinds.filter((k) => !found.kinds.includes(k)) : kinds;
+
+/**
+ * A gather of the missing kinds added to the one kept (pure): what was already found stays exactly as it was (a
+ * re-render shows the same pictures, and switching SHORT_PIP on never fetches every other kind again); a new item
+ * whose key is already there is not added twice, and a picture-in-picture group on a company the logo kind already
+ * answers for is left out (that company keeps its own chip, as findMentions does in one gather).
+ */
+export function mergeMentions(
+  found: MentionsFound | undefined,
+  kinds: MentionKind[],
+  fresh: MentionAsset[],
+): MentionsFound {
+  const kept = found?.items ?? [];
+  // A name something kept already answers for (a logo, a game, an outlet, an in-world thing; a receipt is words, never a picture) is not shown twice: the
+  // in-world kind, gathered alone, cannot see the other kinds' names as it does in one gather.
+  const said = new Set(kept.filter((i) => i.kind !== "receipt").flatMap((i) => i.aliases.map((a) => a.toLowerCase())));
+  const keys = new Set(kept.map((i) => i.key));
+  const add = fresh.filter((i) => !keys.has(i.key) && (i.kind === "receipt" || !i.aliases.some((a) => said.has(a.toLowerCase()))));
+  return { kinds: [...new Set([...(found?.kinds ?? []), ...kinds])], items: [...kept, ...add] };
 }
 
 /** What the mention gather reads from a script, a story and its assets (pure). */
@@ -12504,6 +12536,42 @@ export function mentionPlacement(
   if (!kinds.size || !max) return { insets: [], slots: [], max };
   const insets = mentionsOnWords(found?.items ?? [], words, { kinds });
   return { insets, slots: mentionSlots(insets, { fps: plan.fps, totalFrames: plan.totalFrames, max, layout, taken }), max };
+}
+
+/**
+ * SHORT_PIP: a Short's picture-in-picture groups kept clear of faces (src/assets/pipfaces.ts): each sits on the side
+ * of the frame no face Apple Vision finds is under, or is left out. Other insets, and every slot when faces cannot be
+ * read, pass unchanged. Never throws.
+ */
+export async function faceSafeMentions(
+  s: Pick<Services, "db" | "readFaces" | "facesReady"> & { cfg: Pick<Config, "fillFrame"> },
+  epId: string,
+  dir: string,
+  slots: MentionSlot[],
+  plan: Pick<RenderPlan, "fps" | "shots">,
+  assets: Pick<EpisodeAssets, "clips" | "images">,
+  /** The clean frame draws every shot full bleed; the full chrome draws framed shots in a panel. */
+  clean: boolean,
+): Promise<MentionSlot[]> {
+  if (!s.readFaces || !slots.some((sl) => sl.m.kind === "hardware")) return slots;
+  try {
+    const { slots: out, report } = await pipFaceAnchors({
+      slots,
+      plan,
+      clips: assets.clips ?? [],
+      // A filled still is drawn so only where FILL_FRAME is on (as the render props say).
+      images: (assets.images ?? []).map((im) => (s.cfg.fillFrame ? im : { ...im, fillFile: undefined })),
+      dir,
+      clean,
+      readFaces: s.readFaces,
+      ...(s.facesReady ? { ready: s.facesReady } : {}),
+    });
+    await logEvent(s.db, epId, "pip_faces", { groups: report }).catch(() => undefined);
+    return out;
+  } catch (err) {
+    log("warn", "picture-in-picture: face check failed, groups keep their place", { error: errorMessage(err) });
+    return slots;
+  }
 }
 
 /** The people with a photo whose names are said, with when (seconds); one never said gets no inset. */
@@ -15654,10 +15722,12 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
   {
     const kinds = mentionKinds(s.cfg, "long");
     if (kinds.length && s.findMentions && !mentionsCover(assets.mentions, kinds)) {
-      const input = mentionInputOf({ dir, kinds, script: script as never, story: ep.story_json as never, assets: assets as never });
+      // Only the kinds not looked for yet: what was found before stays as it was.
+      const missing = mentionsMissing(assets.mentions, kinds);
+      const input = mentionInputOf({ dir, kinds: missing, script: script as never, story: ep.story_json as never, assets: assets as never });
       input.spoken = words.map((w) => w.text).join(" ");
       const items = await s.findMentions(input).catch(() => []);
-      assets.mentions = { kinds, items };
+      assets.mentions = mergeMentions(assets.mentions, kinds, items);
       await logEvent(s.db, ep.id, "mention_insets", {
         kinds,
         found: items.map((i) => ({ kind: i.kind, key: i.key, from: i.pictures.map((p) => p.sourceUrl) })),
@@ -17268,10 +17338,12 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
   {
     const kinds = mentionKinds(s.cfg);
     if (kinds.length && s.findMentions && !script.every_game && !mentionsCover(assets.mentions, kinds)) {
+      // Only the kinds not looked for yet (SHORT_PIP switched on later): what was found before stays as it was.
+      const missing = mentionsMissing(assets.mentions, kinds);
       const items = await s
-        .findMentions(mentionInputOf({ dir, kinds, script, story: ep.story_json as never, assets }))
+        .findMentions(mentionInputOf({ dir, kinds: missing, script, story: ep.story_json as never, assets }))
         .catch(() => []);
-      assets.mentions = { kinds, items };
+      assets.mentions = mergeMentions(assets.mentions, kinds, items);
       await logEvent(s.db, ep.id, "mention_insets", {
         kinds,
         found: items.map((i) => ({ kind: i.kind, key: i.key, from: i.pictures.map((p) => p.sourceUrl) })),
@@ -17358,9 +17430,19 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
   if (assets.shortShape) await logEvent(s.db, ep.id, "short_shape", assets.shortShape);
   if (assets.shortFirstShot) await logEvent(s.db, ep.id, "short_first_shot", assets.shortFirstShot);
   // MENTION_*: the mention insets on their words, scheduled once here so the audit and the render agree.
-  const mentions = mentionPlacement(s.cfg, assets.mentions, words, plan, "short", [
-    { from: 0, to: shortLayout(segments, plan.fps, plan.totalFrames, plan.tailFrames).hookEnd },
-  ]).slots;
+  // SHORT_PIP: a picture-in-picture group never covers a face Apple Vision finds under it: it moves to the other side
+  // of the frame or is left out (src/assets/pipfaces.ts). Off the Mac no face is read and the group keeps its place.
+  const mentions = await faceSafeMentions(
+    s,
+    ep.id,
+    dir,
+    mentionPlacement(s.cfg, assets.mentions, words, plan, "short", [
+      { from: 0, to: shortLayout(segments, plan.fps, plan.totalFrames, plan.tailFrames).hookEnd },
+    ]).slots,
+    plan,
+    assets,
+    shortClean,
+  );
   const gfxIn = () => ({
     ...gfxInputOf({ script, assets, segments, words, plan, stamps: shownStamps, clean: shortClean, shape }),
     people: people.map((p) => ({ name: p.name, src: p.file, credit: p.credit, at: p.at })),
@@ -18941,9 +19023,9 @@ export function videoMetadata(
       footage,
     ],
     [
-      // LONG_PIP: the picture-in-picture photos' authors, licences and pages, the logos' and box art's sources, for the
-      // groups the narration actually names. In the tail, which the length cut never takes.
-      long && ep.assets_json?.mentions?.kinds.includes("hardware")
+      // LONG_PIP and SHORT_PIP: the picture-in-picture photos' authors, licences and pages, the logos' and box art's
+      // sources, for the groups the narration actually names. In the tail, which the length cut never takes.
+      ep.assets_json?.mentions?.kinds.includes("hardware")
         ? (() => {
             const items = ep.assets_json.mentions.items.filter((i) => i.kind === "hardware");
             const said = new Set(

@@ -302,7 +302,20 @@ export const IN_FLIGHT_USD: Record<"top" | "mid" | "low", number> = { top: 0.5, 
 
 /** The refusal of a key that says it has no credit left (Anthropic's "credit balance is too low"). */
 export function isOutOfCredit(err: unknown): boolean {
-  return /credit balance|insufficient (?:credit|funds)|billing/i.test((err as Error)?.message ?? String(err));
+  return /credit balance|insufficient (?:credit|funds)|billing|reached your specified API usage limits/i.test(
+    (err as Error)?.message ?? String(err),
+  );
+}
+
+/**
+ * When the key says it opens again (9 Dec 2026: "You have reached your specified API usage limits. You will regain
+ * access on 2027-01-01 at 00:00 UTC.", the account's own monthly limit, apart from the credit cycle). Pure.
+ */
+export function keyReopensAt(err: unknown): Date | undefined {
+  const m = /regain access on (\d{4}-\d{2}-\d{2})(?: at (\d{2}:\d{2}))?/i.exec((err as Error)?.message ?? String(err));
+  if (!m) return undefined;
+  const d = new Date(`${m[1]}T${m[2] ?? "00:00"}:00Z`);
+  return Number.isFinite(d.getTime()) ? d : undefined;
 }
 
 /** The refusal's text once the key said it has no credit (pure). */
@@ -407,7 +420,8 @@ export function withSpendCap(api: Llm, opts: SpendCapOptions): CappedLlm {
         return await api.structured(o);
       } catch (err) {
         if (!isOutOfCredit(err)) throw err;
-        const reopens = creditPeriod(now(), opts.renewDay ?? 1).renews;
+        // The account's own limit names its date; otherwise the cycle's renewal.
+        const reopens = keyReopensAt(err) ?? creditPeriod(now(), opts.renewDay ?? 1).renews;
         noCreditUntil = reopens.getTime();
         log("warn", "API key has no credit left; closed until the cycle renews (a restart reopens it after a top-up)", {
           site,

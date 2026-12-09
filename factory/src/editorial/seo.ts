@@ -223,7 +223,13 @@ export function evergreenTitle(script: Script): string | undefined {
   if (script.evergreen_format === "buy_wait_skip" && script.youtube.title.trim())
     return script.youtube.title.trim();
   const n = script.entries?.length ?? 0;
-  if (!n) return undefined;
+  // One entry is not a ranking (a cut-down of a single place, 9 Dec 2026: "1 Half-Life: Blue Shift Games Ranked").
+  if (n < 2) return undefined;
+  // A long ranking keeps the writer's own title when it is sound: the template turned "Monster Hunter Ranked: Why
+  // Wilds Lands Below a 3DS Game" into "Monster Hunter Ranked by the Hunt Today Worst to Best" (9 Dec 2026).
+  const own0 = script.youtube.title.trim();
+  if (script.runtime === "long" && own0 && !titleProblems(own0, script.game_title).length)
+    return truncateWords(titleCase(own0.replace(BAD_TITLE_WORDS, "").replace(CLICKBAIT_PUNCT, "").replace(/\s{2,}/g, " ").trim()), TITLE_MAX);
   const theme = rankingTheme(script.game_title);
   if (script.evergreen_format === "ranking" || !script.evergreen_format) {
     // The writer's own "Ranked" headline keeps its qualifier ("Call of Duty Campaigns Ranked Worst to Best").
@@ -263,7 +269,8 @@ export function evergreenTitle(script: Script): string | undefined {
       const full = /worst to best|best to worst/i.test(head)
         ? head
         : `${head} Worst to Best`;
-      return titleCase(full.length <= TITLE_MAX ? full : head);
+      const made = titleCase(full.length <= TITLE_MAX ? full : head);
+      if (!garbledTitle(made, script.game_title).length) return made;
     }
     const lead =
       n >= 8 ? `Every ${theme} Game Ranked` : `${n} ${theme} Games Ranked`;
@@ -387,14 +394,61 @@ export function polishTitle(script: Script): string {
     .replace(/[!]+$/, "")
     .trim();
   title = titleCase(title);
-  return (
-    truncateWords(title, budget) || truncateWords(script.headline, TITLE_MAX)
-  );
+  const out = truncateWords(title, budget) || truncateWords(script.headline, TITLE_MAX);
+  if (series || !garbledTitle(out, game).length) return out;
+  const scrub = (x: string) =>
+    titleCase(x.replace(new RegExp(BAD_TITLE_WORDS.source, "gi"), "").replace(TITLE_HASHTAG, "").replace(/([!?])[!?]+/g, "$1").replace(/\s{2,}/g, " ").trim());
+  const cands = [script.youtube.title ?? "", script.headline ?? ""];
+  const ok = (c: string) => !!c && !garbledTitle(c, game).length && !CLICKBAIT_PUNCT.test(c) && !BAD_TITLE_WORDS.test(c);
+  for (const cand of cands) {
+    const c = truncateWords(titleCase(cand.replace(TITLE_HASHTAG, "").replace(/\s{2,}/g, " ").trim()), TITLE_MAX);
+    if (ok(c)) return c;
+  }
+  for (const cand of cands) {
+    const c = truncateWords(scrub(cand).replace(/\s+([?!.,:;])/g, "$1").replace(/\s+\S{1,3}[?!]$/, "").trim(), TITLE_MAX);
+    if (ok(c)) return c;
+  }
+  return out;
 }
 
-/** Problems a title would have on the channel; empty when it is fine. */
-export function titleProblems(title: string): string[] {
+/**
+ * A title that reads as a broken template (9 Dec 2026, all live on the channel): a count of one ("1 Half-Life: Blue Shift
+ * Games Ranked"), a filler phrase spliced before "Worst to Best" ("Monster Hunter Ranked by the Hunt Today Worst to
+ * Best", "Metal Gear Ranked by Stealth Worst to Best"), the game named twice ("Grand Theft Auto VI: ... During GTA 6",
+ * "God of War: Why God of War ..."). Pure; `game` is the script's game title.
+ */
+export function garbledTitle(title: string, game = ""): string[] {
   const p: string[] = [];
+  const t = title.trim();
+  if (/^(?:1|one)\s+(?:\S+\s+){0,6}games?\s+ranked\b/i.test(t)) p.push("Title counts one game as a ranking.");
+  if (/\branked\s+by\b[^:]*\bworst to best\b/i.test(t) || /\b(?:today|now)\s+worst to best\b/i.test(t))
+    p.push("Title splices a phrase into the ranking template.");
+  // The game led by name and a colon, then named again after it ("God of War: Why God of War ...", "Grand Theft Auto VI: ...
+  // During GTA 6"); a title naming two games of a series ("Halo 2 Is Better Than Halo 3") is fine.
+  const g = game.split(/[;(]/)[0]!.trim();
+  if (g) {
+    const low = t.toLowerCase();
+    const full = g.toLowerCase();
+    const short = (g.includes(":") ? g.split(":").pop()! : g).trim().toLowerCase();
+    const lead = [full, short].find((n) => n && low.startsWith(n + ":"));
+    if (lead) {
+      const rest = low.slice(lead.length + 1);
+      const words = g.replace(/[^A-Za-z0-9 ]/g, " ").split(/\s+/).filter(Boolean);
+      const initials = words.filter((w) => /^[A-Za-z]/.test(w) && !/^[IVX]+$/.test(w)).map((w) => w[0]).join("").toLowerCase();
+      const num = (g.match(/\b(\d+|[IVX]+)$/) ?? [])[1];
+      const arabic = num ? (/^\d+$/.test(num) ? num : String(["I","II","III","IV","V","VI","VII","VIII","IX","X"].indexOf(num.toUpperCase()) + 1)) : "";
+      const alias = initials.length >= 3 && (num ? new RegExp("\\b" + initials + "\\s*(?:" + arabic + "|" + num.toLowerCase() + ")\\b").test(rest) : false);
+      const glue = (n: string) => n.length >= 3 && new RegExp("\\b(?:why|how|during|in|for|after|before|from|about)\\s+" + n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b").test(rest);
+      if (glue(full) || (short !== full && glue(short)) || alias) p.push("Title names the game twice.");
+    }
+  }
+  return p;
+}
+
+
+/** Problems a title would have on the channel; empty when it is fine. */
+export function titleProblems(title: string, game = ""): string[] {
+  const p: string[] = [...garbledTitle(title, game)];
   const pre = titleKeepWhole() ? seriesPrefix(title) : "";
   const max = pre ? Math.min(100, TITLE_MAX + pre.length) : TITLE_MAX;
   if (title.length > max)

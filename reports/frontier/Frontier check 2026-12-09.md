@@ -77,7 +77,19 @@ The overall mark against stayed-versus-swiped is 0.27, the same as last week, so
 
 ## Frames
 
-Pending. Five Pulse renders were copied from the Mac mini: two published (Blue Shift cutdown, Satisfactory) and three rendered on 5 Dec and never published. The sheet job is queued on the PC (p20, 8 minutes) behind about three hours of other jobs. No frontier downloads (429). The frame findings will be added here when the sheets have run.
+Five Pulse renders from the Mac mini were sheeted on the PC: two published (Satisfactory, Blue Shift cutdown) and three rendered on 5 Dec and never published (RE5 split-screen, Village, GTA 6 music). No frontier downloads (429). A blind opus judge marked the sheets against the fixed list.
+
+| Short | First frame readable in under a second | Picture matches the line | Repeats | Faults |
+|---|---|---|---|---|
+| RE5 split-screen (unpublished) | Yes | Partial: fire and explosions for 14 frames, no split-screen play | About 6 | Cropped, unreadable "16:9" graphic; two washed-out white frames |
+| Village (unpublished) | Yes, the best of the five | Partial to mismatch: the lady never appears; "4 LORDS" over real-world men | About 5 | First 12 frames look frozen; a store card covers a face |
+| Satisfactory (published) | Partly: frame 1 is a blur | Match | About 8 | Review ring 95% against 97% in the caption; price shown as $27.99 and $28; "30% off" against a "WAIT" verdict |
+| GTA 6 music (unpublished) | Title yes, background blown out | Partial: generic night driving under 12 of 16 frames | About 3 | Five text layers at once; a subtitle cut off at the bottom |
+| Blue Shift cutdown (published 8 Dec) | No: near-black fade-in | Mismatch: one 3D "9" shot for all 56 seconds, 0 cuts | One shot | Header template shown twice; large flat dark bands |
+
+Sameness: every Short opens on a static three-line white title over one shot held 3 seconds or more; the same logo badge, centred caption with one orange word, orange bars and mock store card; the same dark grade. No ending card on four of five (they stop mid-sentence) and none loops back to the open. Cut rate by sheet: 1.9 to 6.6 cuts per 10 seconds, first cut at 2.7 to 9.8 seconds.
+
+Biggest visual fix: rebuild the first 3 seconds with two or three quick cuts that show the subject and shrink the title after about 1.5 seconds. This feeds item 125 (REPEAT_GUARD) and is a candidate for next week's ranked gaps. Two faults go to the Pulse chat: the published Blue Shift cutdown is a single shot, and the Satisfactory Short contradicts its own numbers.
 
 Seen in the QA records: one Short reuses one picture 5 times; footage share runs from 0 to 0.83.
 

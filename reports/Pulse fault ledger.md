@@ -160,3 +160,6 @@ Every fault the daily sweep finds: what broke, how often, the fix and whether th
 | 6 Dec | Long (spoiler guard, ep_20261205_1b55bb2e indie ranking) | Spoiler guard matched "last chapter" in a line about The Game Awards as a late mission | 1 | Not changed today (read-only); already on the 6 Dec resume list | Open |
 
 - 9 Dec 2026 (frontier frame sheets): cut-down Shorts are one static shot for the whole 56 s with a near-black first frame and the header twice (M5nQkibsd_s); CUTDOWNS_ENABLED set false on the Mac until fixed. Satisfactory Short contradicts its own numbers (95%/97%, $27.99/$28, "30% off" vs WAIT): needs a numbers-agree check. Shorts: no ending card on 4 of 5, no loop back, same three-line title over one shot for 3+ s; wants 2-3 subject cuts in the first 3 s and the title shrinking after 1.5 s.
+
+- 9 Dec 2026 (open): one black frame in the middle of a crossfade between two stills of the same picture (Half-Life ranking: published cut at 51.9 s, exactshots recut at 44.4 s). Renderer fault, not footage. Needs a fix plus a full-frame-rate black scan test.
+- 9 Dec 2026 (fixed on claude/numletter): narration check flagged Whisper's "2077V" for a correct "twenty seventy-seven V" and paid for a second voicing; the documentary 26:28 flag was the checker losing its place (sentence present at 26:52).

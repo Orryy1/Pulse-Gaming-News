@@ -43,3 +43,21 @@ test("approve links need a valid token, show a confirmation on GET and act only 
     server.close();
   }
 });
+
+test("the heartbeat guard's two health routes answer 200 while the server is up (9 Dec 2026)", async () => {
+  const db = await testDb();
+  const cfg = testConfig(await tmpDir());
+  const services = { db, cfg, notify: async () => undefined } as unknown as Services;
+  const server = http.createServer((req, res) => void createApp(db, cfg, services, {})(req, res));
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    for (const p of ["/api/health/zero-stop", "/api/health/sla"]) {
+      const r = await fetch(base + p);
+      assert.equal(r.status, 200, p);
+      assert.equal(((await r.json()) as { ok: boolean }).ok, true);
+    }
+  } finally {
+    server.close();
+  }
+});

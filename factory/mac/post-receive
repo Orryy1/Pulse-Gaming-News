@@ -5,7 +5,7 @@
 # The checks are in mac/deploy.sh too: this hook is the last word, because a code switch under a running render or
 # upload loses it. PULSE_DEPLOY_FORCE=1 (git push -o is not needed; set in the environment of the ssh command) overrides.
 # PULSE_ROOT and PULSE_SERVICE exist so the hook can be tried on a sandbox folder (tests in mac/deploy-test.sh).
-export PATH="/opt/homebrew/bin:$PATH"
+export PATH="${PULSE_PREPATH:-/opt/homebrew/bin}:$PATH"
 ROOT="${PULSE_ROOT:-$HOME/PulseFactory}"
 SERVICE="${PULSE_SERVICE:-com.pulse.factory}"
 PORT="${PULSE_PORT:-8080}"
@@ -32,6 +32,21 @@ refuse() {
     *) git --git-dir="$ROOT/repo.git" update-ref -d "$ref" ;;
   esac
   exit 1
+}
+# The lines of `diff -rq <git's copy> <live folder>` that are real code differences: the factory's own data/ (git
+# keeps data/smoke, the live folder its database and logs), .env, node_modules, the Epidemic beds and Python's
+# byte-code are not. $1 is the live folder, $2 git's copy.
+drift_lines() {
+  local line
+  while IFS= read -r line; do
+    case "$line" in
+      "Only in $1: data" | "Only in $1: .env" | "Only in $1: node_modules" | "Only in $1/public/music: es") ;;
+      "Only in $1/data:"* | "Only in $1/data/"* | "Only in $1/node_modules"* | "Only in $1/public/music/es"*) ;;
+      "Only in $2: data" | "Only in $2/data:"* | "Only in $2/data/"* | "Files $2/data/"*) ;;
+      *__pycache__* | *.pyc) ;;
+      *) echo "$line" ;;
+    esac
+  done
 }
 while read -r old new ref; do
   [ "$ref" = "refs/heads/claude/epic-pasteur-7s143q" ] || continue
@@ -78,19 +93,19 @@ while read -r old new ref; do
   prev_tmp=""
   if [ -n "$running" ] && git --git-dir="$ROOT/repo.git" cat-file -e "$running:factory" 2>/dev/null; then
     prev_tmp=$(mktemp -d)
-    if git --git-dir="$ROOT/repo.git" archive "$running" factory | tar -x -C "$prev_tmp" && [ -d "$prev_tmp/factory" ]; then
+    git --git-dir="$ROOT/repo.git" archive "$running" factory | tar -x -C "$prev_tmp"
+    archived="${PIPESTATUS[0]}${PIPESTATUS[1]}"
+    # Both ends of the pipe succeeded and the tree is whole (a cut-short archive made factory-prev, and so a rollback,
+    # lose code): otherwise the live folder, as before.
+    if [ "$archived" = 00 ] && [ -f "$prev_tmp/factory/package.json" ] && [ -f "$prev_tmp/factory/src/server.ts" ]; then
       prev_from="$prev_tmp/factory"
-      drift=$(diff -rq "$prev_from" "$LIVE" 2>/dev/null | while IFS= read -r line; do
-        case "$line" in
-          "Only in $LIVE: data" | "Only in $LIVE: .env" | "Only in $LIVE: node_modules" | "Only in $LIVE/public/music: es") ;;
-          "Only in $LIVE/data/"* | "Only in $LIVE/node_modules/"* | "Only in $LIVE/public/music/es"*) ;;
-          *) echo "$line" ;;
-        esac
-      done)
+      drift=$(diff -rq "$prev_from" "$LIVE" 2>/dev/null | drift_lines "$LIVE" "$prev_from")
       if [ -n "$drift" ]; then
-        echo "the live folder had $(printf '%s\n' "$drift" | wc -l | tr -d ' ') change(s) not in ${running:0:9} (made on the Mac, never committed): not kept"
+        echo "the live folder differs from ${running:0:9} in git in $(printf '%s\n' "$drift" | wc -l | tr -d ' ') place(s) (changed or added on the Mac, or missing): factory-prev keeps git's copy"
         printf '%s\n' "$drift" | head -10
       fi
+    else
+      echo "could not take ${running:0:9} out of git whole; factory-prev is a copy of the live folder"
     fi
   fi
   rsync -a --delete --exclude /data --exclude /.env --exclude /node_modules --exclude /public/music/es "$prev_from/" "$PREV/"

@@ -42,7 +42,7 @@ done
 };
 
 /** A Mac in a folder: repo.git holding two merge-gate releases, the live folder on the first plus a hand edit. */
-function sandbox(dir: string, withRelease: boolean) {
+function sandbox(dir: string, recorded: "a" | "none" | "unknown") {
   const work = path.join(dir, "work");
   fs.mkdirSync(path.join(work, "factory", "mac"), { recursive: true });
   fs.mkdirSync(path.join(work, "factory", "src"), { recursive: true });
@@ -51,6 +51,11 @@ function sandbox(dir: string, withRelease: boolean) {
     path.join(work, "factory", "mac", "gate-only.sh"),
   );
   fs.writeFileSync(path.join(work, "factory", "package-lock.json"), "{}\n");
+  // The hook's "whole tree" check wants these two; git also keeps factory data (data/smoke), as the real repo does.
+  fs.writeFileSync(path.join(work, "factory", "package.json"), "{}\n");
+  fs.writeFileSync(path.join(work, "factory", "src", "server.ts"), "export {};\n");
+  fs.mkdirSync(path.join(work, "factory", "data", "smoke"), { recursive: true });
+  fs.writeFileSync(path.join(work, "factory", "data", "smoke", "tool.mts"), "export {};\n");
   const git = (...a: string[]) =>
     execFileSync(
       "git",
@@ -108,6 +113,8 @@ function sandbox(dir: string, withRelease: boolean) {
     "refs/heads/claude/epic-pasteur-7s143q",
     b,
   ]);
+  // As on the Mac: files leave git byte for byte (a Windows git would turn LF into CRLF on the way out).
+  execFileSync("git", ["--git-dir", path.join(root, "repo.git"), "config", "core.autocrlf", "false"]);
   // The live folder runs release A, plus a file written straight into it on the Mac and never committed.
   const live = path.join(root, "factory");
   fs.mkdirSync(path.join(live, "src"), { recursive: true });
@@ -120,6 +127,10 @@ function sandbox(dir: string, withRelease: boolean) {
     path.join(live, "mac", "gate-only.sh"),
   );
   fs.writeFileSync(path.join(live, "package-lock.json"), "{}\n");
+  fs.writeFileSync(path.join(live, "package.json"), "{}\n");
+  fs.writeFileSync(path.join(live, "src", "server.ts"), "export {};\n");
+  fs.mkdirSync(path.join(live, "data", "logs"), { recursive: true });
+  fs.writeFileSync(path.join(live, "data", "logs", "factory.log"), "a log line\n");
   fs.writeFileSync(
     path.join(live, "src", "card.ts"),
     "export const card = 'release A';\n",
@@ -132,11 +143,14 @@ function sandbox(dir: string, withRelease: boolean) {
     path.join(live, "data", "keep.txt"),
     "the factory's own data\n",
   );
-  if (withRelease)
-    fs.writeFileSync(path.join(live, "data", "admin", "release"), `${a}\n`);
+  if (recorded === "a") fs.writeFileSync(path.join(live, "data", "admin", "release"), `${a}\n`);
+  // A commit the repo never had.
+  if (recorded === "unknown")
+    fs.writeFileSync(path.join(live, "data", "admin", "release"), `${"0123456789abcdef".repeat(2)}01234567\n`);
   const shims = path.join(dir, "shims");
   fs.mkdirSync(shims);
-  const realRsync = spawnSync("bash", ["-c", "command -v rsync"]).status === 0;
+  // Real rsync only off Windows (a Windows rsync reads "C:" in a path as a host name).
+  const realRsync = process.platform !== "win32" && spawnSync("bash", ["-c", "command -v rsync"]).status === 0;
   for (const [name, body] of Object.entries(SHIMS)) {
     if (name === "rsync" && realRsync) continue;
     fs.writeFileSync(path.join(shims, name), body, { mode: 0o755 });
@@ -158,6 +172,8 @@ function deploy(s: ReturnType<typeof sandbox>) {
         PULSE_SERVICE: "test.pulse",
         PULSE_PORT: "1",
         PULSE_DEPLOY_FORCE: "1",
+        // The hook puts Homebrew first on PATH; the sandbox's stand-ins go there instead, so a Mac run never typechecks for real.
+        PULSE_PREPATH: pathEntry(s.shims),
       },
     },
   );
@@ -169,7 +185,7 @@ test(
   (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prevclean-"));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-    const s = sandbox(dir, true);
+    const s = sandbox(dir, "a");
     const r = deploy(s);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     // The new release is live; the factory's data stays; the hand edit is gone from both folders.
@@ -190,11 +206,11 @@ test(
     );
     assert.ok(!fs.existsSync(path.join(s.prev, "data")));
     // The deploy says what it did not keep.
-    assert.match(
-      r.stdout,
-      /not in .{9} \(made on the Mac, never committed\): not kept/,
-    );
+    assert.match(r.stdout, /the live folder differs from .{9} in git in 1 place\(s\)/);
     assert.match(r.stdout, /handmade3d\.tsx/);
+    // The factory's own data (its logs on the Mac, git's data/smoke) is never reported as a hand edit.
+    assert.doesNotMatch(r.stdout, /[/]data[/:]/);
+    assert.ok(fs.existsSync(path.join(s.prev, "src", "server.ts")));
   },
 );
 
@@ -204,7 +220,7 @@ test(
   (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prevclean-"));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-    const s = sandbox(dir, false);
+    const s = sandbox(dir, "none");
     const r = deploy(s);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.match(
@@ -218,3 +234,13 @@ test(
     );
   },
 );
+
+test("a release git does not know keeps the live folder, as before", { skip: !bashOk }, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prevclean-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const s = sandbox(dir, "unknown");
+  const r = deploy(s);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(fs.existsSync(path.join(s.prev, "src", "handmade3d.tsx")));
+  assert.match(fs.readFileSync(path.join(s.live, "src", "card.ts"), "utf8"), /release B/);
+});

@@ -54,7 +54,8 @@ export function buildCompilationUploadMeta(bp: MegaCompilationBlueprint): VideoM
     description,
     tags: [bp.franchise, "Pulse Gaming", "complete guide", "gaming documentary", "compilation"],
     categoryId: "20",
-    privacyStatus: "public",
+    // Private: nothing reaches the public without the release gates (owner rule: never publish around them).
+    privacyStatus: "private",
     containsSyntheticMedia: true,
     defaultLanguage: "en",
   };
@@ -205,7 +206,8 @@ export async function runWeeklyMegaCompilationJob(opts: {
 
     const resolveVideoPath = async (episodeId: string): Promise<string | null> => {
       const dir = opts.episodeDir(episodeId);
-      for (const name of ["short.mp4", "video.mp4", "final.mp4", "out.mp4"]) {
+      // Not short.mp4 (9 Dec 2026): finding every Short switched on a job that uploads with none of the release gates.
+      for (const name of ["video.mp4", "final.mp4", "out.mp4"]) {
         const p = path.join(dir, name);
         try {
           const st = await fs.stat(p);

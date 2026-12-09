@@ -195,16 +195,10 @@ export async function synthesise(text: string, outPath: string, opts: SynthOptio
         }
         return r;
       } catch (err) {
+        // A timeout or lost connection may still have been billed: it is never sent again from here; only 429 and
+        // 5xx answers are retried above (9 Dec 2026 review).
         lastErr = err;
-        if (err instanceof FatalError || attempt >= MAX_ATTEMPTS) throw err;
-        log("warn", "ElevenLabs network error; retrying", {
-          attempt,
-          maxAttempts: MAX_ATTEMPTS,
-          error: (err as Error)?.message?.slice(0, 160) ?? String(err),
-        });
-        await new Promise((resolve) =>
-          setTimeout(resolve, retryBaseMs * attempt),
-        );
+        throw err;
       }
     }
     throw lastErr ?? new Error("ElevenLabs request failed");

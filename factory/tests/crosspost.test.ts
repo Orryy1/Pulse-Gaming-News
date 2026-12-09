@@ -597,3 +597,43 @@ test("upload fallback: three tries ten minutes apart, then the platform's next f
   assert.equal(Number(done!.n), 1);
   await db.close();
 });
+
+// 9 Dec 2026 review: the 30 s social timeouts could turn a post that landed late into a retry, posting it twice.
+test("a timed-out post is never retried, even days later; the owner is told once", async () => {
+  const db = await testDb();
+  const dir = await tmpDir();
+  const cfg = testConfig(dir);
+  await fs.mkdir(path.join(dir, "ep_t"), { recursive: true });
+  await fs.writeFile(path.join(dir, "ep_t", "short.mp4"), "x");
+  await publishedShort(db, "ep_t", 180);
+  const notes: string[] = [];
+  let posts = 0;
+  let clock = Date.now();
+  const deps = {
+    db,
+    cfg,
+    now: () => new Date(clock),
+    isPublic: async () => true,
+    notify: async (m: { content?: string }) => (notes.push(m.content ?? ""), true),
+    episodeDir: (id: string) => path.join(dir, id),
+    posters: {
+      tiktok: async () => {
+        posts++;
+        throw new Error("instagram publish failed: The operation was aborted due to timeout");
+      },
+    },
+  };
+  await crosspostTick(deps);
+  assert.equal(posts, 1);
+  const kinds = async (k: string) =>
+    Number((await db.query<{ n: string }>(`SELECT count(*) AS n FROM events WHERE kind = $1 AND episode_id = 'ep_t'`, [k]))[0]!.n);
+  assert.equal(await kinds("crosspost_started"), 1, "the marker stays");
+  assert.equal(await kinds("crosspost_uncertain"), 1);
+  assert.equal(await kinds("crosspost_failed"), 0);
+  assert.equal(await kinds("crosspost_skip"), 1);
+  assert.ok(notes.some((n) => /may or may not have posted/.test(n)));
+  clock += 8 * 3600_000;
+  await crosspostTick(deps);
+  assert.equal(posts, 1, "not posted again after the six-hour window");
+  await db.close();
+});

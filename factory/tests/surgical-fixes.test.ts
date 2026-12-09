@@ -42,7 +42,7 @@ function makeTinyJpg(file: string) {
   ]);
 }
 
-test("fix 1: stillscore, replies, and localize pass PERMANENT_LOCAL_SITES keys (+ low tier on localize)", async () => {
+test("fix 1: stillscore and replies stay on the cloud models (9 Dec review); localize keeps its low tier", async () => {
   const dir = await tmpDir();
   const img = path.join(dir, "sample.jpg");
   makeTinyJpg(img);
@@ -61,16 +61,14 @@ test("fix 1: stillscore, replies, and localize pass PERMANENT_LOCAL_SITES keys (
     [{ file: img }],
     path.join(dir, "work"),
   );
-  assert.equal(seen[0]?.site, "stillrank");
-  assert.ok(PERMANENT_LOCAL_SITES.includes("stillrank"));
+  assert.equal(seen[0]?.site, undefined, "still ranking keeps no local-first site key");
 
   await judgeComments(
     captureLlm({ decisions: [] }),
     goodScript(),
     [{ id: "c1", text: "Great breakdown!" }],
   );
-  assert.equal(seen[1]?.site, "reply.write");
-  assert.ok(PERMANENT_LOCAL_SITES.includes("reply.write"));
+  assert.equal(seen[1]?.site, undefined, "public replies keep no local-first site key");
 
   await translateMetadata(
     captureLlm({
@@ -84,7 +82,7 @@ test("fix 1: stillscore, replies, and localize pass PERMANENT_LOCAL_SITES keys (
   assert.ok(PERMANENT_LOCAL_SITES.includes("translate.localize"));
 });
 
-test("fix 2: topic pickers and shortgraphics vision QA run on mid tier instead of top", async () => {
+test("fix 2: topic pickers stay on the top tier; shortgraphics vision QA runs on mid", async () => {
   const tiers: Record<string, string | undefined> = {};
   const stubLlm = (label: string, reply: unknown): Llm => ({
     async structured(opts) {
@@ -161,10 +159,11 @@ test("fix 2: topic pickers and shortgraphics vision QA run on mid tier instead o
     { headline: "Test", gameTitle: "Halo", format: "short" },
   );
 
-  assert.equal(tiers.why, "mid");
-  assert.equal(tiers.evergreen, "mid");
-  assert.equal(tiers.longform, "mid");
-  assert.equal(tiers.doc, "mid");
+  // 9 Dec review: what gets made stays on the strongest tier (the default); only the Shorts graphics check is mid.
+  assert.equal(tiers.why, undefined);
+  assert.equal(tiers.evergreen, undefined);
+  assert.equal(tiers.longform, undefined);
+  assert.equal(tiers.doc, undefined);
   assert.equal(tiers.shortgraphics, "mid");
   assert.equal(tiers.short, undefined);
 });
@@ -274,12 +273,12 @@ test("fix 4: dubJob derives narration via narrationOf from real Script script_js
   }
 });
 
-test("fix 5: megaCompilationJob resolves short.mp4 before video.mp4", async () => {
+test("fix 5: megaCompilationJob resolves video.mp4 and never a Short (short.mp4)", async () => {
   const dataDir = await tmpDir();
   for (const id of ["s1", "s2", "s3"]) {
     const dir = path.join(dataDir, "episodes", id);
     await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(path.join(dir, "short.mp4"), Buffer.alloc(15_000, 2));
+    await fs.writeFile(path.join(dir, "video.mp4"), Buffer.alloc(15_000, 2));
   }
   await fs.writeFile(
     path.join(dataDir, "mega-compilations.json"),
@@ -311,7 +310,7 @@ test("fix 5: megaCompilationJob resolves short.mp4 before video.mp4", async () =
     episodeDir: (id) => path.join(dataDir, "episodes", id),
     enabled: true,
     runFfmpeg: async (_bin, args) => {
-      ffmpegInputs = args.filter((a) => a.endsWith("short.mp4"));
+      ffmpegInputs = args.filter((a) => a.endsWith("video.mp4"));
       await fs.writeFile(args[args.length - 1]!, Buffer.from("MP4"));
     },
   });
@@ -622,7 +621,7 @@ test("fix 10: megaCompilationJob enforces dryRun, publishHeld, daily upload quot
     for (const id of ["m1", "m2", "m3"]) {
       const dir = path.join(dataDir, "episodes", id);
       await fs.mkdir(dir, { recursive: true });
-      await fs.writeFile(path.join(dir, "short.mp4"), Buffer.alloc(15_000, 3));
+      await fs.writeFile(path.join(dir, "video.mp4"), Buffer.alloc(15_000, 3));
     }
     await fs.writeFile(
       path.join(dataDir, "mega-compilations.json"),
@@ -733,4 +732,10 @@ test("fix 10: megaCompilationJob enforces dryRun, publishHeld, daily upload quot
   } finally {
     await db.close();
   }
+});
+
+test("9 Dec review: the weekly compilation never takes a Short (short.mp4) and uploads private", async () => {
+  const { buildCompilationUploadMeta } = await import("../src/analytics/megaCompilationJob.ts");
+  const meta = buildCompilationUploadMeta({ franchise: "GTA 6", suggestedTitle: "t", chapters: [] } as any);
+  assert.equal(meta.privacyStatus, "private");
 });

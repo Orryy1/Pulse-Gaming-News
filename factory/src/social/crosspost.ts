@@ -931,6 +931,22 @@ export async function crosspostTick(
         continue;
       }
       const error = errorMessage(err);
+      // A timeout or abort (the 30 s social timeouts, 8 Dec 2026) may come after the platform already posted: the
+      // attempt marker stays, so the lost-response path checks instead of posting it a second time.
+      if (/TimeoutError|AbortError/.test((err as Error)?.name ?? "") || /\b(?:aborted|timed? ?out|timeout)\b/i.test(error)) {
+        await logEvent(d.db, ep.id, "crosspost_uncertain", { platform, error: error.slice(0, 500) });
+        // Settled now, not by a later pass: the started marker is only read for six hours.
+        await logEvent(d.db, ep.id, "crosspost_skip", { platform, reason: "uncertain after a timeout" });
+        await d
+          .notify({
+            level: "info",
+            content: `${platform}: "${polishTitle(ep.script_json!)}" may or may not have posted (the request timed out); not retried. Check and post by hand if missing.`,
+          })
+          .catch(() => undefined);
+        log("warn", "crosspost timed out; it may have posted, so it is not retried", { platform, episode: ep.id, error });
+        done.push({ platform, episode: ep.id, ok: false });
+        continue;
+      }
       // A caught error means nothing was posted (or the platform said so): the attempt marker is withdrawn
       // so the usual retries go ahead. Only a pass that dies silently leaves its marker behind.
       await d.db.query(

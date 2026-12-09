@@ -857,3 +857,11 @@ test("the Codex router's wait is only for real unavailability: a format too big 
   await assert.rejects(router.structured({ ...text, tier: "top" }), (err: Error) => !isAllowanceWait(err) && /schema|JSON/i.test(err.message));
   assert.equal(local.calls.length, 0);
 });
+
+test("the account's own API usage limit closes the key until the date it names", async () => {
+  const { isOutOfCredit, keyReopensAt } = await import("../src/editorial/spendcap.ts");
+  const err = new Error('400 {"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."}}');
+  assert.equal(isOutOfCredit(err), true);
+  assert.equal(keyReopensAt(err)?.toISOString(), "2027-01-01T00:00:00.000Z");
+  assert.equal(keyReopensAt(new Error("credit balance is too low")), undefined);
+});

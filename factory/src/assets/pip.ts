@@ -1215,7 +1215,8 @@ export async function findPip(
       await fs.mkdir(path.join(input.dir, "assets"), { recursive: true });
       const pictures: MentionPictureFile[] = [];
       for (const p of g.pictures) {
-        const file = path.join("assets", `pip_${p.file}`);
+        // Forward slashes on every machine: the render serves the episode folder by URL.
+        const file = path.posix.join("assets", `pip_${p.file}`);
         await fs.copyFile(path.join(cache, p.file), path.join(input.dir, file));
         pictures.push({ ...p, file });
       }

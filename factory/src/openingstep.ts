@@ -818,7 +818,7 @@ export function headlineSubject(headline: string, game: string, clean: (w: strin
 
 /**
  * The caption over the opening footage (pure; SHORT_OPEN_WORDS): no headline box, no sentence. The writer's hook
- * words first (at most `max`, one or two). With none, the headline's subject (up to four words, so a cold viewer
+ * words first when they fit whole in `max` (one or two) once filler words are off. With none, the headline's subject (up to four words, so a cold viewer
  * knows at once what the Short is about); two words cut from the middle of a headline read as a broken fragment
  * ("TARGETS GTA'S", "ADDS 21"; every Short with a footage opening showed one from 14 to 27 Nov, since Short writers
  * give no hook words). With no subject either, the caption is empty and the footage opens with no words at all.
@@ -837,9 +837,12 @@ export function openingCaption(
       .map(clean)
       .filter(Boolean)
       .filter((w) => !CAPTION_FILLER.has(w.toLowerCase()))
-      .filter((w) => !dropGame || !gameWords.has(norm(w.replace(/['’]s$/i, ""))))
-      .slice(0, n);
-  const words = pick(o.thumbText, false);
+      .filter((w) => !dropGame || !gameWords.has(norm(w.replace(/['’]s$/i, ""))));
+  // The hook words whole or not at all (9 Dec 2026): Short writers now give tile words ("40% OF ALL PLAYTIME"), and the
+  // first two of a longer phrase are the same broken fragment as a cut headline ("40% ALL"), so it gives way to the subject.
+  // "Whole" is the writer's phrase as written: with filler off first, "NOT IN THE GAME" would pass as "NOT GAME".
+  const raw = (o.thumbText ?? "").split(/\s+/).map(clean).filter(Boolean);
+  const words = raw.length <= n ? pick(o.thumbText, false) : [];
   const subject = words.length ? [] : headlineSubject(o.headline, o.game, clean);
   // No hook words and no subject: the footage opens with no words rather than a fragment of the headline.
   const out = words.length ? words : subject;

@@ -255,7 +255,11 @@ export const ScriptSchema = z.object({
     thumb_text: z
       .string()
       .optional()
-      .describe("Long videos only: the 1-4 words on the thumbnail"),
+      // A Short needs these too: they are its search tile (src/shortthumb.ts thumbWords), and its opening caption when they fit whole. Until
+      // 9 Dec 2026 this said "long videos only", so 104 of 121 Shorts in 30 days got no tile and showed a raw frame.
+      .describe(
+        "The 1-4 words shown huge on the thumbnail, 26 characters at most. Long videos: the thumbnail. Shorts: the YouTube search tile. The hook, never the title restated: the surprise, the question or the number that raises it (\"40% OF ALL PLAYTIME\", \"HE ASKED FIRST\"). Premise only, never the payoff",
+      ),
     /** Long videos: two alternative titles for YouTube's Test & compare (src/editorial/titles.ts). */
     title_variants: z.array(z.string()).optional(),
   }),

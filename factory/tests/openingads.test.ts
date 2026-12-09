@@ -19,21 +19,29 @@ const look = (over: Partial<OpeningLook> = {}): OpeningLook => ({
   ...over,
 });
 
-test("the opening caption is the writer's hook words, at most two", () => {
+test("the opening caption is the writer's hook words when they fit whole, never the first two of a longer phrase", () => {
   assert.equal(
-    openingCaption(
-      { thumbText: "Delayed again to 2027", headline: "x", game: "GTA VI" },
-      2,
-    ),
+    openingCaption({ thumbText: "Delayed again", headline: "x", game: "GTA VI" }, 2),
     "DELAYED AGAIN",
   );
   assert.equal(
-    openingCaption(
-      { thumbText: "The servers are gone", headline: "x", game: "Anthem" },
-      1,
-    ),
-    "SERVERS",
+    openingCaption({ thumbText: "Offline", headline: "x", game: "Anthem" }, 1),
+    "OFFLINE",
   );
+  // 9 Dec 2026: Short writers now give tile words; cut to two they read as fragments ("40% ALL", "HE ASKED"), so the
+  // caption is the headline's subject instead.
+  assert.equal(
+    openingCaption({ thumbText: "40% OF ALL PLAYTIME", headline: "GTA 6 took 40% of all US playtime", game: "Grand Theft Auto VI" }, 2),
+    openingCaption({ headline: "GTA 6 took 40% of all US playtime", game: "Grand Theft Auto VI" }, 2),
+  );
+  assert.equal(
+    openingCaption({ thumbText: "Delayed again to 2027", headline: "x", game: "GTA VI" }, 2),
+    openingCaption({ headline: "x", game: "GTA VI" }, 2),
+  );
+  assert.notEqual(openingCaption({ thumbText: "HE ASKED FIRST", headline: "Why Minecraft's creator sold it", game: "Minecraft" }, 2), "HE ASKED");
+  // Counted as written, not after the filler words are off: these would read "NOT GAME" (the opposite) and "ASKED".
+  for (const thumbText of ["NOT IN THE GAME", "WHO ASKED FOR THIS"])
+    assert.equal(openingCaption({ thumbText, headline: "x", game: "Anthem" }, 2), openingCaption({ headline: "x", game: "Anthem" }, 2), thumbText);
 });
 
 test("with no hook words the caption is the headline's subject, never a cut-off fragment", () => {
@@ -90,7 +98,10 @@ test("a caption from hook words never runs past two; a headline that is only the
     { thumbText: "one two three four", headline: "", game: "" },
     5,
   );
-  assert.equal(c.split(" ").length, 2);
+  // Four hook words are past two whole, so no hook caption at all (and with no headline, no words).
+  assert.equal(c, "");
+  assert.equal(openingCaption({ thumbText: "one two", headline: "", game: "" }, 5), "ONE TWO");
+  assert.equal(openingCaption({ thumbText: "one two three", headline: "", game: "" }, 5), "");
   assert.equal(
     openingCaption({ headline: "The Witcher 4", game: "The Witcher 4" }, 2),
     "WITCHER 4",

@@ -14,11 +14,14 @@ import type { Finding, RuleContext, RuleOutput } from "./rules.ts";
 import {
   capitalise,
   maskQuotes,
-  sentences,
+  sentenceSpans,
   stem,
   unmaskQuotes,
   wordsOf,
 } from "./text.ts";
+
+// The placeholder maskQuotes puts where a quotation was (text.ts OPEN).
+const QUOTE_MARK = //;
 
 export type RepeatGuard = "count" | "note";
 
@@ -112,17 +115,42 @@ export function repeats(
   if (!ctx.guard) return { segments, findings: [] };
   const findings: Finding[] = [];
   const note = ctx.guard === "note";
-  const flat: Array<{ seg: number; text: string }> = [];
+  const lastSeg = segments.length - 1;
   const masked = segments.map((s) => maskQuotes(s));
+  const flat: Array<{
+    seg: number;
+    text: string;
+    start: number;
+    end: number;
+    quoted: boolean;
+  }> = [];
   masked.forEach((m, seg) =>
-    sentences(m.text).forEach((text) => flat.push({ seg, text })),
+    sentenceSpans(m.text).forEach((sp) =>
+      flat.push({
+        seg,
+        text: sp.text.trim(),
+        start: sp.start,
+        end: sp.end,
+        quoted: QUOTE_MARK.test(sp.text),
+      }),
+    ),
   );
+  /** A sentence as said, quotations back in, for notes. */
+  const said = (i: number) =>
+    unmaskQuotes(flat[i]!.text, masked[flat[i]!.seg]!.quotes);
+  // The loop line echoes the hook on purpose (the Script Format Contract's callback): that pair is never a repeat.
+  const loopEcho = (a: number, b: number) =>
+    segments.length > 2 && flat[a]!.seg === 0 && flat[b]!.seg === lastSeg;
 
-  // 1. A sentence said twice (same words, punctuation aside). A fault on both arms.
+  // 1. A sentence said twice (same words, punctuation aside). A fault on both arms. A sentence holding a quotation is
+  // left alone: quotations are masked per line, so two different quotes would read alike.
   const drop = new Set<number>();
   const dup = new Set<number>();
   const seen = new Map<string, number>();
+  const left = new Map<number, number>();
+  flat.forEach((f) => left.set(f.seg, (left.get(f.seg) ?? 0) + 1));
   flat.forEach((f, i) => {
+    if (f.quoted) return;
     const p = plain(f.text);
     if (wordsOf(p).length < 4) return;
     const first = seen.get(p);
@@ -131,26 +159,34 @@ export function repeats(
       return;
     }
     dup.add(i);
-    const sameSeg = flat.filter((x) => x.seg === f.seg).length;
-    const last = f.seg === segments.length - 1;
-    const droppable = ctx.fix && !ctx.locked?.[f.seg] && sameSeg > 1 && !last;
+    if (loopEcho(first, i)) return;
+    // Drop only while the line keeps a sentence of its own; never the loop line or a quote beat.
+    const droppable =
+      ctx.fix &&
+      !ctx.locked?.[f.seg] &&
+      f.seg !== lastSeg &&
+      (left.get(f.seg) ?? 0) > 1;
+    const shown = said(i);
     findings.push({
       rule: "repetition.sentence",
-      text: `"${f.text.slice(0, 60)}" said twice`,
+      text: `"${shown.slice(0, 60)}" said twice`,
       ...(droppable
         ? {}
         : {
-            note: `The sentence "${f.text}" is said twice; say it once and use the second place for something new.`,
+            note: `The sentence "${shown}" is said twice; say it once and use the second place for something new.`,
           }),
     });
-    if (droppable) drop.add(i);
+    if (droppable) {
+      drop.add(i);
+      left.set(f.seg, left.get(f.seg)! - 1);
+    }
   });
 
   // 2. A phrase of three content words said again in a later sentence (names aside: the naming rule has those).
   const phraseAt = new Map<string, number>();
   const phrasePairs = new Set<string>();
   flat.forEach((f, i) => {
-    if (dup.has(i)) return;
+    if (dup.has(i) || f.quoted) return;
     const cw = contentWords(f.text);
     for (let k = 0; k + 3 <= cw.length; k++) {
       const tri = cw.slice(k, k + 3);
@@ -161,17 +197,17 @@ export function repeats(
         phraseAt.set(key, i);
         continue;
       }
-      if (at === i || dup.has(i)) continue;
+      if (at === i || loopEcho(at, i)) continue;
       const pair = `${at}:${i}`;
       if (phrasePairs.has(pair)) continue;
       phrasePairs.add(pair);
-      const words = wordsOf(f.text);
+      const now = said(i);
       findings.push({
         rule: "repetition.phrase",
         text: `"${key}" said again`,
         ...(note
           ? {
-              note: `"${f.text.slice(0, 70)}${words.length > 12 ? "..." : ""}" says again what "${flat[at]!.text.slice(0, 50)}..." already said (${key}); give the second one a new fact or cut it.`,
+              note: `"${now.slice(0, 70)}${now.length > 70 ? "..." : ""}" says again what "${said(at).slice(0, 50)}..." already said (${key}); give the second one a new fact or cut it.`,
             }
           : {}),
       });
@@ -203,13 +239,24 @@ export function repeats(
   }
 
   if (!drop.size) return { segments, findings };
-  let k = 0;
+  // Cut each dropped sentence out of its line by position, so the rest of the line keeps its own spacing and case.
   const out = segments.map((s, seg) => {
-    const ss = sentences(masked[seg]!.text);
-    const keep = ss.filter(() => !drop.has(k++));
-    return keep.length === ss.length
-      ? s
-      : unmaskQuotes(capitalise(keep.join(" ")), masked[seg]!.quotes);
+    const gone = flat
+      .map((f, i) => ({ f, i }))
+      .filter(({ f, i }) => f.seg === seg && drop.has(i));
+    if (!gone.length) return s;
+    let t = masked[seg]!.text;
+    let firstGone = false;
+    for (const { f } of gone.reverse()) {
+      // Take the space after the sentence with it (or the space before, at the end of a line).
+      const after = t.slice(f.end).match(/^\s*/)![0].length;
+      if (f.start === 0) firstGone = true;
+      t =
+        f.end + after >= t.length
+          ? t.slice(0, f.start).trimEnd()
+          : t.slice(0, f.start) + t.slice(f.end + after);
+    }
+    return unmaskQuotes(firstGone ? capitalise(t) : t, masked[seg]!.quotes);
   });
   return { segments: out, findings };
 }

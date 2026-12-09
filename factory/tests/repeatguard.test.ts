@@ -48,7 +48,7 @@ test("a sentence said twice is dropped on both arms when its line keeps another 
   }
 });
 
-test("a repeated sentence that is a whole line, or the loop line, goes to the writer instead", () => {
+test("a repeated sentence that is a whole line goes to the writer instead; the loop echoing the hook is exempt", () => {
   const segs = [
     "Twin Peaks is back.",
     "Twin Peaks is back.",
@@ -58,7 +58,7 @@ test("a repeated sentence that is a whole line, or the loop line, goes to the wr
   const r = repeats(segs, ctx("count"));
   assert.deepEqual(r.segments, segs);
   const s = r.findings.filter((f) => f.rule === "repetition.sentence");
-  assert.equal(s.length, 2);
+  assert.equal(s.length, 1);
   assert.ok(s.every((f) => f.note?.includes("said twice")));
 });
 
@@ -181,4 +181,51 @@ test("on a Short, the repeated sentence goes and the fact guard still passes", (
     humaniseShortProblems(s, on.script, on.result.removedFigures),
     [],
   );
+});
+
+test("different quotations in two lines are never read as one sentence", () => {
+  const segs = [
+    "Hook line here.",
+    'Valve said "we are finished with it" about the next game. More words here now.',
+    'Valve said "a totally different thing" about the next game. Another line follows.',
+    "Loop.",
+  ];
+  const r = repeats(segs, ctx("note"));
+  assert.deepEqual(r.segments, segs);
+  assert.equal(r.findings.filter((f) => f.rule === "repetition.sentence").length, 0);
+  assert.ok(r.findings.every((f) => !/[]/.test(`${f.text}${f.note ?? ""}`)));
+});
+
+test("a line that repeats an earlier line whole keeps one sentence and the fact guard passes", () => {
+  const s = goodScript({
+    hook: "Starfield's expansion is late.",
+    beats: [
+      {
+        narration: "The price is sixty dollars now. It ships in March this year.",
+        visual: { kind: "stat", primary: "$60", secondary: "" },
+      },
+      {
+        narration: "The price is sixty dollars now. It ships in March this year.",
+        visual: { kind: "date", primary: "March", secondary: "" },
+      },
+    ],
+  });
+  const on = humaniseShort(s, { mode: "fix", repeatGuard: "count" });
+  assert.equal(on.result.before.counts["repetition.sentence"], 2);
+  assert.ok(on.script.beats[1]!.narration.trim().length > 0);
+  assert.deepEqual(humaniseShortProblems(s, on.script, on.result.removedFigures), []);
+  // The copy left in place goes to the writer as a note.
+  assert.ok(on.result.after.notes.some((n) => /said twice/.test(n)));
+});
+
+test("the loop line echoing the hook is not a repeat", () => {
+  const segs = ["The Scooter Brothers are back in GTA 6.", "Beat one is here.", "The take.", "And the Scooter Brothers are back in GTA 6."];
+  const r = repeats(segs, ctx("note"));
+  assert.equal(r.findings.filter((f) => f.rule !== "repetition.name").length, 0);
+});
+
+test("a drop keeps the rest of the line as written", () => {
+  const segs = ["Blue Shift came out in 2001 on PC.", "it was quiet.  Blue Shift came out in 2001 on PC. Then more.", "x", "y"];
+  const r = repeats(segs, ctx("count"));
+  assert.equal(r.segments[1], "it was quiet.  Then more.");
 });

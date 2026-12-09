@@ -383,8 +383,11 @@ export function humaniseShort(
   if (s.stamp?.word && result.changed) {
     const word = s.stamp.word.toLowerCase();
     const has = (t: string) => t.toLowerCase().includes(word);
+    // With the repeat guard on, a dropped duplicate may have been the line's only stamp word while the first copy
+    // still says it: restore only when the word has gone from the whole Short.
+    const stillSaid = !!opts.repeatGuard && shortSegments(out).some(has);
     const segsNow = shortSegments(out).map((t, i) =>
-      has(segs[i]!) && !has(t) ? segs[i]! : t,
+      has(segs[i]!) && !has(t) && !stillSaid ? segs[i]! : t,
     );
     out = withShortSegments(out, segsNow);
   }

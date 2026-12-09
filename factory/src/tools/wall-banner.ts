@@ -70,10 +70,13 @@ async function main(): Promise<void> {
     try {
       const serveUrl = await getBundle();
       const inputProps = { ...WALL_BANNER, tiles: files.map((f) => `${served.url}/${f}`) };
+      // REMOTION_BROWSER_EXECUTABLE, as the factory's own renders take it (config.ts browserExecutable).
+      const browserExecutable = process.env.REMOTION_BROWSER_EXECUTABLE || undefined;
       const composition = await selectComposition({
         serveUrl,
         id: "WallBanner",
         inputProps,
+        browserExecutable,
       });
       await fs.mkdir(path.dirname(out), { recursive: true });
       await renderStill({
@@ -81,6 +84,7 @@ async function main(): Promise<void> {
         serveUrl,
         output: out,
         inputProps,
+        browserExecutable,
         imageFormat: "png",
         chromiumOptions: {
           gl:

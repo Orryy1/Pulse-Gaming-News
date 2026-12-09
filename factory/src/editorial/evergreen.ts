@@ -18,7 +18,7 @@ import { spoilerProblems, normTitle } from "./spoilers.ts";
 import { z } from "zod";
 import { voiceTagsField } from "../voice/tags.ts";
 import type { Llm } from "./llm.ts";
-import { FootageSchema, type Script, type BeatVisual } from "./schema.ts";
+import { FootageSchema, ScriptSchema, type Script, type BeatVisual } from "./schema.ts";
 import type { SteamFacts } from "../assets/steam.ts";
 import { factsText } from "../assets/steam.ts";
 
@@ -215,6 +215,10 @@ export const EvergreenScriptSchema = z.object({
       ),
     description: z.string().describe("2-4 sentences. No hashtags"),
     tags: z.array(z.string()),
+    // The search tile's words (src/shortthumb.ts), as on every other Short (brand review, 9 Dec 2026).
+    thumb_text: ScriptSchema.shape.youtube.shape.thumb_text.describe(
+      `${ScriptSchema.shape.youtube.shape.thumb_text.description} On a ranking the words never name number one or any placing (that is the payoff).`,
+    ),
   }),
   claims: z.array(
     z.object({

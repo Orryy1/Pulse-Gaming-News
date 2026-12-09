@@ -742,3 +742,135 @@ export const DailyBanner: React.FC<DailyBannerProps> = ({ headline, accent, line
     </div>
   </AbsoluteFill>
 );
+
+// ------------------------------------------------------------------ the thumbnail-wall banner (brand review, 9 Dec 2026)
+
+/**
+ * The benchmark (9 Dec 2026): the biggest gaming channels' banners read as "games" at a glance (gameranx and The Act
+ * Man fill theirs with game art; IGN and GameSpot carry one bold mark), while ours was a black field with small type
+ * and a schedule that had gone stale. This one stands Pulse's own recent thumbnails behind the lockup as a tilted,
+ * dimmed wall, so desktop and TV show the channel's actual videos, and keeps everything a phone shows (the mark, the
+ * lockup and one line) inside the centre safe box at sizes that still read when that box is about 360 px wide.
+ * No times or days on it: a schedule on a banner goes stale the first time the slots move.
+ */
+export type WallBannerProps = {
+  /** Pulse's own published thumbnails (16:9 image URLs); repeated to fill the wall. */
+  tiles: string[];
+  /** The line under the lockup; the last word is drawn in amber. */
+  line: string;
+  ticker: string[];
+};
+
+export const WALL_BANNER: WallBannerProps = {
+  tiles: [],
+  line: "GAMING NEWS, CHECKED.",
+  ticker: ["GTA 6 LIVE", "THE WHY", "RANKINGS", "DOCUMENTARIES", "BUY, WAIT OR SKIP", "RELEASE DATES", "PRICES", "LEAKS"],
+};
+
+const WALL_COLS = 7;
+const WALL_ROWS = 6;
+const TILE_W = 560;
+const TILE_H = 315;
+const TILE_GAP = 18;
+
+/**
+ * The wall's cells in reading order (pure): every picture is used (up to one per cell) and no picture sits directly
+ * under or beside itself.
+ */
+export function wallCells(count: number, cols = WALL_COLS, rows = WALL_ROWS): number[] {
+  if (count <= 0) return [];
+  // The pictures in turn, row after row; only when a row is a whole number of laps (7 pictures on 7 columns) would a
+  // picture stack on itself, and then each row steps one further.
+  let shift = 0;
+  while (count > 1 && (cols + shift) % count === 0) shift++;
+  const out: number[] = [];
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) out.push((r * (cols + shift) + c) % count);
+  return out;
+}
+
+export const WallBanner: React.FC<WallBannerProps> = ({ tiles, line, ticker }) => {
+  const cells = wallCells(tiles.length);
+  const words = line.trim().split(/\s+/);
+  const last = words.pop() ?? "";
+  const gridW = WALL_COLS * TILE_W + (WALL_COLS - 1) * TILE_GAP;
+  const gridH = WALL_ROWS * TILE_H + (WALL_ROWS - 1) * TILE_GAP;
+  return (
+    <AbsoluteFill style={{ background: INK, overflow: "hidden" }}>
+      {cells.length ? (
+        <div
+          style={{
+            position: "absolute",
+            left: (2560 - gridW) / 2,
+            top: (1440 - gridH) / 2,
+            width: gridW,
+            height: gridH,
+            display: "grid",
+            gridTemplateColumns: `repeat(${WALL_COLS}, ${TILE_W}px)`,
+            gap: TILE_GAP,
+            transform: "rotate(-7deg) scale(1.08)",
+          }}
+        >
+          {cells.map((t, i) => (
+            <Img
+              key={i}
+              src={tiles[t]!}
+              style={{
+                width: TILE_W,
+                height: TILE_H,
+                objectFit: "cover",
+                borderRadius: 14,
+                filter: "brightness(0.62) saturate(1.05)",
+              }}
+            />
+          ))}
+        </div>
+      ) : null}
+      {/* Dark in the middle where the words are, the videos brighter towards the edges desktop and TV show. */}
+      <AbsoluteFill
+        style={{
+          background: `radial-gradient(42% 30% at 50% 50%, rgba(11,11,14,0.94) 0%, rgba(11,11,14,0.88) 55%, rgba(11,11,14,0.55) 100%)`,
+        }}
+      />
+      <AbsoluteFill
+        style={{
+          background: `linear-gradient(180deg, rgba(11,11,14,0.55) 0%, rgba(11,11,14,0) 22%, rgba(11,11,14,0) 78%, rgba(11,11,14,0.6) 100%)`,
+        }}
+      />
+      <Box style={{ justifyContent: "center", gap: 56 }}>
+        <Mark size={300} />
+        <div style={{ display: "flex", flexDirection: "column", gap: 22 }}>
+          <div style={{ display: "flex", alignItems: "stretch" }}>
+            <div style={{ background: PAPER, color: INK, fontFamily: DISPLAY, fontSize: 168, lineHeight: 1, padding: "8px 32px 4px" }}>
+              PULSE
+            </div>
+            <div style={{ background: AMBER, color: INK, fontFamily: DISPLAY, fontSize: 168, lineHeight: 1, padding: "8px 32px 4px" }}>
+              GAMING
+            </div>
+          </div>
+          <div style={{ fontFamily: DISPLAY, fontSize: 92, lineHeight: 1, color: PAPER, letterSpacing: 2, whiteSpace: "nowrap" }}>
+            {words.join(" ")} <span style={{ color: AMBER }}>{last}</span>
+          </div>
+        </div>
+      </Box>
+      <div
+        style={{
+          position: "absolute",
+          left: 0,
+          right: 0,
+          top: SAFE.top + SAFE.height + 40,
+          height: 78,
+          background: AMBER,
+          display: "flex",
+          alignItems: "center",
+          overflow: "hidden",
+          whiteSpace: "nowrap",
+          boxShadow: "0 12px 40px rgba(0,0,0,0.55)",
+        }}
+      >
+        <div style={{ fontFamily: DISPLAY, fontSize: 54, color: INK, letterSpacing: 2, paddingLeft: 40 }}>
+          {Array.from({ length: 3 }, () => ticker.join(" ◆ ")).join(" ◆ ")}
+        </div>
+      </div>
+    </AbsoluteFill>
+  );
+};

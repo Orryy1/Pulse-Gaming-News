@@ -34,6 +34,8 @@ import {
   SERIES_BANNER,
   DailyBanner,
   DAILY_BANNER,
+  WallBanner,
+  WALL_BANNER,
   BroadcastCover,
 } from "./BrandConcepts.tsx";
 import {
@@ -318,6 +320,13 @@ export const RemotionRoot: React.FC = () => (
       fps={TRAILER_FPS}
       width={TRAILER_W}
       height={TRAILER_H}
+    />
+    <Still
+      id="WallBanner"
+      component={WallBanner}
+      width={2560}
+      height={1440}
+      defaultProps={WALL_BANNER}
     />
     <Still
       id="SeriesBanner"

@@ -185,7 +185,7 @@ export function siteOf(
     const m = line.match(/([\w.-]+)\.(?:ts|mts|js|mjs|tsx):\d+:\d+/);
     if (!m) continue;
     const name = m[1]!;
-    // maxplan, localFirstRouter, localLlm and voicetags sit between a caller and this router: the caller is the site, not them.
+    // maxplan, localFirstRouter, localLlm, voicetags and spendcap sit between a caller and this router: the caller is the site, not them.
     if (
       name === "codex" ||
       name === "llm" ||
@@ -193,7 +193,8 @@ export function siteOf(
       name === "maxplan" ||
       name === "localFirstRouter" ||
       name === "localLlm" ||
-      name === "voicetags"
+      name === "voicetags" ||
+      name === "spendcap"
     )
       continue;
     return name;
@@ -431,6 +432,23 @@ export function createCodexLlm(fallback: Llm, opts: CodexOptions): Llm {
     site: string,
     primaryErr: unknown,
   ): Promise<z.infer<S>> => {
+    // The strongest work (the top tier, and any call with pictures) never goes to the free fallback. When Claude and Codex
+    // are really unavailable (Claude's limit, Codex's breaker) it waits for them like a spent API allowance
+    // (src/editorial/spendcap.ts), its tries kept; any other failure (a format too big, a bad answer) stands (5 Dec 2026).
+    if ((o.tier ?? "top") === "top" || imagesOf(o.content).length > 0) {
+      if (!(claudeOut() || codexBreaker.isOpen() || isUsageLimit(primaryErr))) throw primaryErr;
+      const now = Date.now();
+      const breakerUntil = Date.parse(codexBreaker.snapshot().until ?? "");
+      const back = [limitUntil, breakerUntil].filter((t) => Number.isFinite(t) && t > now);
+      const until = new Date(back.length ? Math.min(...back) : now + LIMIT_HOLD_MS);
+      log("warn", "Claude and Codex unavailable; the strongest work waits rather than going local", { site });
+      const wait = new Error(
+        `waiting for allowance until ${until.toISOString()}: Claude's API key and Codex are both unavailable, so ${site} waits rather than going to the local model`,
+        { cause: primaryErr },
+      );
+      wait.name = "AllowanceWaitError";
+      throw wait;
+    }
     if (!opts.emergencyFallback) throw primaryErr;
     try {
       log("warn", "Claude and Codex unavailable; trying emergency fallback", {
@@ -456,6 +474,15 @@ export function createCodexLlm(fallback: Llm, opts: CodexOptions): Llm {
     try {
       return await fallback.structured(o);
     } catch (err) {
+      // The key's allowance is spent (API_CYCLE_USD, src/editorial/spendcap.ts): Codex takes the call when it can,
+      // and otherwise the wait goes up as it is, never to the emergency fallback (the top tier must not go local).
+      if ((err as Error)?.name === "AllowanceWaitError") {
+        if (!afterCodex && !codexBreaker.isOpen() && (!hasImages || opts.vision)) {
+          log("warn", "API allowance spent, Codex answers", { site });
+          return viaCodex(o, site, imagesOf(o.content), false, err);
+        }
+        throw err;
+      }
       // A format too big for Claude: Codex takes the call (never back here again after Codex itself failed).
       if (
         opts.grammarFallback &&
@@ -502,8 +529,11 @@ export function createCodexLlm(fallback: Llm, opts: CodexOptions): Llm {
     site: string,
     images: ReturnType<typeof imagesOf>,
     fromClaude = false,
+    /** The key's allowance wait that sent this call here: a Codex failure gives it back, never another provider. */
+    waiting?: unknown,
   ): Promise<z.infer<S>> => {
       if (codexBreaker.isOpen()) {
+        if (waiting) throw waiting;
         const snap = codexBreaker.snapshot();
         const holdErr = new Error(
           `codex circuit open until ${snap.until ?? "reset"} (${snap.lastReason ?? "usage limit"})`,
@@ -597,6 +627,13 @@ export function createCodexLlm(fallback: Llm, opts: CodexOptions): Llm {
       } catch (err) {
         if (isCodexUsageLimit(err)) {
           codexBreaker.trip((err as Error)?.message ?? String(err));
+        }
+        if (waiting) {
+          log("warn", "codex failed while the API allowance is spent; the step waits", {
+            site,
+            error: (err as Error).message.slice(0, 300),
+          });
+          throw waiting;
         }
         // Claude is out of allowance too: fail or try emergency fallback rather than asking Claude again.
         const skip = claudeOut()

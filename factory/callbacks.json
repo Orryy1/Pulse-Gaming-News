@@ -35,13 +35,18 @@
             "start": 0,
             "end": 20,
             "credit": "@AutumnTheCuzzy",
-            "checked": false
+            "checked": true
+          },
+          "hear": {
+            "from": 4.4,
+            "to": 6.3,
+            "words": "Scooter brothers!"
           }
         },
         {
           "game": "Grand Theft Auto V",
           "year": 2013,
-          "fact": "In GTA 5, when you switch to Trevor there's a chance you find him on a scooter, tailing a stranger on another scooter and yelling 'Scooter brothers!' himself.",
+          "fact": "In GTA 5, when you switch to Trevor there's a chance you find him on a scooter, tailing a stranger on another scooter and yelling 'Scooter brother!' himself.",
           "status": "verified",
           "sources": [
             {
@@ -56,10 +61,15 @@
           "clip": {
             "kind": "youtube",
             "id": "vpFixFVNE6s",
-            "start": 0,
-            "end": 20,
+            "start": 46,
+            "end": 56,
             "credit": "@GTASeriesVideos",
-            "checked": false
+            "checked": true
+          },
+          "hear": {
+            "from": 53,
+            "to": 54.5,
+            "words": "Scooter brother!"
           }
         },
         {

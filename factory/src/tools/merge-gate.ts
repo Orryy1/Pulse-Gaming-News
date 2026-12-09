@@ -34,7 +34,8 @@ import {
   reviewed,
   unexpectedFailures,
 } from "../handsoff/mergegate.ts";
-import { rendering } from "../handsoff/pulsewatch.ts";
+import { rendering } from "../handsoff/rendering.ts";
+import { testEnv } from "./gateenv.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const STAGE =
@@ -454,7 +455,7 @@ function main(): void {
       "-c",
       `node --import tsx --test ${concFlag}--test-reporter=tap tests/*.test.ts > "${tap.replace(/\\/g, "/")}" 2>&1`,
     ],
-    { cwd: fdir, timeout: 60 * 60_000 },
+    { cwd: fdir, timeout: 60 * 60_000, env: testEnv() },
   );
   const res = parseTap(fs.existsSync(tap) ? fs.readFileSync(tap, "utf8") : "");
   record.tests = { pass: res.pass, fail: res.fail, exit: t.code };

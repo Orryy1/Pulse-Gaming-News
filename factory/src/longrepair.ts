@@ -486,3 +486,30 @@ export function repairLongform<T extends LongDraft>(
   }
   return { draft: d, repairs, unrepaired, cut };
 }
+
+/** The repairs that never touch a spoken line: a rank card's year, a card, the description. */
+const CARD_ONLY = new Set<LongRepair["kind"]>(["card_year", "drop_card", "drop_description"]);
+
+/**
+ * The blockers the writer's mend cannot fix but the plain repair can without touching a spoken line (5 Dec 2026: 14
+ * long rankings in a week were lost with only a rank card's wrong year left after the mend). Each blocker is tried on
+ * its own and kept only when every repair it needs is a card or description fix; the rest go to the writer's mend,
+ * which keeps its own sentence and length rules. Nothing is ever cut here (no cut budget).
+ */
+export function plainCardFixes<T extends LongDraft>(
+  draft: T,
+  blockers: readonly string[],
+  speak: (t: string) => string = (t) => t,
+): { draft: T; repairs: LongRepair[]; rest: string[] } {
+  let d = draft;
+  const repairs: LongRepair[] = [];
+  const rest: string[] = [];
+  for (const b of blockers) {
+    const r = repairLongform(d, [b], speak, { maxCutShare: 0 });
+    if (!r.unrepaired.length && r.repairs.length && r.repairs.every((x) => CARD_ONLY.has(x.kind))) {
+      d = r.draft;
+      repairs.push(...r.repairs);
+    } else rest.push(b);
+  }
+  return { draft: d, repairs, rest };
+}

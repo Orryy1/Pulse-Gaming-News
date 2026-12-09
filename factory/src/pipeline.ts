@@ -17,7 +17,7 @@ import { packagingAtLeast } from "./packaging/settings.ts";
 import { openSession, growFromSteam, growFromResearch, growFromArticles } from "./factvault/session.ts";
 import { applyFixes as applyVaultFixes, type Fix as VaultFix } from "./factvault/check.ts";
 import { repairBlockers } from "./factrepair.ts";
-import { longWords, repairLongform } from "./longrepair.ts";
+import { longWords, plainCardFixes, repairLongform } from "./longrepair.ts";
 import { MEND_ROUNDS, mendLongDraft } from "./longmend.ts";
 import { disciplineChapter, docFactLine } from "./docfacts.ts";
 import { countedTitle, disciplineLongform, preFlagFeedback, titleClaimsEvery } from "./editorial/longfacts.ts";
@@ -392,6 +392,7 @@ import { trendingBlock } from "./discovery/demand.ts";
 import { screenFrames } from "./assets/localvision.ts";
 import { isVisionPaused, whenVisionPaused } from "./assets/visionrelay.ts";
 import { REVIEWER_SLOT_MARGIN_MINUTES, lacksReviewer, reviewerRetryAt, reviewerWaitingSince } from "./reviewerwait.ts";
+import { ALLOWANCE_WAIT_HOURS, allowanceRetryAt, lacksAllowance, rethrowIfWaiting } from "./editorial/spendcap.ts";
 import { clipKey } from "./qa/recut.ts";
 import { reconClip } from "./render/fillerplan.ts";
 import { NARRATOR_RETRY_MINUTES, NARRATOR_SLOT_MARGIN_MINUTES, NARRATOR_WAIT_HOURS, SHORT_NARRATOR_RETRY_MINUTES, earlierFaults, failedChecks, lacksNarrator, longUnfinished, shortNarratorWaitHours, waitingSince } from "./narratorwait.ts";
@@ -1058,7 +1059,7 @@ import {
   recordFailure,
   seenHashes,
   transition,
-  countProducing,
+  countProducing, producingHolders,
   takenSlots,
 } from "./episodes.ts";
 import { footageGate, libraryHasFootage, markLibraryFaults, shortLibraryMedia, type ShortLibraryMedia } from "./assets/shortlibrary.ts";
@@ -2216,6 +2217,16 @@ export async function gameCapCounts(
   return gameCountsToday(db, cfg.gameDayCap, cfg.timezone, now, reserved);
 }
 
+let lastSeatHolders = "";
+/** Logs which Shorts hold the production seats, once each time the set changes. */
+async function logSeatHolders(db: Db): Promise<void> {
+  const holders = await producingHolders(db);
+  const key = holders.map((h) => `${h.id}:${h.status}`).join(",");
+  if (key === lastSeatHolders) return;
+  lastSeatHolders = key;
+  log("info", "selection waits: production seats taken", { holders });
+}
+
 export async function maybeSelect(s: Services): Promise<string | undefined> {
   const { db, cfg } = s;
   const now = s.now();
@@ -2249,9 +2260,12 @@ export async function maybeSelect(s: Services): Promise<string | undefined> {
       await logEvent(db, seated, "why_seat", { producing, max: cfg.maxProducing });
       return seated;
     }
+    // 4 Dec 2026: the 22:00 slot went by with the seats taken for five hours and no record of by what.
+    await logSeatHolders(db).catch((err) => log("warn", "seat holders not read", { error: errorMessage(err) }));
     await bigStep(`waiting: ${cfg.maxProducing} Shorts are already in production`);
     return undefined;
   }
+  lastSeatHolders = ""; // the seats freed: the next wait is logged even if the same Shorts cause it
   const big = await bigStep();
   if (big) return big;
   const cut = await maybeSelectCutdown(s).catch((err) => {
@@ -8334,7 +8348,10 @@ async function repairLongRanking(
   const mend = async (at: typeof start, left: string[]): Promise<boolean> => {
     let d = at;
     for (let round = 1; round <= MEND_ROUNDS; round++) {
-      const next = await mendLongDraft(s.llm, d, left);
+      // 5 Dec 2026: a rank card's wrong year (or a card, the description) is fixed plainly first, since the writer's
+      // mend cannot change it; only the spoken lines go to the writer. Both are checked again together below.
+      const plain = plainCardFixes(d, left, speak);
+      const next = plain.rest.length ? await mendLongDraft(s.llm, plain.draft, plain.rest) : plain.draft;
       if (!next) {
         await logEvent(s.db, ep.id, "fact_repair", { outcome: "mend_not_possible", long: true, round, blockers: left });
         return false;
@@ -8344,6 +8361,8 @@ async function repairLongRanking(
         outcome: r.passed ? "mended" : "mend_recheck_failed",
         long: true,
         round,
+        via: plain.repairs.length ? (plain.rest.length ? "plain+writer" : "plain") : "writer",
+        ...(plain.repairs.length ? { repairs: plain.repairs } : {}),
         blockers: left,
         left: r.left,
         summary: r.summary,
@@ -9819,6 +9838,8 @@ async function stepScript(s: Services, ep: Episode): Promise<void> {
         question: draft.payoff!.question,
         answer: draft.payoff!.answer,
       }).catch((err) => {
+        // Waiting for paid allowance is not a failed read: the step waits rather than going on unread.
+        rethrowIfWaiting(err);
         log("warn", "payoff cold read failed; the draft goes on unread", { episode: ep.id, error: errorMessage(err) });
         return undefined;
       });
@@ -10355,6 +10376,7 @@ async function stepScript(s: Services, ep: Episode): Promise<void> {
         ],
       },
     }).catch((err) => {
+      rethrowIfWaiting(err);
       log("warn", "first-second panel failed; the opening stands", { episode: ep.id, error: errorMessage(err) });
       return undefined;
     });
@@ -10387,6 +10409,7 @@ async function stepScript(s: Services, ep: Episode): Promise<void> {
             question: settledScript.payoff.question,
             answer: settledScript.payoff.answer,
           }).catch((err) => {
+            rethrowIfWaiting(err);
             log("warn", "payoff cold read failed; recorded without it", { episode: ep.id, error: errorMessage(err) });
             return undefined;
           })
@@ -11575,6 +11598,7 @@ export async function gatherMedia(
         if (at >= 0 && images.length > 12) images.splice(at, 1);
       }
     } catch (err) {
+      rethrowIfWaiting(err);
       log("warn", "trailer frames not ranked", { episode: ep.id, error: errorMessage(err) });
     }
     await fs.rm(path.join(dir, "stillscore"), { recursive: true, force: true }).catch(() => undefined);
@@ -20020,6 +20044,60 @@ async function waitForReviewer(s: Services, ep: Episode, msg: string): Promise<b
   return true;
 }
 
+/**
+ * A step that failed only because the API key's allowance is used up for now (API_CYCLE_USD, src/editorial/spendcap.ts)
+ * waits with its tries unspent, at any step and in any lane: no paid call was made, so nothing about the video is at
+ * fault. It is tried hourly, and only past ALLOWANCE_WAIT_HOURS (long enough for Max's week and a paused Codex to come
+ * back) does it count its tries again. Once a day a note says what is waiting and why.
+ */
+async function waitForAllowance(s: Services, ep: Episode, msg: string): Promise<boolean> {
+  if (!lacksAllowance(msg)) return false;
+  // The clock is per step: a video that waited at one step and moved on starts afresh at the next.
+  const [row] = await s.db.query<{ at: string | null }>(
+    "SELECT min(created_at) AS at FROM events WHERE episode_id = $1 AND kind = 'allowance_wait' AND detail->>'status' = $2 AND created_at > COALESCE((SELECT max(created_at) FROM events WHERE episode_id = $1 AND kind = 'retried'), '-infinity')",
+    [ep.id, ep.status],
+  );
+  const since = row?.at ? new Date(row.at) : undefined;
+  const now = s.now();
+  if (since && now.getTime() - since.getTime() >= ALLOWANCE_WAIT_HOURS * 3_600_000) return false;
+  // At "voiced" every try renders again, so it is looked at four times less often.
+  const retryAt = allowanceRetryAt(msg, now, ep.status === "voiced" ? 4 : 1, ep.id);
+  await s.db.query(
+    `UPDATE episodes SET next_attempt_at = $2, last_error = $3, updated_at = now() WHERE id = $1 AND status = $4`,
+    [ep.id, retryAt, msg.slice(0, 2000), ep.status],
+  );
+  log("info", "video waits for API allowance", { id: ep.id, status: ep.status, retryAt: retryAt.toISOString() });
+  // The event's time is the clock's start, so it is written with the factory's own clock.
+  if (!since)
+    await s.db.query(
+      `INSERT INTO events (episode_id, kind, detail, created_at) VALUES ($1, 'allowance_wait', $2, $3)`,
+      [ep.id, JSON.stringify({ status: ep.status, why: msg.slice(0, 300) }), now],
+    );
+  await allowanceNote(s, msg, now).catch(() => undefined);
+  return true;
+}
+
+/** One note a day (UTC) while videos wait for allowance: how many, which, and why. Kept across restarts by the event. */
+async function allowanceNote(s: Services, msg: string, now: Date): Promise<void> {
+  const day = now.toISOString().slice(0, 10);
+  const [seen] = await s.db.query<{ n: string | number }>(
+    "SELECT count(*) AS n FROM events WHERE episode_id IS NULL AND kind = 'note' AND detail->>'allowanceDay' = $1",
+    [day],
+  );
+  if (Number(seen?.n ?? 0) > 0) return;
+  const waiting = await s.db.query<{ id: string; lane: string; status: string; headline: string | null }>(
+    `SELECT id, lane, status, COALESCE(script_json->>'headline', story_json->>'headline') AS headline FROM episodes
+       WHERE last_error LIKE '%waiting for allowance until %' AND status IN ('selected','scripted','voiced','rendered','awaiting_approval','approved','uploading')
+       ORDER BY created_at LIMIT 50`,
+  );
+  const names = waiting.slice(0, 5).map((w) => `"${(w.headline ?? w.id).slice(0, 60)}" (${w.lane}, ${w.status})`);
+  const reopens = msg.match(/waiting for allowance until (\d{4}-\d{2}-\d{2})/)?.[1];
+  const why = msg.replace(/^.*?waiting for allowance until \S+?: /s, "").replace(/,? (?:so|and) \S+ waits (?:for Max|rather).*$/s, "");
+  const text = `${waiting.length || 1} video${waiting.length === 1 ? " is" : "s are"} waiting for paid allowance${names.length ? `: ${names.join(", ")}${waiting.length > names.length ? ` and ${waiting.length - names.length} more` : ""}` : ""}. Why: ${why}. The step needs the strongest model (writing, checks or picture scoring), which never goes to the local model. Nothing is lost: they keep their tries, are looked at again every hour (every four hours at the render step), and go ahead by themselves when Max or Codex is back${reopens && msg.includes("(API_CYCLE_USD") ? `, or when the API allowance reopens on ${reopens}` : ""}.`;
+  await logEvent(s.db, null, "note", { text, allowanceDay: day });
+  await s.notify({ level: "info", content: `⏳ ${text}` }).catch(() => undefined);
+}
+
 /** On failure records it and backs off, alerting once it gives up. */
 async function advanceStep(s: Services, ep: Episode): Promise<boolean> {
   const step = STEPS[ep.status];
@@ -20033,6 +20111,7 @@ async function advanceStep(s: Services, ep: Episode): Promise<boolean> {
     const fatal = err instanceof FatalError;
     if (!fatal && (await waitForNarrator(s, ep, msg))) return false;
     if (!fatal && (await waitForReviewer(s, ep, msg))) return false;
+    if (!fatal && (await waitForAllowance(s, ep, msg))) return false;
     // An upload is tried again UPLOAD_RETRY_MINUTES apart (launch plan section 4: three tries, ten minutes apart).
     const attempts = await recordFailure(
       s.db,

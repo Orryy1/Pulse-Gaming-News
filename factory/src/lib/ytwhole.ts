@@ -24,6 +24,18 @@
 //   logged once as "youtube footage day": requests spent, seconds of footage they brought, cache hits.
 //
 // YT_WHOLE_VIDEO (default off) switches it all; off, every call is exactly today's section download.
+//
+// The PC's second tier (YT_PC_TIER, default off). The PC and the Mac mini share a direct cable, and only the PC can reach
+// the other machine, so the PC does all the copying (windows/ytlibrary-sync.mjs, every 15 minutes): it copies every kept
+// video into D:\pulse-data\ytlibrary (at most 400 GB, never taking D: under 320 GB free) and lists what it holds in
+// DATA_DIR/ytwhole/pc/mirrored.json. Here:
+// - a copy the PC also holds leaves the Mac's library first when space is short (least recently used among them); a copy
+//   only the Mac holds still leaves when nothing else can, so the Mac never fills;
+// - before a request is spent on a video the PC holds, the call asks for it back (DATA_DIR/ytwhole/pc/wanted/<id>.json)
+//   and, while the PC's job is running (its heartbeat, pc.json, under three minutes old), waits for it: background work
+//   YT_PC_WAIT_MINUTES (15), a long video YT_PC_LONG_WAIT_MINUTES (5), a Short YT_PC_SHORT_WAIT_SECONDS (60, taken off
+//   its whole download's own time, so a Short never waits longer than before). Not back in time: exactly as before;
+// - the PC counts each video it sends back in the day's numbers ("youtube footage day": pcReturns, clipsFromPc).
 
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -37,6 +49,7 @@ import { writableDir } from "../voddir.ts";
 import { cookieArgs, envCookiesFile, envSwitch } from "./ytsignin.ts";
 import {
   cacheKey,
+  callClass,
   currentYtPriority,
   ytGuard,
   type YtPriority,
@@ -92,6 +105,14 @@ export interface WholeSettings {
   urgentTimeoutMs: number;
   /** DATA_DIR: the scene indexes' proxies are looked at too. */
   dataDir: string;
+  /** YT_PC_TIER: the PC keeps a second copy of the library and sends videos back when asked (default off). */
+  pcTier: boolean;
+  /** YT_PC_WAIT_MINUTES (15): how long background library work waits for the PC to send a video back. */
+  pcWaitMs: number;
+  /** YT_PC_LONG_WAIT_MINUTES (5): how long a long video's own call waits for the PC. */
+  pcLongWaitMs: number;
+  /** YT_PC_SHORT_WAIT_SECONDS (60): how long a Short's own call waits for the PC (taken off its whole download's time). */
+  pcShortWaitMs: number;
 }
 
 const num = (v: string | undefined, d: number): number => {
@@ -119,6 +140,10 @@ export function wholeSettings(
     shareWaitMs: num(env.YT_WHOLE_SHARE_WAIT_MINUTES, 20) * 60_000,
     urgentTimeoutMs: (num(env.YT_WHOLE_URGENT_TIMEOUT_MINUTES, 10) || 10) * 60_000,
     dataDir,
+    pcTier: /^(true|1|yes|on)$/i.test(String(env.YT_PC_TIER ?? "").trim()),
+    pcWaitMs: num(env.YT_PC_WAIT_MINUTES, 15) * 60_000,
+    pcLongWaitMs: num(env.YT_PC_LONG_WAIT_MINUTES, 5) * 60_000,
+    pcShortWaitMs: num(env.YT_PC_SHORT_WAIT_SECONDS, 60) * 1000,
   };
 }
 
@@ -291,6 +316,8 @@ export interface WholeEntry {
   audio: boolean;
   bytes: number;
   at: string;
+  /** When the PC sent this copy back (written by windows/ytlibrary-sync.mjs); undefined for a copy fetched here. */
+  fromPc?: string;
 }
 
 /**
@@ -360,19 +387,27 @@ export function cutArgs(
   return out;
 }
 
-/** The copies to remove, least recently used first, until the rest fit `capBytes` (pure); busy copies stay. */
+/**
+ * The copies to remove until the rest fit `capBytes` (pure): copies the PC also holds first, then the rest, least
+ * recently used first within each; busy copies stay.
+ */
 export function evictionPlan(
   entries: ReadonlyArray<{
     id: string;
     bytes: number;
     usedAt: number;
     busy: boolean;
+    /** The PC holds the same copy (YT_PC_TIER): safe to remove, it can come back. */
+    mirrored?: boolean;
   }>,
   capBytes: number,
 ): string[] {
   let total = entries.reduce((n, e) => n + e.bytes, 0);
   const out: string[] = [];
-  for (const e of [...entries].sort((a, b) => a.usedAt - b.usedAt)) {
+  const order = [...entries].sort(
+    (a, b) => Number(Boolean(b.mirrored)) - Number(Boolean(a.mirrored)) || a.usedAt - b.usedAt,
+  );
+  for (const e of order) {
     if (total <= capBytes) break;
     if (e.busy) continue;
     out.push(e.id);
@@ -602,7 +637,9 @@ export function isWholeCached(
   s: WholeSettings = wholeSettings(),
 ): boolean {
   if (!s.on || !videoId) return false;
-  return libraries(s).some((l) => Boolean(readEntry(l.dir, videoId)));
+  if (libraries(s).some((l) => Boolean(readEntry(l.dir, videoId)))) return true;
+  // A copy the PC holds comes back with no request either (YT_PC_TIER), while the PC's job is running.
+  return s.pcTier && pcAlive(s) && pcMirrored(s).has(videoId);
 }
 
 /** Reasons a video is not fetched whole for a while (too long, failed as a whole), and until when. */
@@ -654,6 +691,88 @@ export function noteVideoDuration(
     now + 30 * DAY,
     `longer than ${Math.round(s.maxSeconds / 60)} minutes`,
   );
+}
+
+// ---------------------------------------------------------------- the PC's second tier
+
+const pcDir = (s: Pick<WholeSettings, "stateDir">) => path.join(s.stateDir, "pc");
+/** The PC's job counts as running while its heartbeat is younger than this (it runs about 13.5 of every 15 minutes). */
+const PC_ALIVE_MS = 3 * 60_000;
+/** A list of the PC's copies older than this is not trusted (its job has not run for a week). */
+const PC_LIST_STALE_MS = 7 * DAY;
+
+/** The copies the PC holds, by video (DATA_DIR/ytwhole/pc/mirrored.json, written by the PC); empty when off or stale. */
+export function pcMirrored(
+  s: WholeSettings,
+  now = Date.now(),
+): Map<string, WholeEntry> {
+  const out = new Map<string, WholeEntry>();
+  if (!s.on || !s.pcTier) return out;
+  const doc = readJson<{ ms?: number; videos?: Record<string, WholeEntry> }>(
+    path.join(pcDir(s), "mirrored.json"),
+  );
+  if (!doc?.videos || !(now - Number(doc.ms ?? 0) < PC_LIST_STALE_MS))
+    return out;
+  for (const [id, e] of Object.entries(doc.videos))
+    if (
+      /^[\w-]{11}$/.test(id) &&
+      e?.videoId === id &&
+      ownFile(id, String(e.file ?? "")) &&
+      Number(e.bytes) > 0 &&
+      Number(e.duration) > 0
+    )
+      out.set(id, e);
+  return out;
+}
+
+/** True while the PC's job is running: its heartbeat (DATA_DIR/ytwhole/pc/pc.json) is under three minutes old. */
+export function pcAlive(
+  s: Pick<WholeSettings, "stateDir">,
+  now = Date.now(),
+): boolean {
+  const age = now - Number(readJson<{ ms?: number }>(path.join(pcDir(s), "pc.json"))?.ms ?? 0);
+  return age > -PC_ALIVE_MS && age < PC_ALIVE_MS;
+}
+
+/** Asks the PC to send a video back into the library folder `dir` (one small file per video, written whole). */
+export function askPc(
+  s: Pick<WholeSettings, "stateDir">,
+  videoId: string,
+  dir: string,
+  priority: YtPriority,
+  now = Date.now(),
+): void {
+  try {
+    const wanted = path.join(pcDir(s), "wanted");
+    fs.mkdirSync(wanted, { recursive: true });
+    const file = path.join(wanted, `${videoId}.json`);
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(
+      tmp,
+      JSON.stringify({ videoId, dir, priority, at: new Date(now).toISOString(), ms: now }),
+    );
+    fs.renameSync(tmp, file);
+  } catch {
+    // an ask that cannot be written only costs the request it would have saved
+  }
+}
+
+/**
+ * How long a call waits for the PC to send a video back (pure): not at all while its job is not running. Background
+ * means a background child (YT_CLASS=background); a call in the factory itself with no episode step around it waits as
+ * long as a long video's.
+ */
+export function pcWaitMs(
+  s: Pick<WholeSettings, "pcWaitMs" | "pcLongWaitMs" | "pcShortWaitMs">,
+  priority: YtPriority,
+  running: boolean,
+): number {
+  if (!running) return 0;
+  return priority === "short"
+    ? s.pcShortWaitMs
+    : priority === "long"
+      ? s.pcLongWaitMs
+      : s.pcWaitMs;
 }
 
 const alive = (pid: number): boolean => {
@@ -737,11 +856,13 @@ export function pruneLibrary(
   if (!names.includes(LIBRARY_MARK)) return [];
   const busy = busyIds(s, now);
   if (keepId) busy.add(keepId);
+  const onPc = pcMirrored(s, now);
   const entries: Array<{
     id: string;
     bytes: number;
     usedAt: number;
     busy: boolean;
+    mirrored: boolean;
   }> = [];
   for (const name of names) {
     if (!/^[\w-]{11}\.json$/.test(name)) continue;
@@ -754,7 +875,13 @@ export function pruneLibrary(
     } catch {
       continue;
     }
-    entries.push({ id, bytes: e.bytes, usedAt, busy: busy.has(id) });
+    entries.push({
+      id,
+      bytes: e.bytes,
+      usedAt,
+      busy: busy.has(id),
+      mirrored: onPc.get(id)?.bytes === e.bytes,
+    });
   }
   for (const name of names) {
     const m = /^([\w-]{11})\.dl\./.exec(name);
@@ -777,6 +904,7 @@ export function pruneLibrary(
       videoId: id,
       mb: Math.round(e.bytes / 1024 ** 2),
       external: library.external,
+      onPc: onPc.get(id)?.bytes === e.bytes,
     });
   }
   return gone;
@@ -843,7 +971,7 @@ export interface StatEvent {
    * hit: cut from a copy on disk with no request; whole: a request fetched a whole video; section: a request fetched one
    * section; kept: the guard's own file cache answered a section call (no request).
    */
-  k: "hit" | "whole" | "section" | "kept";
+  k: "hit" | "whole" | "section" | "kept" | "pc";
   id: string;
   /** Seconds of footage handed to the caller (hit, section, kept). */
   s?: number;
@@ -855,6 +983,8 @@ export interface StatEvent {
   proxy?: boolean;
   /** A hit cut from a copy fetched for this very call (the request is counted under "whole"). */
   fresh?: boolean;
+  /** A hit cut from a copy the PC sent back (k "pc" is the PC sending one back, written by windows/ytlibrary-sync.mjs). */
+  pc?: boolean;
 }
 
 const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -902,6 +1032,9 @@ export interface FootageDay {
   secondsPerCall: number;
   /** fetchedSeconds per footage request (whole and section downloads only). */
   secondsPerDownload: number;
+  /** Videos the PC sent back into the library (YT_PC_TIER), and clips cut from copies it sent back. */
+  pcReturns: number;
+  clipsFromPc: number;
 }
 
 /** Sums one day's events with the guard's own count of the day's requests (pure). */
@@ -935,6 +1068,8 @@ export function summariseDay(
     fetchedSeconds: round(fetched),
     secondsPerCall: guardCalls ? round(fetched / guardCalls) : 0,
     secondsPerDownload: downloads ? round(fetched / downloads) : 0,
+    pcReturns: events.filter((e) => e.k === "pc").length,
+    clipsFromPc: hits.filter((e) => e.pc).length,
   };
 }
 
@@ -1057,6 +1192,8 @@ export interface WholeDeps<R> {
   sleep?: (ms: number) => Promise<void>;
   /** Whether the guard answers a section call itself (tests); guardWouldAnswer by default. */
   guardAnswers?: (args: readonly string[]) => "kept" | "failed" | undefined;
+  /** The call's urgency (tests); currentYtPriority by default. */
+  priority?: () => YtPriority;
 }
 
 const defaultCut = (args: string[], timeoutMs: number) =>
@@ -1119,6 +1256,21 @@ export function inputFault(err: unknown): boolean {
 /** How long a whole download may take (reads the call's urgency): background library work longer than a video's own call. */
 export function wholeTimeoutMs(s: Pick<WholeSettings, "timeoutMs" | "urgentTimeoutMs">, priority: YtPriority = currentYtPriority()): number {
   return priority === "background" ? s.timeoutMs : Math.min(s.timeoutMs, s.urgentTimeoutMs);
+}
+
+/**
+ * A whole download's time after a wait for the PC (pure): a Short's wait comes off its whole download's time, so the
+ * Short never waits longer than before (never under a minute); a long video or background work keeps its full time.
+ */
+export function wholeTimeoutAfterWait(
+  s: Pick<WholeSettings, "timeoutMs" | "urgentTimeoutMs">,
+  priority: YtPriority,
+  waitedMs: number,
+): number {
+  const full = wholeTimeoutMs(s, priority);
+  return priority === "short" && waitedMs > 0
+    ? Math.max(60_000, full - waitedMs)
+    : full;
 }
 
 /**
@@ -1188,38 +1340,43 @@ export async function viaWholeVideo<R>(
       );
     // The guard answers this call itself (its file cache, or a recent failure it will not ask again): as before.
     if (guardAnswers(args)) return passOn("the guard answers it");
-    const skip = readSkip(s, call.videoId, now());
-    if (skip) return passOn(skip.why);
-    // One fetch per video and lane at a time in this process (the signed-in and the anonymous form are different calls).
-    const key = `${call.videoId}|${laneOfCall(args)}`;
-    let pending = inflight.get(key);
-    if (!pending) {
-      pending = fetchWhole(call, s, libs, deps).finally(() =>
-        inflight.delete(key),
-      );
-      inflight.set(key, pending);
-      fresh = true;
-    }
-    let got: Found | undefined;
-    try {
-      got = await pending;
-    } catch (err) {
-      // A pause or bot check (no request, or one that met the check): the section call goes to the guard as before, which
-      // answers it from its own cache when it can and otherwise refuses it without a request.
-      if (laneWideFailure(err)) return passOn("YouTube is held back");
-      throw err;
-    }
-    if (!got)
-      return passOn(readSkip(s, call.videoId, now())?.why ?? "no whole copy");
-    const fits = servesCall(got.entry, call);
-    if (!fits.ok) {
-      if (fits.why === "the section starts after the video ends")
-        throw new Error(
-          `youtube section ${call.from}-${call.to} starts after the end of ${call.videoId} (${got.entry.duration.toFixed(1)} s)`,
+    // The PC holds the video (YT_PC_TIER): asked back before any request is spent, and waited for a while.
+    const back = await backFromPc(call, s, libs, deps);
+    if (back.found) found = back.found;
+    else {
+      const skip = readSkip(s, call.videoId, now());
+      if (skip) return passOn(skip.why);
+      // One fetch per video and lane at a time in this process (the signed-in and the anonymous form are different calls).
+      const key = `${call.videoId}|${laneOfCall(args)}`;
+      let pending = inflight.get(key);
+      if (!pending) {
+        pending = fetchWhole(call, s, libs, deps, back.waitedMs).finally(() =>
+          inflight.delete(key),
         );
-      return passOn(fits.why);
+        inflight.set(key, pending);
+        fresh = true;
+      }
+      let got: Found | undefined;
+      try {
+        got = await pending;
+      } catch (err) {
+        // A pause or bot check (no request, or one that met the check): the section call goes to the guard as before, which
+        // answers it from its own cache when it can and otherwise refuses it without a request.
+        if (laneWideFailure(err)) return passOn("YouTube is held back");
+        throw err;
+      }
+      if (!got)
+        return passOn(readSkip(s, call.videoId, now())?.why ?? "no whole copy");
+      const fits = servesCall(got.entry, call);
+      if (!fits.ok) {
+        if (fits.why === "the section starts after the video ends")
+          throw new Error(
+            `youtube section ${call.from}-${call.to} starts after the end of ${call.videoId} (${got.entry.duration.toFixed(1)} s)`,
+          );
+        return passOn(fits.why);
+      }
+      found = got;
     }
-    found = got;
   }
   await fsp.mkdir(path.dirname(path.resolve(call.out)), { recursive: true });
   const done = markReading(s, call.videoId);
@@ -1274,6 +1431,7 @@ export async function viaWholeVideo<R>(
       s: servedSeconds,
       ...(fresh ? { fresh: true } : {}),
       ...(found.library ? {} : { proxy: true }),
+      ...(found.entry.fromPc ? { pc: true } : {}),
     },
     now(),
   );
@@ -1286,17 +1444,110 @@ export async function viaWholeVideo<R>(
         ? "library (external drive)"
         : "library (Mac disk)"
       : "scene index proxy",
+    ...(found.entry.fromPc ? { fromPc: true } : {}),
     fresh,
   });
   return { stdout: "", stderr: "" } as R;
 }
 
-/** One request for the whole video (or a wait for another process fetching it); undefined: keep today's section. */
+/**
+ * A video the PC holds (YT_PC_TIER) is asked back, and waited for while the PC's job is running (pcWaitMs); the copy
+ * when it arrived in time, and how long the call waited either way.
+ */
+async function backFromPc<R>(
+  call: SectionCall,
+  s: WholeSettings,
+  libs: Library[],
+  deps: WholeDeps<R>,
+): Promise<{ found?: Found; waitedMs: number }> {
+  if (!s.on || !s.pcTier || !libs.length) return { waitedMs: 0 };
+  const now = deps.now ?? Date.now;
+  const held = pcMirrored(s, now()).get(call.videoId);
+  if (!held || !servesCall(held, call).ok) return { waitedMs: 0 };
+  const sleep =
+    deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const priority = deps.priority?.() ?? currentYtPriority();
+  const running = pcAlive(s, now());
+  // Not waited for when another process is already fetching the video (its copy comes anyway), nor, for a Short, when a
+  // note sends the call to today's section download (the wait would only add to it). The ask is written either way.
+  const pointless =
+    lockHeld(s, call.videoId, now()) ||
+    (priority === "short" && Boolean(readSkip(s, call.videoId, now())));
+  const wait = pointless
+    ? 0
+    : pcWaitMs(
+        s,
+        priority === "background" && !deps.priority && callClass() !== "background"
+          ? "long"
+          : priority,
+        running,
+      );
+  // Into the library a whole download would write to: the external drive when it can be written.
+  askPc(s, call.videoId, libs[0]!.dir, priority, now());
+  const asked = path.join(pcDir(s), "wanted", `${call.videoId}.json`);
+  log("info", "youtube video asked back from the PC", {
+    videoId: call.videoId,
+    priority,
+    pcRunning: running,
+    waitSeconds: Math.round(wait / 1000),
+  });
+  const start = now();
+  const arrived = (): Found | undefined => {
+    // The drive check again each pass (kept ten minutes, a timed child when stale): never a stale answer about /Volumes.
+    for (const library of deps.libraries ?? libraries(s)) {
+      const entry = readEntry(library.dir, call.videoId);
+      if (entry && servesCall(entry, call).ok)
+        return { entry, source: path.join(library.dir, entry.file), library };
+    }
+    return undefined;
+  };
+  for (;;) {
+    let got = arrived();
+    // The PC clears an ask it will not answer (it does not hold the video any more, the Mac has no room, the folder is
+    // not one it knows): the wait ends there. It clears an answered ask only after the record, so one more look.
+    if (!got && !fs.existsSync(asked)) {
+      got = arrived();
+      if (!got) {
+        if (wait > 0)
+          log("info", "youtube video not sent back by the PC; fetched as before", {
+            videoId: call.videoId,
+            seconds: Math.round((now() - start) / 1000),
+          });
+        return { waitedMs: now() - start };
+      }
+    }
+    if (got) {
+      const waitedMs = now() - start;
+      log("info", "youtube video back from the PC", {
+        videoId: call.videoId,
+        seconds: Math.round(waitedMs / 1000),
+        external: got.library!.external,
+      });
+      pruneLibrary(s, got.library!, now(), call.videoId);
+      return { found: got, waitedMs };
+    }
+    const left = wait - (now() - start);
+    if (left <= 0) break;
+    await sleep(Math.min(5_000, left));
+  }
+  if (wait > 0)
+    log("info", "youtube video not back from the PC in time; fetched as before", {
+      videoId: call.videoId,
+      waitSeconds: Math.round(wait / 1000),
+    });
+  return { waitedMs: now() - start };
+}
+
+/**
+ * One request for the whole video (or a wait for another process fetching it); undefined: keep today's section.
+ * `waitedMs`: how long the call already waited for the PC (a Short's whole download gets that much less time).
+ */
 async function fetchWhole<R>(
   call: SectionCall,
   s: WholeSettings,
   libs: Library[],
   deps: WholeDeps<R>,
+  waitedMs = 0,
 ): Promise<Found | undefined> {
   const now = deps.now ?? Date.now;
   const sleep =
@@ -1312,6 +1563,11 @@ async function fetchWhole<R>(
     );
   }
   try {
+    // A copy that arrived since the call looked (the PC sending it back, another process's fetch): no request.
+    const already = (await copiesOf(call.videoId, s, libs)).find(
+      (c) => c.library && servesCall(c.entry, call).ok,
+    );
+    if (already) return already;
     // The first library with room for the longest allowed video above the floor: the external drive, else the Mac's disk.
     const need = s.minFreeBytes + headroomBytes(s);
     const free = (dir: string) => (deps.freeBytes ?? defaultFree)(dir);
@@ -1332,7 +1588,7 @@ async function fetchWhole<R>(
       });
       return undefined;
     }
-    return await fetchInto(call, s, library, deps);
+    return await fetchInto(call, s, library, deps, waitedMs);
   } finally {
     release();
   }
@@ -1343,6 +1599,7 @@ async function fetchInto<R>(
   s: WholeSettings,
   library: Library,
   deps: WholeDeps<R>,
+  waitedMs = 0,
 ): Promise<Found | undefined> {
   const now = deps.now ?? Date.now;
   const dir = library.dir;
@@ -1362,7 +1619,10 @@ async function fetchInto<R>(
     await clear();
     let r: unknown;
     try {
-      r = await deps.whole(wholeDownloadArgs(call, base, s), wholeTimeoutMs(s));
+      r = await deps.whole(
+        wholeDownloadArgs(call, base, s),
+        wholeTimeoutAfterWait(s, deps.priority?.() ?? currentYtPriority(), waitedMs),
+      );
     } catch (err) {
       await clear();
       const final = failureIsFinal(err);

@@ -368,6 +368,7 @@ import {
   humaniseDrift,
 } from "./editorial/humanise/humanise.ts";
 import { humaniseStep } from "./humanisestep.ts";
+import { repeatGuardArm } from "./editorial/humanise/repeats.ts";
 import { anatomyPictures, explainersOn, explainerTexts, longExplainersStep, shortExplainersStep } from "./explainerstep.ts";
 import {
   clarityGate,
@@ -10236,12 +10237,17 @@ async function stepScript(s: Services, ep: Episode): Promise<void> {
       wordsMax: length?.wordsMax ?? WORDS_MAX,
     };
     let humanCheck: typeof check | undefined;
+    const repeatGuard = repeatGuardArm(ep.id, s.cfg.repeatGuardShare);
     const human = await humaniseStep<Script>({
       // A room script is measured and logged, never rewritten for style.
       mode: roomWrote && s.cfg.humanise === "fix" ? "check" : s.cfg.humanise,
       value: script,
       run: (v, mode) => {
-        const r = humaniseShort(v, { mode, ...(publishAt ? { publishAt } : {}) });
+        const r = humaniseShort(v, {
+          mode,
+          ...(publishAt ? { publishAt } : {}),
+          ...(repeatGuard ? { repeatGuard } : {}),
+        });
         return { value: r.script, result: r.result };
       },
       problems: (before, after, removed) => [
@@ -10284,7 +10290,10 @@ async function stepScript(s: Services, ep: Episode): Promise<void> {
       script = human.value;
       check = humanCheck;
     }
-    await logEvent(s.db, ep.id, "humanise", human.log).catch(() => undefined);
+    await logEvent(s.db, ep.id, "humanise", {
+      ...human.log,
+      ...(repeatGuard ? { repeat_guard: repeatGuard } : {}),
+    }).catch(() => undefined);
   }
   // RUMOUR_SHARE=0 (format redesign plan item 2) stops rumour Shorts the same way.
   if (

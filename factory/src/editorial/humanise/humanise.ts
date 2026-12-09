@@ -36,6 +36,7 @@ import {
   type RuleId,
 } from "./rules.ts";
 import { wordsOf } from "./text.ts";
+import { repeats, type RepeatGuard } from "./repeats.ts";
 
 export type HumaniseMode = "off" | "check" | "fix";
 
@@ -64,6 +65,8 @@ export interface HumaniseOptions {
   pointFigures?: string[];
   /** The scheduled publish time; without it no date is made relative. */
   publishAt?: Date;
+  /** The repeat guard's arm (REPEAT_GUARD, src/editorial/humanise/repeats.ts); without it the guard is off. */
+  repeatGuard?: RepeatGuard;
   /** The story is about a date: every date stays exact. */
   exactDates?: boolean;
 }
@@ -95,6 +98,9 @@ const RULES: RuleId[] = [
   "repetition.opening",
   "repetition.connective",
   "repetition.shape",
+  "repetition.sentence",
+  "repetition.phrase",
+  "repetition.name",
   "register.contraction",
   "register.formal",
   "register.rhythm",
@@ -117,6 +123,9 @@ const WEIGHT: Record<RuleId, number> = {
   "repetition.opening": 0.75,
   "repetition.connective": 0.5,
   "repetition.shape": 0.5,
+  "repetition.sentence": 1,
+  "repetition.phrase": 0.5,
+  "repetition.name": 0.5,
   "register.contraction": 0.25,
   "register.formal": 0.5,
   "register.rhythm": 0.75,
@@ -166,6 +175,7 @@ function pass(segments: string[], opts: HumaniseOptions, fix: boolean) {
   for (let i = 0; i < naming.repeatedFull; i++)
     findings.push({ rule: "naming", text: "full title said again" });
   step(repetition(s, ctx));
+  if (opts.repeatGuard) step(repeats(s, { ...ctx, guard: opts.repeatGuard }));
   // Register last among the word rules, so a pronoun the naming rule put in ("it is") is contracted too.
   step(register(s, ctx));
   const numberCtx = {
@@ -347,6 +357,7 @@ export function humaniseShort(
     mode: Exclude<HumaniseMode, "off">;
     publishAt?: Date;
     entities?: Entity[];
+    repeatGuard?: RepeatGuard;
   },
 ): { script: Script; result: HumaniseResult } {
   const segs = shortSegments(s);
@@ -365,6 +376,7 @@ export function humaniseShort(
     exactDates: DATE_STORIES.has(s.story_type),
     ...(opts.publishAt ? { publishAt: opts.publishAt } : {}),
     ...(opts.entities ? { entities: opts.entities } : {}),
+    ...(opts.repeatGuard ? { repeatGuard: opts.repeatGuard } : {}),
   });
   let out = result.changed ? withShortSegments(s, result.segments) : s;
   // The stamp lands on a word the narration says: a change that loses it is undone for that line.

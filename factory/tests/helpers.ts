@@ -286,6 +286,7 @@ export function testConfig(
     clarityGate: [],
     clarityMin: 8,
     humanise: "off",
+    repeatGuardShare: 0,
     explainers: "off",
     shortPayoffGate: "off",
     shortPayoffShare: 0.5,

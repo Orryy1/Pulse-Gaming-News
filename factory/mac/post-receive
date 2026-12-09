@@ -42,7 +42,7 @@ drift_lines() {
     case "$line" in
       "Only in $1: data" | "Only in $1: .env" | "Only in $1: node_modules" | "Only in $1/public/music: es") ;;
       "Only in $1/data:"* | "Only in $1/data/"* | "Only in $1/node_modules"* | "Only in $1/public/music/es"*) ;;
-      "Only in $2: data" | "Only in $2/data:"* | "Only in $2/data/"* | "Files $2/data/"*) ;;
+      "Only in $2: data" | "Only in $2/data:"* | "Only in $2/data/"* | "Files $2/data/"* | "File $2/data/"*) ;;
       *__pycache__* | *.pyc) ;;
       *) echo "$line" ;;
     esac

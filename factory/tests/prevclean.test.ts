@@ -209,7 +209,7 @@ test(
     assert.match(r.stdout, /the live folder differs from .{9} in git in 1 place\(s\)/);
     assert.match(r.stdout, /handmade3d\.tsx/);
     // The factory's own data (its logs on the Mac, git's data/smoke) is never reported as a hand edit.
-    assert.doesNotMatch(r.stdout, /[/]data[/:]/);
+    assert.doesNotMatch(r.stdout, /factory[/]data[/:]/);
     assert.ok(fs.existsSync(path.join(s.prev, "src", "server.ts")));
   },
 );

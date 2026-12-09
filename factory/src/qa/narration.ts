@@ -431,7 +431,8 @@ export function tokens(word: string): string[] {
     // is the figure then the letter, as the voice says it.
     // Not "1080P" (a resolution, speakExact reads it) or "2K25" (a digit after the letter).
     .replace(/\b(\d+)([A-Z])(?![A-Za-z0-9])/g, (m, d: string, l: string) =>
-      l === "P" && /^(480|720|1080|1440|2160)$/.test(d) ? m : `${d} ${l}`,
+      // "A" and "I" stay on: split off they read as the words the check forgives dropping ("4A Games" heard as "Four Games").
+      l === "A" || l === "I" || (l === "P" && /^(480|720|1080|1440|2160)$/.test(d)) ? m : `${d} ${l}`,
     );
   for (const piece of speakExact(split).split(/[\s\-–—]+/)) {
     let t = piece

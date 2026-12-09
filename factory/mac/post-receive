@@ -68,8 +68,33 @@ while read -r old new ref; do
     refuse "the new code does not typecheck (see /tmp/pulse-tsc.log)"
   fi
   # The running code is kept beside the live folder, so mac/run.sh can go back to it if the new code dies at boot.
+  # It is the running release as git has it, never a copy of the live folder (9 Dec 2026: 3D cards written straight
+  # into the live folder on 7 Dec and never committed were kept in factory-prev, came back with the 16:51 rollback and
+  # put headings under the PULSE logo; the final check failed 16 Shorts for it). The live folder's own changes are
+  # listed and not kept. No release file, or one git does not know: the live folder, as before.
   mkdir -p "$PREV"
-  rsync -a --delete --exclude /data --exclude /.env --exclude /node_modules --exclude /public/music/es "$LIVE/" "$PREV/"
+  running=$(head -1 "$LIVE/data/admin/release" 2>/dev/null)
+  prev_from="$LIVE"
+  prev_tmp=""
+  if [ -n "$running" ] && git --git-dir="$ROOT/repo.git" cat-file -e "$running:factory" 2>/dev/null; then
+    prev_tmp=$(mktemp -d)
+    if git --git-dir="$ROOT/repo.git" archive "$running" factory | tar -x -C "$prev_tmp" && [ -d "$prev_tmp/factory" ]; then
+      prev_from="$prev_tmp/factory"
+      drift=$(diff -rq "$prev_from" "$LIVE" 2>/dev/null | while IFS= read -r line; do
+        case "$line" in
+          "Only in $LIVE: data" | "Only in $LIVE: .env" | "Only in $LIVE: node_modules" | "Only in $LIVE/public/music: es") ;;
+          "Only in $LIVE/data/"* | "Only in $LIVE/node_modules/"* | "Only in $LIVE/public/music/es"*) ;;
+          *) echo "$line" ;;
+        esac
+      done)
+      if [ -n "$drift" ]; then
+        echo "the live folder had $(printf '%s\n' "$drift" | wc -l | tr -d ' ') change(s) not in ${running:0:9} (made on the Mac, never committed): not kept"
+        printf '%s\n' "$drift" | head -10
+      fi
+    fi
+  fi
+  rsync -a --delete --exclude /data --exclude /.env --exclude /node_modules --exclude /public/music/es "$prev_from/" "$PREV/"
+  [ -z "$prev_tmp" ] || rm -rf "$prev_tmp"
   # Code only: the top-level data/, .env and node_modules in the live folder stay as they are (anchored: an
   # unanchored "data" also dropped src/render/components/packs/data, 29 Oct 2026). public/music/es (the
   # Epidemic Sound beds, not in git) stays too: without it every deploy deleted the beds (1 Nov 2026 audit).

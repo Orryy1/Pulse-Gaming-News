@@ -67,6 +67,7 @@ import {
   useVideoConfig,
 } from "remotion";
 import { COLOUR } from "./brand.ts";
+import { LOGO_BUG } from "./logokeepout.ts";
 import { BODY, DISPLAY } from "./components/fonts.ts";
 import { FILL_LABEL } from "../gpuvis/label.ts";
 import { moveTransform, SPRING, type MovePreset } from "./motion.ts";
@@ -1799,23 +1800,27 @@ const Brand: React.FC<{
     <div
       style={{
         position: "absolute",
-        left: SAFE_X,
-        top: 44,
+        left: LOGO_BUG.long.left,
+        top: LOGO_BUG.long.top,
         display: "flex",
         alignItems: "center",
-        gap: 16,
+        gap: LOGO_BUG.long.gap,
       }}
     >
       {logoSrc ? (
         <Img
           src={logoSrc}
-          style={{ width: 52, height: 52, borderRadius: 13 }}
+          style={{
+            width: LOGO_BUG.long.mark,
+            height: LOGO_BUG.long.mark,
+            borderRadius: LOGO_BUG.long.radius,
+          }}
         />
       ) : null}
       <div
         style={{
           fontFamily: DISPLAY,
-          fontSize: 44,
+          fontSize: LOGO_BUG.long.font,
           color: COLOUR.paper,
           letterSpacing: 2,
           lineHeight: 1,

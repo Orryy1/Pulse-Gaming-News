@@ -244,7 +244,7 @@ function postTemplate(data) {
   const youtubeUrl = (story && story.youtube_url) || '';
   const affiliateLinks = normaliseAffiliateLinks(story).slice(0, 4);
   const channelName = brand.CHANNEL_NAME || 'PULSE GAMING';
-  const tagline = brand.TAGLINE || 'Verified leaks. Every day.';
+  const tagline = brand.TAGLINE || 'Gaming news, checked.';
   const baseUrl = process.env.RAILWAY_PUBLIC_URL || 'http://localhost:3001';
   const flair = (story && (story.classification || story.flair)) || '';
   const badge = classifyBadge(flair);
@@ -384,7 +384,7 @@ article a{color:var(--accent);text-decoration:underline;text-underline-offset:3p
     ${affiliateCta}
   </div>
 </main>
-<footer class="site-footer">&copy; ${new Date().getFullYear()} ${escHtml(channelName)} · VERIFIED LEAKS. EVERY DAY.</footer>
+<footer class="site-footer">&copy; ${new Date().getFullYear()} ${escHtml(channelName)} · GAMING NEWS, CHECKED.</footer>
 </body>
 </html>`;
 }
@@ -397,7 +397,7 @@ article a{color:var(--accent);text-decoration:underline;text-underline-offset:3p
  */
 function indexTemplate(posts, page, totalPages) {
   const channelName = brand.CHANNEL_NAME || 'PULSE GAMING';
-  const tagline = brand.TAGLINE || 'Verified leaks. Every day.';
+  const tagline = brand.TAGLINE || 'Gaming news, checked.';
   const list = Array.isArray(posts) ? posts : [];
   const heroPost = list[0] || null;
   const feedPosts = list.slice(1, 5);
@@ -491,7 +491,7 @@ function indexTemplate(posts, page, totalPages) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escHtml(channelName)} | Verified Leaks. Every Day.</title>
+<title>${escHtml(channelName)} | Gaming News, Checked.</title>
 <meta name="description" content="${escAttr(tagline)}">
 <link rel="alternate" type="application/rss+xml" title="${escAttr(channelName)} RSS Feed" href="/blog/rss.xml">
 <meta property="og:title" content="${escHtml(channelName)} | Gaming Intelligence Wire">
@@ -675,7 +675,7 @@ ${sharedCss()}
   ${archiveHtml}
   ${pagination}
 </main>
-<footer class="site-footer">&copy; ${new Date().getFullYear()} ${escHtml(channelName)} · VERIFIED LEAKS. EVERY DAY.</footer>
+<footer class="site-footer">&copy; ${new Date().getFullYear()} ${escHtml(channelName)} · GAMING NEWS, CHECKED.</footer>
 <script>
 (function(){
   var tabs = document.querySelectorAll('.nav-tab');

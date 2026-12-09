@@ -7,6 +7,10 @@
  * volumetric lighting, strict 6-colour palette compliance, and British English (RUMOURS).
  *
  * Usage: node tools/generate-pulse-brand-suite.mjs
+ *
+ * Not the live identity (brand review, 9 Dec 2026): the channel's banner, profile picture, thumbnails and the
+ * pulsegmg.com site come from the factory (C:/PulseFactory/factory, brand/BRAND.md: Anton and Inter, ink #0B0B0E,
+ * the ring-and-heartbeat mark). Nothing live reads these files; keep the factory as the one source of the look.
  */
 
 import path from "node:path";
@@ -166,7 +170,7 @@ function profilePictureHtml() {
         ${ekgSvg({ width: 520, height: 220, strokeWidth: 11, id: "pp" })}
         <div style="text-align:center;margin-top:-12px;">
           <div style="font-family:'Space Grotesk','Inter',sans-serif;font-size:66px;font-weight:700;letter-spacing:0.14em;color:#F0F0F0;text-shadow:0 6px 28px rgba(0,0,0,0.9),0 0 36px rgba(255,107,26,0.25);">PULSE GAMING</div>
-          <div style="margin-top:12px;font-size:17px;font-weight:700;letter-spacing:0.34em;color:#FF6B1A;text-transform:uppercase;">VERIFIED LEAKS · DAILY</div>
+          <div style="margin-top:12px;font-size:17px;font-weight:700;letter-spacing:0.34em;color:#FF6B1A;text-transform:uppercase;">GAMING NEWS, CHECKED</div>
         </div>
       </div>
       <div class="grain"></div>
@@ -211,7 +215,7 @@ function youtubeBannerHtml() {
       <div style="position:relative;z-index:2;width:1420px;display:flex;flex-direction:column;align-items:center;justify-content:center;">
         <div style="display:flex;align-items:center;gap:14px;margin-bottom:24px;padding:8px 20px;border:1px solid rgba(255,107,26,0.34);background:rgba(20,20,24,0.82);border-radius:999px;">
           <span style="width:10px;height:10px;border-radius:50%;background:#FF2D2D;box-shadow:0 0 14px #FF2D2D;"></span>
-          <span style="font-size:17px;font-weight:800;letter-spacing:0.28em;color:#F0F0F0;">LIVE GAMING INTELLIGENCE NETWORK</span>
+          <span style="font-size:17px;font-weight:800;letter-spacing:0.28em;color:#F0F0F0;">GAMING NEWS · RANKINGS · DOCUMENTARIES</span>
         </div>
         <div style="display:flex;align-items:center;justify-content:center;gap:28px;width:100%;">
           <span style="font-family:'Space Grotesk','Inter',sans-serif;font-size:132px;font-weight:700;letter-spacing:0.12em;color:#F0F0F0;text-shadow:0 12px 44px rgba(0,0,0,0.9);">PULSE</span>
@@ -220,7 +224,7 @@ function youtubeBannerHtml() {
           </div>
           <span style="font-family:'Space Grotesk','Inter',sans-serif;font-size:132px;font-weight:700;letter-spacing:0.12em;color:#F0F0F0;text-shadow:0 12px 44px rgba(0,0,0,0.9);">GAMING</span>
         </div>
-        <div style="margin-top:16px;font-size:30px;font-weight:700;letter-spacing:0.42em;color:#FF6B1A;text-transform:uppercase;text-shadow:0 0 28px rgba(255,107,26,0.45);">VERIFIED LEAKS. EVERY DAY.</div>
+        <div style="margin-top:16px;font-size:30px;font-weight:700;letter-spacing:0.42em;color:#FF6B1A;text-transform:uppercase;text-shadow:0 0 28px rgba(255,107,26,0.45);">GAMING NEWS, CHECKED.</div>
         <div style="margin-top:26px;display:flex;gap:14px;">
           <span style="padding:7px 16px;border-radius:4px;background:#FF2D2D;color:#F0F0F0;font-size:15px;font-weight:900;letter-spacing:0.2em;">BREAKING</span>
           <span style="padding:7px 16px;border-radius:4px;background:#FF2D2D;color:#F0F0F0;font-size:15px;font-weight:900;letter-spacing:0.2em;">LEAKS</span>
@@ -247,7 +251,7 @@ function horizontalBannerHtml(wideLabel = "@PULSEGMG") {
           ${ekgSvg({ width: 175, height: 92, strokeWidth: 8, id: "twb" })}
           <div style="font-family:'Space Grotesk','Inter',sans-serif;font-size:78px;font-weight:700;letter-spacing:0.12em;color:#F0F0F0;line-height:1;">PULSE GAMING</div>
         </div>
-        <div style="margin-top:16px;font-size:22px;font-weight:700;letter-spacing:0.36em;color:#FF6B1A;">VERIFIED LEAKS. EVERY DAY.</div>
+        <div style="margin-top:16px;font-size:22px;font-weight:700;letter-spacing:0.36em;color:#FF6B1A;">GAMING NEWS, CHECKED.</div>
         <div style="margin-top:18px;display:flex;align-items:center;gap:12px;">
           <span style="padding:5px 12px;border-radius:4px;background:#FF2D2D;color:#F0F0F0;font-size:12px;font-weight:800;letter-spacing:0.16em;">LEAKS</span>
           <span style="padding:5px 12px;border-radius:4px;background:#FF6B1A;color:#0D0D0F;font-size:12px;font-weight:800;letter-spacing:0.16em;">RUMOURS</span>
@@ -293,7 +297,7 @@ function introOutroCardHtml() {
       <div style="position:relative;z-index:2;display:flex;flex-direction:column;align-items:center;text-align:center;">
         ${ekgSvg({ width: 760, height: 260, strokeWidth: 10, id: "io" })}
         <div style="margin-top:24px;font-family:'Space Grotesk','Inter',sans-serif;font-size:102px;font-weight:700;letter-spacing:0.14em;color:#F0F0F0;line-height:1;text-shadow:0 12px 44px rgba(0,0,0,0.9);">PULSE GAMING</div>
-        <div style="margin-top:28px;font-size:28px;font-weight:700;letter-spacing:0.38em;color:#FF6B1A;">VERIFIED LEAKS. EVERY DAY.</div>
+        <div style="margin-top:28px;font-size:28px;font-weight:700;letter-spacing:0.38em;color:#FF6B1A;">GAMING NEWS, CHECKED.</div>
         <div style="margin-top:52px;display:flex;gap:16px;">
           <span style="padding:10px 22px;border-radius:6px;background:#FF2D2D;color:#F0F0F0;font-size:18px;font-weight:900;letter-spacing:0.2em;">BREAKING</span>
           <span style="padding:10px 22px;border-radius:6px;background:#FF6B1A;color:#0D0D0F;font-size:18px;font-weight:900;letter-spacing:0.2em;">RUMOURS</span>
@@ -320,7 +324,7 @@ function endScreenHtml() {
           ${ekgSvg({ width: 112, height: 54, strokeWidth: 7, id: "es1" })}
           <div>
             <div style="font-family:'Space Grotesk','Inter',sans-serif;font-size:34px;font-weight:700;letter-spacing:0.14em;color:#F0F0F0;line-height:1;">PULSE GAMING</div>
-            <div style="margin-top:6px;font-size:13px;font-weight:700;letter-spacing:0.3em;color:#6B7280;">VERIFIED LEAKS. EVERY DAY.</div>
+            <div style="margin-top:6px;font-size:13px;font-weight:700;letter-spacing:0.3em;color:#6B7280;">GAMING NEWS, CHECKED.</div>
           </div>
         </div>
         <div style="display:flex;align-items:center;gap:10px;padding:8px 18px;border:1px solid rgba(255,107,26,0.35);background:rgba(20,20,24,0.85);border-radius:6px;">
@@ -369,7 +373,7 @@ function ogImageHtml() {
       <div style="position:relative;z-index:2;display:flex;flex-direction:column;align-items:center;text-align:center;">
         ${ekgSvg({ width: 420, height: 136, strokeWidth: 9, id: "og" })}
         <div style="margin-top:12px;font-family:'Space Grotesk','Inter',sans-serif;font-size:84px;font-weight:700;letter-spacing:0.12em;color:#F0F0F0;line-height:1;">PULSE GAMING</div>
-        <div style="margin-top:16px;font-size:22px;font-weight:700;letter-spacing:0.38em;color:#FF6B1A;">VERIFIED LEAKS. EVERY DAY.</div>
+        <div style="margin-top:16px;font-size:22px;font-weight:700;letter-spacing:0.38em;color:#FF6B1A;">GAMING NEWS, CHECKED.</div>
       </div>
       <div style="position:relative;z-index:2;display:flex;justify-content:center;gap:12px;">
         <span style="padding:7px 14px;border-radius:4px;background:#FF2D2D;color:#F0F0F0;font-size:13px;font-weight:900;letter-spacing:0.18em;">BREAKING</span>
@@ -391,7 +395,7 @@ function emailHeaderHtml() {
         ${ekgSvg({ width: 150, height: 76, strokeWidth: 8, id: "em" })}
         <div>
           <div style="font-family:'Space Grotesk','Inter',sans-serif;font-size:52px;font-weight:700;letter-spacing:0.14em;color:#F0F0F0;line-height:1;">PULSE GAMING</div>
-          <div style="margin-top:10px;font-size:16px;font-weight:700;letter-spacing:0.34em;color:#FF6B1A;">VERIFIED LEAKS. EVERY DAY.</div>
+          <div style="margin-top:10px;font-size:16px;font-weight:700;letter-spacing:0.34em;color:#FF6B1A;">GAMING NEWS, CHECKED.</div>
         </div>
       </div>
       <div style="position:relative;z-index:2;text-align:right;">
@@ -434,7 +438,7 @@ function collabCardHtml() {
       <div style="position:relative;z-index:2;display:flex;flex-direction:column;align-items:center;text-align:center;">
         ${ekgSvg({ width: 520, height: 180, strokeWidth: 10, id: "col" })}
         <div style="margin-top:20px;font-family:'Space Grotesk','Inter',sans-serif;font-size:74px;font-weight:700;letter-spacing:0.14em;color:#F0F0F0;">PULSE GAMING</div>
-        <div style="margin-top:16px;font-size:22px;font-weight:700;letter-spacing:0.36em;color:#FF6B1A;">VERIFIED LEAKS. EVERY DAY.</div>
+        <div style="margin-top:16px;font-size:22px;font-weight:700;letter-spacing:0.36em;color:#FF6B1A;">GAMING NEWS, CHECKED.</div>
       </div>
       <div style="position:relative;z-index:2;border-top:1px solid #24242A;padding-top:24px;display:flex;justify-content:space-between;font-size:16px;font-weight:700;letter-spacing:0.2em;color:#6B7280;">
         <span>BROADCAST INTELLIGENCE</span>
@@ -461,7 +465,7 @@ function followUsCardHtml() {
       <div style="position:relative;z-index:2;display:flex;flex-direction:column;align-items:center;text-align:center;">
         ${ekgSvg({ width: 520, height: 180, strokeWidth: 9, id: "fol" })}
         <div style="margin-top:22px;font-family:'Space Grotesk','Inter',sans-serif;font-size:84px;font-weight:700;letter-spacing:0.14em;color:#F0F0F0;">PULSE GAMING</div>
-        <div style="margin-top:16px;font-size:24px;font-weight:700;letter-spacing:0.36em;color:#FF6B1A;">VERIFIED LEAKS. EVERY DAY.</div>
+        <div style="margin-top:16px;font-size:24px;font-weight:700;letter-spacing:0.36em;color:#FF6B1A;">GAMING NEWS, CHECKED.</div>
       </div>
       <div style="position:relative;z-index:2;display:grid;gap:22px;">
         ${rows

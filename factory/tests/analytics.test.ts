@@ -127,12 +127,12 @@ test("the weekly poll offers four fresh series (requests and focus first) and it
   const { pollPlan, recordPollResult, readPoll, pollBlock } = await import("../src/social/poll.ts");
   const db = await testDb();
   const cfg = { ...testConfig(await tmpDir()), focusTopic: "Grand Theft Auto" };
-  // The machine's own POLL_EXCLUDE (the PC .env has one since 5 Dec 2026) must not leak in: the test sets its own.
-  const savedExclude = process.env.POLL_EXCLUDE;
-  delete process.env.POLL_EXCLUDE;
+  // A live POLL_EXCLUDE (the PC's .env) must not steer this test (5 Dec 2026).
+  const pollExclude = process.env.POLL_EXCLUDE;
+  process.env.POLL_EXCLUDE = "";
   t.after(() => {
-    if (savedExclude === undefined) delete process.env.POLL_EXCLUDE;
-    else process.env.POLL_EXCLUDE = savedExclude;
+    if (pollExclude === undefined) delete process.env.POLL_EXCLUDE;
+    else process.env.POLL_EXCLUDE = pollExclude;
   });
   await db.query(`INSERT INTO settings (key, value) VALUES ('audience_requests', $1)`, [JSON.stringify({ at: new Date().toISOString(), requests: [{ name: "Metal Gear Solid", count: 3 }] })]);
   await db.query(`INSERT INTO episodes (id, story_hash, status, story_json, lane, script_json) VALUES ('ep_l', 'l', 'published', '{"headline":"Call of Duty","items":[]}', 'longform', '{"game_title":"Call of Duty"}')`);

@@ -468,6 +468,16 @@ export async function countProducing(db: Db): Promise<number> {
   return Number(row?.n ?? 0);
 }
 
+/** The Shorts countProducing counts (same rule), for the log when selection waits on them. */
+export async function producingHolders(
+  db: Db,
+): Promise<Array<{ id: string; status: string; lane: string; next_attempt_at: Date | string | null }>> {
+  return db.query(
+    `SELECT id, status, lane, next_attempt_at FROM episodes WHERE status IN ('selected','scripted','voiced','rendered') AND lane NOT IN ('gameplay','twin','longform')
+       AND (next_attempt_at IS NULL OR next_attempt_at < now() + interval '1 hour') ORDER BY created_at`,
+  );
+}
+
 /** Slot instants already claimed by live episodes. */
 export async function takenSlots(db: Db): Promise<Date[]> {
   const rows = await db.query<{ slot_at: string }>(

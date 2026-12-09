@@ -17,7 +17,7 @@ import { packagingAtLeast } from "./packaging/settings.ts";
 import { openSession, growFromSteam, growFromResearch, growFromArticles } from "./factvault/session.ts";
 import { applyFixes as applyVaultFixes, type Fix as VaultFix } from "./factvault/check.ts";
 import { repairBlockers } from "./factrepair.ts";
-import { longWords, repairLongform } from "./longrepair.ts";
+import { longWords, plainCardFixes, repairLongform } from "./longrepair.ts";
 import { MEND_ROUNDS, mendLongDraft } from "./longmend.ts";
 import { disciplineChapter, docFactLine } from "./docfacts.ts";
 import { countedTitle, disciplineLongform, preFlagFeedback, titleClaimsEvery } from "./editorial/longfacts.ts";
@@ -1054,7 +1054,7 @@ import {
   recordFailure,
   seenHashes,
   transition,
-  countProducing,
+  countProducing, producingHolders,
   takenSlots,
 } from "./episodes.ts";
 import { footageGate, libraryHasFootage, markLibraryFaults, shortLibraryMedia, type ShortLibraryMedia } from "./assets/shortlibrary.ts";
@@ -2213,6 +2213,16 @@ export async function gameCapCounts(
   return gameCountsToday(db, cfg.gameDayCap, cfg.timezone, now, reserved);
 }
 
+let lastSeatHolders = "";
+/** Logs which Shorts hold the production seats, once each time the set changes. */
+async function logSeatHolders(db: Db): Promise<void> {
+  const holders = await producingHolders(db);
+  const key = holders.map((h) => `${h.id}:${h.status}`).join(",");
+  if (key === lastSeatHolders) return;
+  lastSeatHolders = key;
+  log("info", "selection waits: production seats taken", { holders });
+}
+
 export async function maybeSelect(s: Services): Promise<string | undefined> {
   const { db, cfg } = s;
   const now = s.now();
@@ -2246,9 +2256,12 @@ export async function maybeSelect(s: Services): Promise<string | undefined> {
       await logEvent(db, seated, "why_seat", { producing, max: cfg.maxProducing });
       return seated;
     }
+    // 4 Dec 2026: the 22:00 slot went by with the seats taken for five hours and no record of by what.
+    await logSeatHolders(db).catch((err) => log("warn", "seat holders not read", { error: errorMessage(err) }));
     await bigStep(`waiting: ${cfg.maxProducing} Shorts are already in production`);
     return undefined;
   }
+  lastSeatHolders = ""; // the seats freed: the next wait is logged even if the same Shorts cause it
   const big = await bigStep();
   if (big) return big;
   const cut = await maybeSelectCutdown(s).catch((err) => {
@@ -8331,7 +8344,10 @@ async function repairLongRanking(
   const mend = async (at: typeof start, left: string[]): Promise<boolean> => {
     let d = at;
     for (let round = 1; round <= MEND_ROUNDS; round++) {
-      const next = await mendLongDraft(s.llm, d, left);
+      // 5 Dec 2026: a rank card's wrong year (or a card, the description) is fixed plainly first, since the writer's
+      // mend cannot change it; only the spoken lines go to the writer. Both are checked again together below.
+      const plain = plainCardFixes(d, left, speak);
+      const next = plain.rest.length ? await mendLongDraft(s.llm, plain.draft, plain.rest) : plain.draft;
       if (!next) {
         await logEvent(s.db, ep.id, "fact_repair", { outcome: "mend_not_possible", long: true, round, blockers: left });
         return false;
@@ -8341,6 +8357,8 @@ async function repairLongRanking(
         outcome: r.passed ? "mended" : "mend_recheck_failed",
         long: true,
         round,
+        via: plain.repairs.length ? (plain.rest.length ? "plain+writer" : "plain") : "writer",
+        ...(plain.repairs.length ? { repairs: plain.repairs } : {}),
         blockers: left,
         left: r.left,
         summary: r.summary,

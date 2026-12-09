@@ -825,6 +825,11 @@ export interface Config {
    * rewrite to the delivery writer once, then fact-check the result and keep it only when it passes). Its rewrite step
    * is "humanise.rewrite" (CODEX_CALLS can route it). */
   humanise: "off" | "check" | "fix";
+  /** The repeat guard inside the humaniser (src/editorial/humanise/repeats.ts, queue item 125, 9 Dec 2026): a sentence
+   * said twice, a phrase of three content words said again, one name said three times or more in a Short.
+   * REPEAT_GUARD (0-1, default 0 = off): above 0 every Short is counted and a repeated sentence is fixed; this share of
+   * Shorts (split by episode id) also sends the phrase and name repeats to the writer. Needs HUMANISE. */
+  repeatGuardShare: number;
   /** The explainers (src/editorial/explainers.ts, src/render/components/explainers, 20 Nov 2026): a line that explains HOW
    * something works gets a code-drawn animated explainer (steps, versus, cause and effect, a timeline with a playhead,
    * a price build, a cycle, a labelled screenshot or a 3D object) instead of a random still, every word from the script
@@ -2587,6 +2592,7 @@ export function loadConfig(): Config {
     clarityGate: friendPassFrom(process.env.CLARITY_GATE),
     clarityMin: Math.min(10, Math.max(1, int("CLARITY_MIN", 8))),
     humanise: ((v) => (v === "check" || v === "fix" ? v : "off"))(str("HUMANISE", "off").trim().toLowerCase()),
+    repeatGuardShare: Math.min(1, Math.max(0, ((n) => (Number.isFinite(n) ? n : 0))(Number(str("REPEAT_GUARD", "0"))))),
     explainers: ((v) => (v === "short" || v === "long" || v === "all" ? v : "off"))(str("EXPLAINERS", "off").trim().toLowerCase()),
     shortPayoffGate: ((v) => (v === "check" || v === "fix" ? v : "off"))(str("SHORT_PAYOFF_GATE", "off").trim().toLowerCase()),
     shortPayoffShare: Math.min(1, Math.max(0, ((n) => (Number.isFinite(n) ? n : 0.5))(Number(str("SHORT_PAYOFF_SHARE", "0.5"))))),

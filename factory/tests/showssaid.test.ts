@@ -119,7 +119,7 @@ test("each line is timed by its words, and the plan says what is on screen in it
   assert.equal(mediaAt(plan, 99), undefined);
 });
 
-test("generic lines are not checked, a filler is a miss without asking, and the model judges footage", async () => {
+test("generic lines are not checked, a sentence's graphic counts half without asking, and the model judges footage", async () => {
   const asked: string[] = [];
   const r = await checkShowsSaid({
     briefs,
@@ -136,9 +136,9 @@ test("generic lines are not checked, a filler is a miss without asking, and the 
   assert.deepEqual(asked, ["Gordon's tram ride|8"]);
   assert.equal(r.checked, 2);
   assert.equal(r.judged, 2);
-  assert.equal(r.share, 0.5);
+  assert.equal(r.share, 0.75);
   assert.equal(r.movingExact, 1);
-  assert.equal(r.lines[2]!.verdict, "no");
+  assert.equal(r.lines[2]!.verdict, "partly");
 });
 
 test("a partial match counts half; an unreadable answer is no verdict and stays out of the share", () => {
@@ -250,12 +250,16 @@ test("the recut drops the media behind lines that miss more often than they show
     [line("no", "clip", 0), line("no", "clip", 0), line("yes", "clip", 0), line("no", "image", 1), line("yes", "image", 0), line("no", "filler", 4, 2)],
     { longPlanVisualInputs: { files: ["c0.mp4"] }, clips: [{ file: "other.mp4" }], images: [{ file: "i0.jpg" }, { file: "i1.jpg" }] },
   );
-  assert.deepEqual(m, { files: ["c0.mp4", "i1.jpg"], fillers: ["2:4"] });
+  assert.deepEqual(m, { files: ["c0.mp4", "i1.jpg"], fillers: [] });
 });
 
-test("a filler judged by rule is never sent to the recut, and an entry's card line is not judged", async () => {
-  const ruled = { ...briefs[2]!, start: 0, end: 1, verdict: "no" as const, ruled: true, shot: { type: "filler", index: 4, entry: 2 } };
+test("a sentence's graphic is never sent to the recut from here, nor the art under an entry's card, and the card line is not judged", async () => {
+  const ruled = { ...briefs[2]!, start: 0, end: 1, verdict: "partly" as const, ruled: true, shot: { type: "filler", index: 4, entry: 2 } };
   assert.deepEqual(missedMedia([ruled as never], {}), { files: [], fillers: [] });
+  // The entry's art is on its card (sentence 0, never judged) and misses two later lines: it stays.
+  const card = { ...briefs[3]!, entry: 1, sentence: 0, start: 0, end: 1, shot: { type: "image", index: 0, entry: 1 } };
+  const miss = (sentence: number) => ({ ...briefs[3]!, entry: 1, sentence, start: 1, end: 2, verdict: "no" as const, shot: { type: "image", index: 0, entry: 1 } });
+  assert.deepEqual(missedMedia([card, miss(1), miss(2)] as never, { images: [{ file: "art.jpg" }] }), { files: [], fillers: [] });
   const asked: string[] = [];
   await checkShowsSaid({
     briefs: [{ ...briefs[3]!, entry: 0, sentence: 0 }, { ...briefs[3]!, entry: 0, sentence: 1 }],
@@ -270,4 +274,21 @@ test("a filler judged by rule is never sent to the recut, and an entry's card li
     },
   });
   assert.deepEqual(asked, ["1"]);
+});
+
+test("the empty plate is left unjudged: no recut can source it, so it never counts against the share", async () => {
+  const plated = { ...plan, shots: plan.shots.map((x) => (x.media.type === "filler" ? { ...x, media: { type: "plate" as const, index: 0 } } : x)) };
+  const r = await checkShowsSaid({
+    briefs,
+    segments: segs,
+    words,
+    plan: plated,
+    frame: async (_s, dest) => dest,
+    workDir: path.join(os.tmpdir(), "showssaid-test5"),
+    ask: async () => ({ verdict: "yes", seen: "" }),
+  });
+  assert.equal(r.lines[2]!.verdict, undefined);
+  assert.match(r.lines[2]!.seen ?? "", /plate/);
+  assert.equal(r.judged, 1);
+  assert.equal(r.share, 1);
 });

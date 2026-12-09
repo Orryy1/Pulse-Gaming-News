@@ -3,8 +3,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {exactCutArgs,
+  exactFamily,
+  chosenForLine,
+  estimatedTimes,
   exactPicks,
   gatherExactShots,
+  gatherShortExactShots,
+  shortBriefs,
+  localCopyOf,
+  PROXY_MIN_HEIGHT,
+  RUN_ON_SECONDS,
+  UNCHECKED_IN_A_ROW,
   pinExactShots, runLength, sameGamePins, clipGame } from "../src/assets/exactshots.ts";
 import {
   emptySceneIndex,
@@ -12,6 +21,7 @@ import {
   type SceneShot,
 } from "../src/sceneindex/schema.ts";
 import type { LineBrief } from "../src/editorial/linebrief.ts";
+import { clipSoundKind } from "../src/assets/gameaudio.ts";
 import type { LongPlan } from "../src/render/longplan.ts";
 
 const shot = (
@@ -269,7 +279,7 @@ test("gather: games without an index are listed missing, an entry's first senten
   assert.equal(got.clips[0]!.beatIndex, 0);
   assert.equal(got.clips[0]!.moment, 1);
   assert.deepEqual(got.pins, [
-    { start: 53, end: 59, file: "exact/exact_1.mp4" },
+    { start: 53, end: 59, file: "exact/exact_1.mp4", how: got.picks[0]!.how },
   ]);
   assert.match(
     got.clips[0]!.provenance,
@@ -387,4 +397,188 @@ test("a pick the check could not judge (vision paused) is counted unchecked, not
     check: async () => undefined,
   });
   assert.deepEqual([got.clips.length, got.refused, got.unchecked], [0, 0, 1]);
+});
+
+test("a game's other indexes are searched when its first has nothing, and a clip runs on at most RUN_ON_SECONDS", () => {
+  const movie = halfLife();
+  movie.shots = [shot(0, 0, 40, "Gordon talks to a scientist in an office", ["scientist"])];
+  const gameplay = halfLife();
+  gameplay.source = { ...gameplay.source, videoId: "gpgpgpgpgp1" };
+  // The tram shot is short; the playthrough runs on through more shots of the ride.
+  gameplay.shots = [
+    shot(0, 100, 102, "Gordon rides the tram through the Black Mesa transit system", ["tram", "train"]),
+    shot(1, 102, 140, "The tram passes a hangar", ["tram"]),
+  ];
+  const b = brief(1, 1, "You ride the tram into Black Mesa.", "Gordon riding the Black Mesa tram", "Half-Life");
+  const picks = exactPicks([b], [{ start: 0, end: 9 }], new Map([["Half-Life", [movie, gameplay]]]));
+  assert.equal(picks.length, 1);
+  assert.equal(picks[0]!.videoId, "gpgpgpgpgp1");
+  assert.ok(picks[0]!.seconds <= picks[0]!.match + RUN_ON_SECONDS + 1e-9, `${picks[0]!.seconds} vs ${picks[0]!.match}`);
+  assert.ok(picks[0]!.match > 0 && picks[0]!.match <= picks[0]!.seconds);
+});
+
+test("after three picks in a row the check could not judge, the rest are not cut and wait for a later gather", async () => {
+  const ix = halfLife();
+  ix.shots = Array.from({ length: 6 }, (_, k) => shot(k, k * 100, k * 100 + 40, `Gordon rides the tram, part ${k}`, ["tram"]));
+  const briefs = Array.from({ length: 6 }, (_, k) => brief(1, k + 1, `You ride the tram, part ${k}.`, `Gordon riding the tram, part ${k}`, "Half-Life"));
+  const times = briefs.map((_, k) => ({ start: k * 10, end: k * 10 + 6 }));
+  const cut: number[] = [];
+  const seen: Array<{ match: number; how: string }> = [];
+  const got = await gatherExactShots({
+    briefs,
+    times,
+    dataDir: "/nowhere",
+    episodeDir: "/ep",
+    loadIndex: async () => ix,
+    sourceOf: async () => "/lib/hl.mp4",
+    cut: async (p) => {
+      cut.push(p.line);
+      return `/ep/exact/exact_${p.line}.mp4`;
+    },
+    check: async (_f, _b, _s, pick) => {
+      seen.push(pick);
+      return undefined;
+    },
+  });
+  assert.equal(cut.length, UNCHECKED_IN_A_ROW);
+  assert.equal(got.unchecked, got.picks.length);
+  assert.deepEqual(got.uncheckedLines, got.picks.map((p) => p.line));
+  assert.ok(seen.every((p) => p.match > 0 && (p.how === "exact" || p.how === "loose")));
+  // The later gather asks about those lines alone.
+  const again = await gatherExactShots({
+    briefs,
+    times,
+    dataDir: "/nowhere",
+    episodeDir: "/ep",
+    loadIndex: async () => ix,
+    sourceOf: async () => "/lib/hl.mp4",
+    cut: async (p) => `/ep/exact/exact_${p.line}.mp4`,
+    only: new Set([got.uncheckedLines[0]!]),
+  });
+  assert.deepEqual(again.picks.map((p) => p.line), [got.uncheckedLines[0]]);
+});
+
+test("a scene index's own proxy stands in only at 720 lines or more, from the index's own folder", async () => {
+  const fs = await import("node:fs/promises");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const data = await fs.mkdtemp(path.join(os.tmpdir(), "exactproxy-"));
+  try {
+    const ix = halfLife();
+    await fs.mkdir(path.join(data, "sceneindex", ix.slug), { recursive: true });
+    await fs.writeFile(path.join(data, "sceneindex", ix.slug, "proxy.mp4"), "x");
+    const prev = process.env.YT_WHOLE_DIR;
+    process.env.YT_WHOLE_DIR = path.join(data, "nolibrary");
+    try {
+      assert.equal(await localCopyOf({ ...ix, proxy: { file: "proxy.mp4", height: 480, bytes: 1 } }, data), undefined);
+      assert.equal(
+        await localCopyOf({ ...ix, proxy: { file: "proxy.mp4", height: PROXY_MIN_HEIGHT, bytes: 1 } }, data),
+        path.join(data, "sceneindex", ix.slug, "proxy.mp4"),
+      );
+    } finally {
+      if (prev === undefined) delete process.env.YT_WHOLE_DIR;
+      else process.env.YT_WHOLE_DIR = prev;
+    }
+  } finally {
+    await fs.rm(data, { recursive: true, force: true });
+  }
+});
+
+test("the same-game fallback leaves a shot the caller says was chosen for its line", () => {
+  const plan = {
+    fps: 30,
+    shots: [
+      { start: 0, end: 150, segment: 1, media: { type: "image" as const, index: 0 }, move: "pushIn" as const },
+      { start: 150, end: 300, segment: 1, media: { type: "filler" as const, index: 0 }, move: "pushIn" as const },
+    ],
+  };
+  const briefs = [
+    brief(1, 1, "Portal lands in the middle.", "Portal test chamber", "Portal", "moment", 0),
+    brief(1, 2, "Portal again.", "Portal portal gun", "Portal", "moment", 0),
+  ];
+  const times = [{ start: 0, end: 5 }, { start: 5, end: 10 }];
+  const clips = [{ game: "Portal", seconds: 4.8 }, { game: "Portal", seconds: 4.8 }];
+  const pins = sameGamePins(plan, briefs, times, clips, { replaceable: (shot) => shot.media.type !== "filler" });
+  assert.deepEqual(pins.map((p) => p.line), [0]);
+});
+
+test("an exact clip's file names its length, and its sound copies go with it", () => {
+  assert.deepEqual(exactFamily("/ep/exact/exact_1_abc_40_62.mp4"), [
+    "/ep/exact/exact_1_abc_40_62.mp4",
+    "/ep/exact/exact_1_abc_40_62.sound.mp4",
+    "/ep/exact/exact_1_abc_40_62.sfx.mp4",
+  ]);
+});
+
+test("a Short's line gets a moment search only when it names a mechanic, place or scene", () => {
+  const briefs = shortBriefs({
+    game_title: "Half-Life",
+    hook: "Valve hid a joke in plain sight.",
+    beats: [
+      { narration: "It starts on the tram ride into Black Mesa. Nobody noticed for years.", footage: { want: "the Black Mesa tram", keywords: ["tram"] } },
+      { narration: "Then the gravity gun changed everything." },
+    ],
+    pulse_take: { narration: "I think it still holds up." },
+  });
+  assert.deepEqual(
+    briefs.map((b) => [b.segment, b.kind, b.game ?? "-"]),
+    [
+      [0, "generic", "-"],
+      [1, "place", "Half-Life"],
+      [1, "generic", "-"],
+      [2, "mechanic", "Half-Life"],
+      [3, "generic", "-"],
+    ],
+  );
+  assert.match(briefs[1]!.show, /Black Mesa tram/);
+  const t = estimatedTimes(briefs);
+  assert.ok(t.every((x, i) => x.end - x.start >= 1.5 && (i === 0 || x.start === t[i - 1]!.end)));
+});
+
+test("a Short's exact clips are sure matches only, tagged for their line's words and beat", async () => {
+  const script = {
+    game_title: "Half-Life",
+    hook: "Valve hid a joke in plain sight.",
+    beats: [{ narration: "A security guard knocks on a locked door as the tram passes." }],
+  };
+  const got = await gatherShortExactShots({
+    script,
+    dataDir: "/nowhere",
+    episodeDir: "/ep",
+    loadIndex: async () => halfLife(),
+    sourceOf: async () => "/lib/hl.mp4",
+    cut: async (p) => `/ep/exact/exact_${p.line}.mp4`,
+  });
+  assert.equal(got.shortClips.length, 1);
+  assert.equal(got.shortClips[0]!.forWords, script.beats[0]!.narration);
+  assert.equal(got.shortClips[0]!.beatIndex, 0);
+  assert.ok(!("line" in got.shortClips[0]!) && !("moment" in got.shortClips[0]!));
+  assert.ok(got.picks.every((p) => p.how === "exact"));
+  // A line the index only loosely matches gets nothing in a Short.
+  const loose = await gatherShortExactShots({
+    script: { game_title: "Half-Life", beats: [{ narration: "The final boss fight is a mess." }] },
+    dataDir: "/nowhere",
+    episodeDir: "/ep",
+    loadIndex: async () => halfLife(),
+    sourceOf: async () => "/lib/hl.mp4",
+    cut: async (p) => `/ep/exact/exact_${p.line}.mp4`,
+  });
+  assert.equal(loose.shortClips.length, 0);
+});
+
+test("a shot chosen for its line: the sentence's graphic, a named character, or the still pinned to that sentence", () => {
+  const images = [{ beatIndex: 2, moment: 3 }, { beatIndex: 2, moment: 1 }, { named: "Barney Calhoun" }, {}];
+  const b = { entry: 2, sentence: 3 };
+  const img = (index: number) => ({ media: { type: "image" as const, index } });
+  assert.equal(chosenForLine({ media: { type: "filler", index: 0 } }, b, images), true);
+  assert.equal(chosenForLine(img(0), b, images), true);
+  assert.equal(chosenForLine(img(1), b, images), false);
+  assert.equal(chosenForLine(img(2), b, images), true);
+  assert.equal(chosenForLine(img(3), b, images), false);
+  assert.equal(chosenForLine({ media: { type: "clip", index: 0 } }, b, images), false);
+  assert.equal(chosenForLine({ media: { type: "plate", index: 0 } }, b, images), false);
+});
+
+test("an exact shot is muted whatever its source's title says, so it is never taken for trailer sound", () => {
+  assert.equal(clipSoundKind({ provenance: 'Exact shot of "GTA V": "GTA V heist trailer recreated" by X (u), 4.0s at 10.0s of the playthrough, muted', audio: true }), "none");
 });

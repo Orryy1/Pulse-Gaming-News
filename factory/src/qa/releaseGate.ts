@@ -552,7 +552,7 @@ export function heldNotice(
 export interface GateServices {
   db: Db;
   cfg: Pick<Config, "unattendedEditorial" | "releaseGateMaxWeak" | "dataDir" | "releaseGateMinMean" | "releaseGateMaxZero" | "writerNotesGuard" | "releaseGateMaxSlate" | "releaseGateMinFootage" | "releaseGateMinFootageRanking"> &
-    Partial<Pick<Config, "longShowsSaidMin">>;
+    Partial<Pick<Config, "longShowsSaidMin" | "longExactShots">>;
   /** The "shows what is said" judge (src/qa/showssaid.ts askLocalVision); tests swap in a stub. */
   showsAsk?: ShowsSaidOptions["ask"];
   llm: Llm;
@@ -685,8 +685,11 @@ export async function scoreEpisode(
   const stats = gateStats(scored);
   const visuals = await gateVisuals(s, ep, windows, moments, video);
   let showsMissed: GateResult["showsMissed"];
-  // LONG_SHOWS_SAID_MIN: a ranking's lines judged against their briefs, frame by frame, before the decision.
-  if ((s.cfg.longShowsSaidMin ?? 0) > 0 && longFormatOf(script) === "ranking") {
+  // LONG_SHOWS_SAID_MIN: a ranking's lines judged against their briefs, frame by frame, before the decision. With
+  // LONG_EXACT_SHOTS on and the minimum at 0 the share is measured and logged only (the way to learn a fair minimum):
+  // nothing is held and nothing extra goes to a recut.
+  const showsEnforced = (s.cfg.longShowsSaidMin ?? 0) > 0;
+  if ((showsEnforced || s.cfg.longExactShots) && longFormatOf(script) === "ranking") {
     const said = await checkShowsSaid({
       briefs: lineBriefs(script),
       segments: ctx.segments,
@@ -696,9 +699,10 @@ export async function scoreEpisode(
       workDir: path.join(dir, "qa", "shows"),
       ...(s.showsAsk ? { ask: s.showsAsk } : {}),
     }).finally(() => fs.rm(path.join(dir, "qa", "shows"), { recursive: true, force: true }).catch(() => undefined));
-    showsMissed = missedMedia(said.lines, assets);
+    if (showsEnforced) showsMissed = missedMedia(said.lines, assets);
     visuals.showsSaid = { share: said.share, judged: said.judged, checked: said.checked, movingExact: said.movingExact };
     await logEvent(s.db, ep.id, "shows_said", {
+      enforced: showsEnforced,
       share: Math.round(said.share * 1000) / 1000,
       judged: said.judged,
       checked: said.checked,

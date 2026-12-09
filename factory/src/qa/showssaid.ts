@@ -24,6 +24,8 @@ export type ShowsVerdict = "yes" | "partly" | "no";
 
 export interface LineCheck {
   segment: number;
+  /** The entry's index in spoken order, for an entry's line. */
+  entry?: number;
   sentence: number;
   text: string;
   game?: string;
@@ -37,7 +39,7 @@ export interface LineCheck {
   /** The plan's media on screen at the line's middle, for the recut (src/qa/releaseGate.ts). */
   shot?: { type: string; index: number; entry?: number };
   verdict?: ShowsVerdict;
-  /** True when the verdict is by rule (a filler or the plate), not the model's: never sent to the recut. */
+  /** True when the verdict is by rule (a filler visual), not the model's: never sent to the recut. */
   ruled?: boolean;
   /** What the model saw, for the log and the contact sheet. */
   seen?: string;
@@ -217,8 +219,10 @@ export interface ShowsSaidOptions {
 }
 
 /**
- * Every non-generic line's frame judged against its brief. A filler visual or the plate is "no" without asking: it
- * is not game footage of the thing. A line the model could not judge stays unjudged and out of the share.
+ * Every non-generic line's frame judged against its brief. A filler visual is "partly" without asking: a graphic drawn
+ * for the line shows what it says, but not as game footage. It is never sent to the recut from here (the gate's own
+ * scorer still sends a filler it scored 0). The empty plate is left unjudged: no recut can source it, and the slate
+ * check already holds a video for it. A line the model could not judge stays unjudged and out of the share.
  */
 export async function checkShowsSaid(
   o: ShowsSaidOptions,
@@ -234,6 +238,7 @@ export async function checkShowsSaid(
     const mid = (t.start + t.end) / 2;
     const line: LineCheck = {
       segment: b.segment,
+      ...(b.entry !== undefined ? { entry: b.entry } : {}),
       sentence: b.sentence,
       text: b.text,
       ...(b.game ? { game: b.game } : {}),
@@ -254,13 +259,14 @@ export async function checkShowsSaid(
       line.seen = "not judged: the vision model did not answer";
       continue;
     }
-    if (line.media === "filler" || line.media === "plate") {
-      line.verdict = "no";
+    if (line.media === "plate") {
+      line.seen = "the empty plate (left to the slate check)";
+      continue;
+    }
+    if (line.media === "filler") {
+      line.verdict = "partly";
       line.ruled = true;
-      line.seen =
-        line.media === "filler"
-          ? "a filler visual, not game footage"
-          : "the empty plate";
+      line.seen = "the line's own graphic, not game footage";
       continue;
     }
     try {
@@ -277,9 +283,10 @@ export async function checkShowsSaid(
 
 /**
  * The media behind the lines that do not show what they say, for the recut (pure): a file goes when more of its checked
- * lines miss than show their thing, so a recut drops it and the lines are searched for again; a filler drawn for a
- * line goes as "entry:index". Clip indexes are read through the plan's own clip list (longPlanVisualInputs), as the
- * gate's own recut does (src/qa/recut.ts wrongFiles).
+ * lines miss than show their thing, so a recut drops it and the lines are searched for again. A sentence's graphic is
+ * judged by rule and never sent from here. The art under an entry's rank card (its first sentence) never goes: the card
+ * needs it whatever the other lines show. Clip indexes are read through the plan's own clip list
+ * (longPlanVisualInputs), as src/qa/recut.ts wrongFiles does.
  */
 export function missedMedia(
   lines: readonly LineCheck[],
@@ -291,22 +298,21 @@ export function missedMedia(
 ): { files: string[]; fillers: string[] } {
   const miss = new Map<string, number>();
   const hit = new Map<string, number>();
-  const fillers = new Set<string>();
+  const fileOf = (shot: NonNullable<LineCheck["shot"]>) =>
+    shot.type === "clip"
+      ? (assets.longPlanVisualInputs?.files[shot.index] ?? assets.clips?.[shot.index]?.file)
+      : shot.type === "image"
+        ? assets.images?.[shot.index]?.file
+        : undefined;
+  const cardArt = new Set(
+    lines.flatMap((l) => (l.entry !== undefined && l.sentence === 0 && l.shot ? [fileOf(l.shot)].filter((f): f is string => !!f) : [])),
+  );
   for (const l of lines) {
-    if (!l.verdict || !l.shot || l.ruled) continue;
-    if (l.shot.type === "filler") {
-      if (l.verdict === "no" && l.shot.entry !== undefined) fillers.add(`${l.shot.entry}:${l.shot.index}`);
-      continue;
-    }
-    const file =
-      l.shot.type === "clip"
-        ? (assets.longPlanVisualInputs?.files[l.shot.index] ?? assets.clips?.[l.shot.index]?.file)
-        : l.shot.type === "image"
-          ? assets.images?.[l.shot.index]?.file
-          : undefined;
-    if (!file) continue;
+    if (!l.verdict || !l.shot || l.ruled || l.shot.type === "filler") continue;
+    const file = fileOf(l.shot);
+    if (!file || cardArt.has(file)) continue;
     const to = l.verdict === "no" ? miss : hit;
     to.set(file, (to.get(file) ?? 0) + 1);
   }
-  return { files: [...miss.keys()].filter((f) => miss.get(f)! > (hit.get(f) ?? 0)), fillers: [...fillers] };
+  return { files: [...miss.keys()].filter((f) => miss.get(f)! > (hit.get(f) ?? 0)), fillers: [] };
 }

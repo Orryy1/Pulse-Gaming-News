@@ -129,6 +129,12 @@ const KIND_WORDS: Array<[BriefKind, RegExp]> = [
   ],
 ];
 
+/** The kind of picture a line's own words name, a mechanic or a place, else undefined (pure). */
+export function namedKind(text: string): BriefKind | undefined {
+  for (const [kind, re] of KIND_WORDS) if (re.test(text)) return kind;
+  return undefined;
+}
+
 /** What kind of picture a moment asks for (pure): the writer's own call first, else from its words. */
 export function briefKind(
   m: BriefMoment | undefined,

@@ -1873,6 +1873,11 @@ export interface Config {
    */
   longExactShots: boolean;
   /**
+   * SHORT_EXACT_SHOTS (9 Dec 2026, default off): a Short's line naming a specific mechanic, place or scene plays that
+   * moment from its game's scene index (sure matches only), cut from a local copy and checked, over its own words.
+   */
+  shortExactShots: boolean;
+  /**
    * LONG_CLIP_REMAINDERS: a clip used for a shorter slot is not spent: the long planner may play its unseen
    * remainder later from where the first shot stopped (a per-shot source offset, src/render/longplan.ts).
    */
@@ -3036,6 +3041,7 @@ export function loadConfig(): Config {
     longIndexFirst: bool("LONG_INDEX_FIRST", false),
     longLineGames: bool("LONG_LINE_GAMES", false),
     longExactShots: bool("LONG_EXACT_SHOTS", false),
+    shortExactShots: bool("SHORT_EXACT_SHOTS", false),
     longShowsSaidMin: Math.min(1, Math.max(0, Number(str("LONG_SHOWS_SAID_MIN", "0")) || 0)),
     longClipRemainders: bool("LONG_CLIP_REMAINDERS", false),
     longChapterFootage: bool("LONG_CHAPTER_FOOTAGE", false),

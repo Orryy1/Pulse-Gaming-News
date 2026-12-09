@@ -67,7 +67,7 @@ import type { OfficialMedia } from "./assets/officialTrailer.ts";
 import { cutsceneBudgetSeconds, cutscenePublisher, gatherCutsceneSources, reconcileCutsceneBudgets, type CutsceneClip, type CutsceneJob } from "./assets/cutscenes.ts";
 import { hasUsableIndex } from "./sceneindex/footage.ts";
 import { lineBriefs, lineGames, splitByLineGame } from "./editorial/linebrief.ts";
-import { clipGame, gatherExactShots, pinExactShots, sameGamePins, screenAndJudge } from "./assets/exactshots.ts";
+import { chosenForLine, clipGame, EXACT_GATHER_TRIES, exactFamily, gatherExactShots, gatherShortExactShots, pinExactShots, sameGamePins, screenAndJudge, shortBriefs } from "./assets/exactshots.ts";
 import { canonicalGame } from "./sceneindex/gamenames.ts";
 import { spoilerAllow } from "./sceneindex/footage.ts";
 import { isLocalVideo } from "./render/components/localvideo/plan.ts";
@@ -933,7 +933,7 @@ import { movingShare } from "./qa/movingshare.ts";
 import { fillWithFootage, momentAtFrame, thinChapters } from "./render/movingfill.ts";
 import { otherGames } from "./assets/fill.ts";
 import { LOCALVIDEO_PROVENANCE } from "./assets/localvideo.ts";
-import { overlappingClips } from "./render/longplan.ts";
+import { overlappingClips, type LongClip, type LongShot } from "./render/longplan.ts";
 import {
   retroChapterProblems,
   retroChapterSource,
@@ -14460,10 +14460,19 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
   if (assets.exactShots && assets.exactShots.voice !== exactVoice) {
     const old = new Set(assets.exactShots.pins.map((p) => clipKey(p.file)));
     assets.clips = (assets.clips ?? []).filter((c) => !old.has(clipKey(c.file)));
+    // The old cuts and the sound copies made from them go too.
+    for (const p of assets.exactShots.pins)
+      for (const f of exactFamily(path.join(dir, p.file))) await fs.rm(f, { force: true }).catch(() => undefined);
     delete assets.exactShots;
     delete assets.longPlan;
   }
-  if (s.cfg.longExactShots && hasMoments && !assets.exactShots && longFormatOf(script) === "ranking") {
+  // Lines the picture check could not judge last time (the vision model paused or down) are gathered again, alone,
+  // up to EXACT_GATHER_TRIES gathers in all.
+  const exactRetry =
+    assets.exactShots?.retry?.length && (assets.exactShots.tries ?? 1) < EXACT_GATHER_TRIES
+      ? new Set(assets.exactShots.retry)
+      : undefined;
+  if (s.cfg.longExactShots && hasMoments && (!assets.exactShots || exactRetry) && longFormatOf(script) === "ranking") {
     try {
       const briefs = lineBriefs(script);
       const ranked = [...(script.entries ?? [])].sort((x, y) => y.rank - x.rank);
@@ -14494,12 +14503,23 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
         check: screenAndJudge,
         // LONG_OPENING_CONTRACT=fix: the first two minutes cut fast, so one clip holds at most 4 s there.
         ...(s.cfg.longOpeningContract === "fix" ? { opening: { until: 120, max: 4 } } : {}),
+        ...(exactRetry ? { only: exactRetry } : {}),
       });
-      // The vision model paused or down for every pick: nothing is stored, so the next render gathers again.
-      if (got.unchecked > 0 && got.clips.length === 0) throw new Error(`the picture check could not judge ${got.unchecked} picks`);
+      // Stored even when the check could not judge a pick: those lines alone are tried again on a later render,
+      // never every line on every render.
+      const prev = assets.exactShots;
       assets.clips = [...(assets.clips ?? []), ...got.clips];
-      assets.exactShots = { at: s.now().toISOString(), voice: exactVoice, pins: got.pins, wanted: got.wanted, found: got.clips.length, missing: got.games.missing };
-      delete assets.longPlan;
+      assets.exactShots = {
+        at: s.now().toISOString(),
+        voice: exactVoice,
+        pins: [...(prev?.pins ?? []), ...got.pins],
+        wanted: prev?.wanted ?? got.wanted,
+        found: (prev?.found ?? 0) + got.clips.length,
+        missing: prev?.missing ?? got.games.missing,
+        ...(got.uncheckedLines.length ? { retry: got.uncheckedLines } : {}),
+        tries: (prev?.tries ?? 0) + 1,
+      };
+      if (!prev || got.clips.length) delete assets.longPlan;
       await logEvent(s.db, ep.id, "exact_shots", {
         wanted: got.wanted,
         found: got.clips.length,
@@ -14511,9 +14531,18 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
         lines: got.picks.slice(0, 20).map((p) => ({ line: briefs[p.line]!.text.slice(0, 80), shows: p.label, how: p.how })),
       });
     } catch (err) {
+      // A failed retry still counts as a gather, so it is not tried on every render after.
+      if (assets.exactShots) assets.exactShots.tries = (assets.exactShots.tries ?? 1) + 1;
       log("warn", "exact shots failed; the plan keeps its pictures", { episode: ep.id, error: errorMessage(err) });
     }
   }
+  // An exact shot plays only where it is pinned (below): the planner and the footage fill leave it alone, as they leave
+  // a cutscene found for another line, so it never plays twice or from a jumped-back start.
+  const exactKeys = new Set(s.cfg.longExactShots ? (assets.exactShots?.pins ?? []).map((p) => clipKey(p.file)) : []);
+  const exactForPlanner = (c: { file: string; moment?: number; cutsceneMatch?: LongClip["cutsceneMatch"] }) =>
+    exactKeys.has(clipKey(c.file))
+      ? { moment: undefined, cutsceneMatch: { targetKey: `exact:${clipKey(c.file)}`, how: "index" as const } }
+      : { cutsceneMatch: c.cutsceneMatch };
   // GAME_AUDIO_BED (src/assets/gameaudio.ts): on the test's side, the cutscenes' own sound goes into their clips and
   // the long render's game-sound envelope plays it (under the voice, up in long pauses, silent under a quote).
   const gameAudio = gameAudioOn(s.cfg, ep.id, isRetrospective(ep.factcheck_json));
@@ -14596,7 +14625,7 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
         beatIndex: c.beatIndex,
         role: c.role,
         moment: c.moment,
-        cutsceneMatch: c.cutsceneMatch,
+        ...exactForPlanner(c),
         span: c.span,
         stock: c.stock,
         // VERSUS_LONG: which game the clip shows, so the fill never puts it on the other game's line.
@@ -14703,9 +14732,9 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
         moment: c.moment,
         stock: c.stock,
         role: c.role,
-        cutsceneMatch: c.cutsceneMatch,
+        ...exactForPlanner(c),
         audio: Boolean(c.audio),
-        placed: recon.has(k) || aiMotion.has(clipKey(c.file)),
+        placed: recon.has(k) || aiMotion.has(clipKey(c.file)) || exactKeys.has(clipKey(c.file)),
         ...(script.gta_guide?.versus ? { old: oldGameFile(c.file) } : {}),
       })),
       images,
@@ -14992,30 +15021,49 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
   if (freshPlan && s.cfg.longExactShots && assets.exactShots) {
     // By the clip's own name: the game-sound pass renames a clip it gives sound to (X.sound.mp4).
     const at = new Map(clips.map((c, k) => [clipKey(c.file), k] as const));
-    const mapped = assets.exactShots.pins.flatMap((p) => {
-      const k = at.get(clipKey(p.file));
-      return k === undefined ? [] : [{ start: p.start, end: p.end, clip: k, frames: Math.floor((clips[k]!.durationSeconds ?? 0) * LONG_FPS) }];
-    });
-    plan = pinExactShots(plan, mapped);
     const briefs = lineBriefs(script);
     const times = lineTimes(briefs, segments, words);
+    const lineAt = (start: number) => briefs.findIndex((_, i) => Math.abs(times[i]!.start - start) < 0.05);
+    // A sentence's own graphic, the picture chosen for that very line or a named character's picture gives way only
+    // to a sure index match (a looser one the check passed in full may still be the wrong moment).
+    const chosenFor = (shot: LongShot, line: number): boolean => chosenForLine(shot, briefs[line], images);
+    // Every shot the pin's window would cover, not just the one at its middle.
+    const shotsUnder = (from: number, to: number) => {
+      const a = Math.round(from * LONG_FPS);
+      const z = Math.round(to * LONG_FPS);
+      return plan.shots.filter((x) => x.start < z && x.end > a);
+    };
+    const mapped = assets.exactShots.pins.flatMap((p) => {
+      const k = at.get(clipKey(p.file));
+      if (k === undefined) return [];
+      const line = lineAt(p.start);
+      if (p.how === "loose" && line >= 0 && shotsUnder(p.start, p.end).some((x) => chosenFor(x, line))) return [];
+      return [{ start: p.start, end: p.end, clip: k, frames: Math.floor((clips[k]!.durationSeconds ?? 0) * LONG_FPS) }];
+    });
+    plan = pinExactShots(plan, mapped);
     const exactLines = new Set(briefs.flatMap((_, i) => (mapped.some((p) => Math.abs(p.start - times[i]!.start) < 0.05) ? [i] : [])));
     const ranked = [...(script.entries ?? [])].sort((x, y) => y.rank - x.rank);
     const stored = new Map((assets.clips ?? []).map((c) => [clipKey(c.file), c] as const));
+    // LONG_OPENING_CONTRACT=fix holds here too: in the first two minutes one clip runs at most 4 s.
+    const fallbackTimes =
+      s.cfg.longOpeningContract === "fix"
+        ? times.map((t) => (t.start < 120 ? { start: t.start, end: Math.min(t.end, t.start + 4) } : t))
+        : times;
     const fallback = sameGamePins(
       plan,
       briefs,
-      times,
+      fallbackTimes,
       clips.map((c) => {
         const rec = stored.get(clipKey(c.file));
         return {
           game: rec ? clipGame(rec, (b) => ranked[b]?.game_title) : undefined,
           seconds: c.durationSeconds,
-          // Only the game's own footage stands in: never stock, a concept sketch or a freeze frame.
-          usable: !c.stock && !c.label && !isLocalVideo(c),
+          // Only the game's own footage stands in: never stock, a concept sketch, a freeze frame or another line's
+          // exact shot.
+          usable: !c.stock && !c.label && !isLocalVideo(c) && !exactKeys.has(clipKey(c.file)),
         };
       }),
-      { pinned: exactLines },
+      { pinned: exactLines, replaceable: (shot, line) => !chosenFor(shot, line) },
     );
     plan = pinExactShots(plan, fallback);
     await logEvent(s.db, ep.id, "exact_shots_pinned", { exact: mapped.length, stored: assets.exactShots.pins.length, sameGame: fallback.length });
@@ -16675,6 +16723,69 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
       throw new Error(`every-game pictures not fit to render: ${era.problems[0]}`);
   }
   if (await belowMediaFloor(s, ep, assets)) return;
+  // SHORT_EXACT_SHOTS (owner, 9 Dec 2026: "content aware visualisations everywhere including gaming footage matching
+  // EXACTLY what is being referenced"): a line naming a specific mechanic, place or scene plays that moment from its
+  // game's scene index, cut from a local copy and checked, while its words are said. Once per Short, fresh plans only;
+  // rankings and every-game Shorts keep their own rules.
+  // A re-voiced or rewritten Short's old exact clips (made for other words) go, and its lines are looked up again.
+  const shortVoice = `short|${assets.durationSeconds ?? 0}|${(assets.words ?? []).length}`;
+  if (assets.exactShots && assets.exactShots.voice !== shortVoice && !script.entries?.length && !assets.plan) {
+    const old = new Set(assets.exactShots.pins.map((p) => clipKey(p.file)));
+    assets.clips = (assets.clips ?? []).filter((c) => !old.has(clipKey(c.file)));
+    for (const p of assets.exactShots.pins)
+      for (const f of exactFamily(path.join(dir, p.file))) await fs.rm(f, { force: true }).catch(() => undefined);
+    delete assets.exactShots;
+  }
+  if (s.cfg.shortExactShots && !assets.plan && !assets.exactShots && !script.entries?.length && !script.every_game) {
+    try {
+      const windows = spoilerWindows();
+      const warned = hasSpoilerWarning([script.hook, script.beats[0]?.narration]);
+      const segOf = shortBriefs(script).map((b) => b.segment);
+      const got = await gatherShortExactShots({
+        script,
+        dataDir: s.cfg.dataDir,
+        episodeDir: dir,
+        allow: (index, shot, line) => {
+          const w = s.cfg.spoilerGuard ? windowFor(windows, index.game, s.now()) : undefined;
+          const seg = segOf[line] ?? 0;
+          return !w || spoilerAllow(w, { long: false, spoilerWarned: warned }, s.now())(index, shot.start, seg === 0 ? "hook" : `beat:${seg - 1}`);
+        },
+        capSeconds: (game) => {
+          const cap = cutscenePublisher(game).seconds;
+          return cap < 30 ? cap : undefined;
+        },
+        taken: (assets.clips ?? []).flatMap((c) => {
+          const id = /[?&]v=([\w-]{11})/.exec(c.span?.source ?? c.sourceUrl ?? "")?.[1];
+          return id && c.span ? [{ videoId: id, from: c.span.from, to: c.span.to }] : [];
+        }),
+        check: screenAndJudge,
+      });
+      assets.clips = [...(assets.clips ?? []), ...got.shortClips];
+      // Once per Short: a line the check could not judge keeps the Short's own pictures (a Short is not held for it).
+      assets.exactShots = {
+        at: s.now().toISOString(),
+        voice: shortVoice,
+        pins: got.pins,
+        wanted: got.wanted,
+        found: got.shortClips.length,
+        missing: got.games.missing,
+        tries: 1,
+      };
+      await s.db.query(`UPDATE episodes SET assets_json = $2 WHERE id = $1`, [ep.id, JSON.stringify(assets)]);
+      await logEvent(s.db, ep.id, "exact_shots", {
+        short: true,
+        wanted: got.wanted,
+        found: got.shortClips.length,
+        refused: got.refused,
+        unchecked: got.unchecked,
+        indexed: got.games.indexed,
+        missing: got.games.missing,
+        lines: got.picks.slice(0, 12).map((p) => ({ line: got.briefs[p.line]!.text.slice(0, 80), shows: p.label })),
+      });
+    } catch (err) {
+      log("warn", "Short exact shots failed; the Short keeps its pictures", { episode: ep.id, error: errorMessage(err) });
+    }
+  }
   // EXPLAINERS (src/explainerstep.ts): lines that explain how something works get an animated explainer, once.
   await shortExplainersStep(s, ep, script, assets, dir);
   const duration = (assets.durationSeconds ?? 30) + TAIL_SECONDS;

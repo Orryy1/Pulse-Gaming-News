@@ -28,6 +28,7 @@ import {
   type ShowsSaidReport,
 } from "../qa/showssaid.ts";
 import {
+  chosenForLine,
   gatherExactShots,
   localCopyOf,
   pinExactShots,
@@ -75,6 +76,8 @@ const got = await gatherExactShots({
   until,
   // --check: every cut screened and judged by the local vision model, as in production (screenAndJudge).
   ...(args.includes("--check") ? { check: screenAndJudge } : {}),
+  // --opening-fix: LONG_OPENING_CONTRACT=fix, as on the Mac: one clip holds at most 4 s in the first two minutes.
+  ...(args.includes("--opening-fix") ? { opening: { until: 120, max: 4 } } : {}),
   taken: a.clips.flatMap((c: { span?: { source: string; from: number; to: number } }) => {
     const id = /[?&]v=([\w-]{11})/.exec(c.span?.source ?? "")?.[1];
     return id && c.span ? [{ videoId: id, from: c.span.from, to: c.span.to }] : [];
@@ -92,29 +95,36 @@ const at = new Map(
   clips.map((c: { file: string }, k: number) => [c.file, k] as const),
 );
 const before: LongPlan = a.longPlan;
+// The production rules (src/pipeline.ts, LONG_EXACT_SHOTS): a looser match never covers a shot chosen for its line.
+const images = a.images ?? [];
+const shotAt = (sec: number) => before.shots.find((x) => x.start <= Math.round(sec * before.fps) && Math.round(sec * before.fps) < x.end);
+const lineAt = (start: number) => briefs.findIndex((_, i) => Math.abs(times[i]!.start - start) < 0.05);
 const exactPlan = pinExactShots(
   before,
-  got.pins.flatMap((p) =>
-    at.has(p.file)
-      ? [{ start: p.start, end: p.end, clip: at.get(p.file)!, frames: Math.floor((clips[at.get(p.file)!]!.durationSeconds ?? 0) * 30) }]
-      : [],
-  ),
+  got.pins.flatMap((p) => {
+    if (!at.has(p.file)) return [];
+    const under = shotAt((p.start + p.end) / 2);
+    const line = lineAt(p.start);
+    if (p.how === "loose" && under && line >= 0 && chosenForLine(under, briefs[line], images)) return [];
+    return [{ start: p.start, end: p.end, clip: at.get(p.file)!, frames: Math.floor((clips[at.get(p.file)!]!.durationSeconds ?? 0) * 30) }];
+  }),
 );
 // The production order (src/pipeline.ts, LONG_EXACT_SHOTS): exact moments, then each remaining line's own game footage.
 const ranked = [...s.entries].sort((x: { rank: number }, y: { rank: number }) => y.rank - x.rank);
 const kept = new Set(got.pins.map((p) => p.start));
 const exactLines = new Set(got.picks.filter((p) => kept.has(times[p.line]!.start)).map((p) => p.line));
 if (!args.includes("--check")) console.log("note: without --check the cuts are neither screened nor judged, and no spoiler guard applies");
+const opening = args.includes("--opening-fix");
 const fallback = sameGamePins(
   exactPlan,
   briefs,
-  times,
+  opening ? times.map((t) => (t.start < 120 ? { start: t.start, end: Math.min(t.end, t.start + 4) } : t)) : times,
   clips.map((c: { file: string; beatIndex?: number; durationSeconds?: number; provenance?: string; stock?: boolean; label?: string }) => ({
     game: clipGame(c, (b) => ranked[b]?.game_title),
     seconds: c.durationSeconds,
-    usable: !c.stock && !c.label && !isLocalVideo(c),
+    usable: !c.stock && !c.label && !isLocalVideo(c) && !/^Exact shot of /.test(c.provenance ?? ""),
   })),
-  { pinned: exactLines, until },
+  { pinned: exactLines, until, replaceable: (shot, line) => !chosenForLine(shot, briefs[line], images) },
 );
 const after = pinExactShots(exactPlan, fallback);
 console.log("same-game fallback lines:", fallback.length);

@@ -28,6 +28,12 @@ else
 new=$(git rev-parse "$what^{commit}")
 old=$(on_mac "git --git-dir=\${PULSE_ROOT:-\$HOME/PulseFactory}/repo.git rev-parse refs/heads/$LIVE_BRANCH")
 if [ "$new" = "$old" ]; then echo "the Mac already has $new"; exit 0; fi
+# Only a merge-gate commit goes live (mac/gate-only.sh).
+. mac/gate-only.sh
+if ! gate_range "$(git rev-parse --git-dir)" "$old" "$new"; then
+  echo "refused: $what ($new), or a commit on claude/stage since what the Mac runs, did not come through the merge gate; merge it with src/tools/merge-gate.ts first."
+  exit 2
+fi
 if ! git merge-base --is-ancestor "$old" "$new" 2>/dev/null; then
   echo "refused: $what is not a fast-forward of what the Mac runs ($old). Merge the Mac's commit into it first."
   exit 2

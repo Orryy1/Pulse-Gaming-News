@@ -528,6 +528,11 @@ function main(): void {
       `C:\\PulseFactory had changes nobody committed: saved to ${patch} and stashed`,
     );
   }
+  // 9 Dec 2026: C:\\PulseFactory had been switched to another agent's branch, which is how an unreviewed commit was
+  // deployed; the fast-forward and deploy only ever act on the live branch.
+  const head = git(LIVE, "rev-parse", "--abbrev-ref", "HEAD").out.trim();
+  if (head !== LIVE_BRANCH)
+    finish(6, `C:\\PulseFactory is on ${head}, not ${LIVE_BRANCH}; switch it back (it must be clean) and deploy with --deploy-only`);
   const lff = git(LIVE, "merge", "-q", "--ff-only", "claude/stage");
   if (lff.code !== 0)
     finish(

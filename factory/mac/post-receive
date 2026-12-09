@@ -39,6 +39,17 @@ while read -r old new ref; do
   if [ -f "$LIVE/data/admin/bad_release" ] && [ "$(head -1 "$LIVE/data/admin/bad_release")" = "$new" ]; then
     refuse "$new died at boot last time; push a fix on top of it"
   fi
+  # Only a merge-gate commit goes live (mac/gate-only.sh, shipped beside this hook in the pushed tree).
+  gate_sh=$(mktemp)
+  if ! git --git-dir="$ROOT/repo.git" show "$new:factory/mac/gate-only.sh" > "$gate_sh" 2>/dev/null; then
+    rm -f "$gate_sh"
+    refuse "$new carries no mac/gate-only.sh"
+  fi
+  . "$gate_sh"
+  rm -f "$gate_sh"
+  if ! gate_range "$ROOT/repo.git" "$old" "$new"; then
+    refuse "$new did not come through the merge gate (its subject is not a merge-gate merge)"
+  fi
   if [ "${PULSE_DEPLOY_FORCE:-}" != 1 ] && why=$(busy); then
     refuse "$why; nothing changed, push again when it is done (mac/deploy.sh waits for you)"
   fi

@@ -395,3 +395,14 @@ test("words heard past the end are Whisper's own; a line heard twice in its own 
   const dropped = checkNarration(script, script.slice(0, 6));
   assert.equal((await relistenUnscripted(dropped, end, none)).ok, false);
 });
+
+test("'2077V' heard for 'twenty seventy-seven V' is not a narration fault (Cyberpunk Short, 9 Dec 2026)", () => {
+  assert.ok(checkNarration(say("as twenty seventy-seven V you"), say("as 2077V you")).ok);
+  assert.ok(checkNarration(say("as twenty seventy-seven V's car"), say("as 2077V's car")).ok);
+  // Resolutions and 2K titles keep their own readings.
+  assert.ok(checkNarration(say("streams at ten-eighty P on Switch"), say("streams at 1080P on Switch")).ok);
+  assert.ok(checkNarration(say("NBA 2K 25 is out"), say("NBA 2K25 is out")).ok);
+  assert.deepEqual(tokens("vs"), ["vs"]);
+  // A different letter or figure is still a fault.
+  assert.equal(checkNarration(say("as twenty seventy-seven V you"), say("as 2076V you")).ok, false);
+});

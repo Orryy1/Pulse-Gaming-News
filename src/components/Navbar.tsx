@@ -60,22 +60,22 @@ export default function Navbar({ onRefresh, isLoading, hasApproved, onPublish, a
   };
 
   return (
-    <nav className="sticky top-0 z-50 border-b border-white/5 bg-[#1E2330]/95 backdrop-blur-md">
+    <nav className="sticky top-0 z-50 border-b border-[#24242A] bg-[#0D0D0F]/95 backdrop-blur-xl">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between py-3 sm:py-4">
           <div className="flex items-center gap-3">
             <div className="relative">
-              <div className="h-3 w-3 rounded-full bg-[#FF6B1A] shadow-[0_0_8px_#FF6B1A]" />
+              <svg className="h-7 w-11" viewBox="0 0 64 36" fill="none" aria-hidden="true"><path d="M2 20H22L26 20L32 4L38 31L42 20H62" stroke="#FF6B1A" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" /></svg>
               {autoStatus?.autoPublish && (
                 <div className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-[#FF6B1A] animate-ping" />
               )}
             </div>
             <div>
-              <h1 className="text-xs font-bold tracking-[0.2em] text-[#FF6B1A] sm:text-lg">
-                PULSE GAMING <span className="text-white/30">//</span> COMMAND CENTRE
+              <h1 className="font-['Space_Grotesk',sans-serif] text-xs font-bold tracking-[0.18em] text-[#F0F0F0] sm:text-base">
+                PULSE GAMING <span className="text-[#FF6B1A]">//</span> <span className="text-[#6B7280]">COMMAND CENTRE</span>
               </h1>
               {autoStatus?.autoPublish && (
-                <p className="text-[9px] font-semibold tracking-wider text-[#FF6B1A]/40">AUTONOMOUS MODE ACTIVE</p>
+                <p className="text-[9px] font-bold tracking-[0.22em] text-[#FF6B1A]/75">AUTONOMOUS BROADCAST ACTIVE</p>
               )}
             </div>
           </div>

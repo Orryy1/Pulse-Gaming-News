@@ -1,15 +1,19 @@
 <!doctype html>
-<html lang="en">
+<html lang="en-GB">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=1080, height=1920" />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@500;700;800;900&family=Space+Grotesk:wght@700&display=swap"
+      rel="stylesheet"
+    />
     <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
     <style>
       * {
         margin: 0;
         padding: 0;
         box-sizing: border-box;
-        font-family: "Arial Black", "Inter", system-ui, sans-serif;
+        font-family: "Inter", "Segoe UI", system-ui, sans-serif;
       }
       html,
       body {
@@ -17,22 +21,31 @@
         height: 1920px;
         overflow: hidden;
         background: #0d0d0f;
+        -webkit-font-smoothing: antialiased;
       }
 
       .backdrop {
         position: absolute;
         inset: 0;
         background: url("assets/backdrop.jpg") center/cover no-repeat;
-        filter: blur(28px) brightness(0.42) saturate(0.5) contrast(1.1);
+        filter: blur(28px) brightness(0.36) saturate(0.5) contrast(1.12);
         transform: scale(1.1);
+      }
+      .carbon-grid {
+        position: absolute;
+        inset: 0;
+        background-image:
+          linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+          linear-gradient(0deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+        background-size: 48px 48px;
       }
       .shade {
         position: absolute;
         inset: 0;
         background:
-          linear-gradient(to bottom, rgba(0, 0, 0, 0.7), transparent 32%),
-          linear-gradient(to top, rgba(0, 0, 0, 0.7), transparent 32%),
-          rgba(0, 0, 0, 0.28);
+          radial-gradient(ellipse at 50% 50%, rgba(255, 107, 26, 0.16) 0%, transparent 58%),
+          linear-gradient(to bottom, rgba(13, 13, 15, 0.85), transparent 32%),
+          linear-gradient(to top, rgba(13, 13, 15, 0.88), transparent 32%);
       }
 
       .clip {
@@ -47,47 +60,42 @@
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        padding: 0 80px;
+        padding: 0 72px;
       }
 
       .frame-top,
       .frame-bot {
         position: absolute;
-        height: 4px;
-        background: #ff6b1a;
-        box-shadow: 0 0 28px rgba(255, 107, 26, 0.7);
+        height: 3px;
+        background: linear-gradient(90deg, transparent, #ff6b1a 22%, #ff6b1a 78%, transparent);
+        box-shadow: 0 0 26px rgba(255, 107, 26, 0.7);
         left: 50%;
         transform: translateX(-50%);
       }
-      .frame-top {
-        top: 320px;
-      }
-      .frame-bot {
-        bottom: 320px;
-      }
+      .frame-top { top: 310px; }
+      .frame-bot { bottom: 310px; }
 
       .kicker {
         color: #ff6b1a;
-        font-size: 32px;
-        font-weight: 900;
+        font-size: 28px;
+        font-weight: 800;
         letter-spacing: 0.36em;
-        margin-bottom: 18px;
+        margin-bottom: 16px;
         opacity: 0;
         text-transform: uppercase;
       }
 
       .heading {
-        color: #ffffff;
-        font-size: 60px;
-        font-weight: 900;
-        letter-spacing: -0.01em;
+        font-family: "Space Grotesk", "Inter", system-ui, sans-serif;
+        color: #f0f0f0;
+        font-size: 64px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
         line-height: 1;
-        margin-bottom: 56px;
+        margin-bottom: 48px;
         opacity: 0;
         text-transform: uppercase;
-        text-shadow:
-          0 4px 0 rgba(0, 0, 0, 0.6),
-          0 12px 30px rgba(0, 0, 0, 0.7);
+        text-shadow: 0 10px 30px rgba(0, 0, 0, 0.75);
       }
 
       .bullets {
@@ -95,34 +103,41 @@
         padding: 0;
         margin: 0;
         width: 100%;
-        max-width: 760px;
+        max-width: 840px;
+        display: grid;
+        gap: 20px;
       }
 
       .bullets li {
         display: flex;
-        align-items: baseline;
+        align-items: center;
         gap: 28px;
-        margin-bottom: 28px;
+        padding: 28px 34px;
+        border-radius: 14px;
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        border-left: 4px solid #ff6b1a;
+        background: rgba(20, 20, 24, 0.8);
+        backdrop-filter: blur(18px);
         opacity: 0;
         transform: translateX(-24px);
       }
 
       .bullets .num {
         flex: 0 0 auto;
+        font-family: "Space Grotesk", monospace;
         color: #ff6b1a;
-        font-family: Consolas, monospace;
         font-size: 36px;
-        font-weight: 900;
+        font-weight: 700;
         letter-spacing: 0.08em;
-        min-width: 60px;
+        min-width: 58px;
       }
       .bullets .copy {
         flex: 1 1 auto;
-        color: #ffffff;
-        font-size: 44px;
-        font-weight: 800;
-        letter-spacing: -0.005em;
-        line-height: 1.12;
+        color: #f0f0f0;
+        font-size: 40px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+        line-height: 1.15;
       }
       .bullets .copy strong {
         color: #ff6b1a;
@@ -141,6 +156,7 @@
     >
       <div class="clip" data-start="0" data-duration="4.0" data-track-index="0">
         <div class="backdrop"></div>
+        <div class="carbon-grid"></div>
         <div class="shade"></div>
 
         <div id="frame-top" class="frame-top" style="width: 1px"></div>
@@ -179,44 +195,18 @@
       window.__timelines = window.__timelines || {};
       const tl = gsap.timeline({
         paused: true,
-        defaults: { ease: "power3.out" },
+        defaults: { ease: "expo.out" },
       });
 
-      // Reveal sequence:
-      //  0.00s  top frame line draws across (1px → 760px)
-      //  0.15s  WHAT WE KNOW kicker fades in
-      //  0.40s  heading fades + slides up
-      //  0.70s  bullet 1 slides in from left
-      //  0.95s  bullet 2 slides in
-      //  1.20s  bullet 3 slides in
-      //  1.50s  bottom frame line draws across
-      tl.to("#frame-top", { width: 760, duration: 0.5, ease: "power2.out" }, 0)
-        .to("#kicker", { opacity: 1, duration: 0.34 }, 0.15)
-        .to(
-          "#heading",
-          {
-            opacity: 1,
-            duration: 0.5,
-            ease: "back.out(1.4)",
-          },
-          0.4,
-        )
+      tl.to("#frame-top", { width: 760, duration: 0.5 }, 0)
+        .to("#kicker", { opacity: 1, duration: 0.34 }, 0.14)
+        .to("#heading", { opacity: 1, duration: 0.48 }, 0.36)
         .to(
           "#bullets li",
-          {
-            opacity: 1,
-            x: 0,
-            duration: 0.42,
-            stagger: 0.22,
-            ease: "power2.out",
-          },
-          0.7,
+          { opacity: 1, x: 0, duration: 0.44, stagger: 0.2 },
+          0.66,
         )
-        .to(
-          "#frame-bot",
-          { width: 760, duration: 0.5, ease: "power2.out" },
-          1.5,
-        );
+        .to("#frame-bot", { width: 760, duration: 0.5 }, 1.45);
 
       window.__timelines["main"] = tl;
     </script>

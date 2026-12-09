@@ -157,14 +157,14 @@ export default function StoryCard({
     <div
       className={`group relative overflow-hidden rounded-xl border transition-all duration-300 ${
         isApproved
-          ? "border-orange-500/20 bg-[#1a2420]"
+          ? "border-[#22C55E]/35 bg-[#141916]"
           : hasError
-            ? "border-red-500/20 bg-[#2a1f1f]"
-            : "border-white/[0.06] bg-[#252b3b] hover:border-white/[0.12] hover:shadow-lg hover:shadow-black/20"
+            ? "border-[#FF2D2D]/35 bg-[#1B1314]"
+            : "border-[#24242A] bg-[#141418] hover:border-[#FF6B1A]/40 hover:shadow-xl hover:shadow-black/40"
       }`}
     >
       {isApproved && !hasError && (
-        <div className="absolute right-[-35px] top-[20px] z-10 rotate-45 bg-orange-500 px-10 py-1 text-[10px] font-black tracking-[0.15em] text-white shadow-lg">
+        <div className="absolute right-[-35px] top-[20px] z-10 rotate-45 bg-[#FF6B1A] px-10 py-1 text-[10px] font-black tracking-[0.15em] text-[#0D0D0F] shadow-lg">
           {story.auto_approved ? "AUTO" : "APPROVED"}
         </div>
       )}

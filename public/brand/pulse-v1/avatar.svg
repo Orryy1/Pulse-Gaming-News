@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">Pulse Gaming signal mark</title>
+  <defs>
+    <radialGradient id="bg-rad" cx="50%" cy="46%" r="58%">
+      <stop offset="0%" stop-color="#191614"/>
+      <stop offset="55%" stop-color="#0D0D0F"/>
+      <stop offset="100%" stop-color="#08080A"/>
+    </radialGradient>
+    <radialGradient id="amber-halo" cx="50%" cy="50%" r="42%">
+      <stop offset="0%" stop-color="#FF6B1A" stop-opacity="0.28"/>
+      <stop offset="60%" stop-color="#FF6B1A" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FF6B1A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="pulse-grad" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#FF6B1A" stop-opacity="0.35"/>
+      <stop offset="22%" stop-color="#FF6B1A"/>
+      <stop offset="50%" stop-color="#FFB07A"/>
+      <stop offset="78%" stop-color="#FF6B1A"/>
+      <stop offset="100%" stop-color="#FF6B1A" stop-opacity="0.35"/>
+    </linearGradient>
+    <filter id="neon-glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="12" result="b1"/>
+      <feGaussianBlur stdDeviation="4" result="b2"/>
+      <feMerge>
+        <feMergeNode in="b1"/>
+        <feMergeNode in="b2"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <pattern id="micro-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M24 0H0V24" fill="none" stroke="#FFFFFF" stroke-opacity="0.035" stroke-width="1"/>
+    </pattern>
+    <clipPath id="circle-clip">
+      <circle cx="256" cy="256" r="256"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#circle-clip)">
+    <circle cx="256" cy="256" r="256" fill="url(#bg-rad)"/>
+    <rect width="512" height="512" fill="url(#micro-grid)"/>
+    <circle cx="256" cy="256" r="210" fill="url(#amber-halo)"/>
+    <circle cx="256" cy="256" r="236" fill="none" stroke="#FF6B1A" stroke-opacity="0.16" stroke-width="2"/>
+    <path
+      id="pulse-signal"
+      d="M54 274H182L214 274L256 98L298 354L324 274H458"
+      fill="none"
+      stroke="url(#pulse-grad)"
+      stroke-width="22"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      filter="url(#neon-glow)"
+    />
+    <path
+      d="M54 274H182L214 274L256 98L298 354L324 274H458"
+      fill="none"
+      stroke="#FFD7BC"
+      stroke-opacity="0.7"
+      stroke-width="5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <path
+      id="asymmetric-source-lock"
+      d="M376 92H420V136H404V108H376Z"
+      fill="#FF6B1A"
+      fill-opacity="0.88"
+    />
+  </g>
+</svg>

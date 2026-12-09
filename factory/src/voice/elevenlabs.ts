@@ -161,54 +161,16 @@ export async function synthesise(text: string, outPath: string, opts: SynthOptio
   const base = opts.baseUrl ?? "https://api.elevenlabs.io";
   const url = `${base}/v1/text-to-speech/${encodeURIComponent(opts.voiceId)}/with-timestamps?output_format=mp3_44100_128`;
   const unsupported = opts.unsupported ?? new Set<string>();
-  const MAX_ATTEMPTS = 3;
-  const retryBaseMs = process.env.NODE_TEST_CONTEXT ? 10 : 1500;
-  const send = async (body: Record<string, unknown>): Promise<Response> => {
-    let lastErr: unknown;
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      try {
-        const r = await fetchWithTimeout(
-          url,
-          {
-            method: "POST",
-            headers: { "xi-api-key": opts.apiKey, "content-type": "application/json", accept: "application/json" },
-            body: JSON.stringify(body),
-          },
-          180_000, // a long-form take is up to about 3,000 characters
-        );
-        if (r.status === 401 || r.status === 403) return r;
-        if (
-          (r.status === 429 || (r.status >= 500 && r.status < 600)) &&
-          attempt < MAX_ATTEMPTS
-        ) {
-          const preview = (await r.text().catch(() => "")).slice(0, 160);
-          log("warn", "ElevenLabs transient HTTP error; retrying", {
-            status: r.status,
-            attempt,
-            maxAttempts: MAX_ATTEMPTS,
-            error: preview,
-          });
-          await new Promise((resolve) =>
-            setTimeout(resolve, retryBaseMs * attempt),
-          );
-          continue;
-        }
-        return r;
-      } catch (err) {
-        lastErr = err;
-        if (err instanceof FatalError || attempt >= MAX_ATTEMPTS) throw err;
-        log("warn", "ElevenLabs network error; retrying", {
-          attempt,
-          maxAttempts: MAX_ATTEMPTS,
-          error: (err as Error)?.message?.slice(0, 160) ?? String(err),
-        });
-        await new Promise((resolve) =>
-          setTimeout(resolve, retryBaseMs * attempt),
-        );
-      }
-    }
-    throw lastErr ?? new Error("ElevenLabs request failed");
-  };
+  const send = (body: Record<string, unknown>) =>
+    fetchWithTimeout(
+      url,
+      {
+        method: "POST",
+        headers: { "xi-api-key": opts.apiKey, "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify(body),
+      },
+      180_000, // a long-form take is up to about 3,000 characters
+    );
   let body = requestBody(text, { ...opts, unsupported });
   let res = await send(body);
   if (res.status === 400 || res.status === 422) {

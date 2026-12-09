@@ -8,7 +8,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { Db } from "../db.ts";
 import type { Llm } from "../editorial/llm.ts";
-import { narrationOf, type Script } from "../editorial/schema.ts";
 import { log } from "../lib/util.ts";
 import {
   checkDubEligibility,
@@ -63,39 +62,6 @@ export async function readDubQueue(dataDir: string): Promise<DubQueueSnapshot> {
   return { updatedAt: "", eligibleCount: 0, preparedCount: 0, items: [] };
 }
 
-function narrationFromScriptJson(script: unknown): string {
-  let obj: unknown = script;
-  if (typeof obj === "string") {
-    try {
-      obj = JSON.parse(obj);
-    } catch {
-      return "";
-    }
-  }
-  if (!obj || typeof obj !== "object") return "";
-  const s = obj as Partial<Script> & { narration?: unknown };
-  if (
-    typeof s.hook === "string" &&
-    Array.isArray(s.beats) &&
-    s.pulse_take &&
-    typeof s.pulse_take.narration === "string"
-  ) {
-    try {
-      return narrationOf({
-        hook: s.hook,
-        beats: s.beats,
-        pulse_take: s.pulse_take,
-        loop_line: typeof s.loop_line === "string" ? s.loop_line : "",
-        voice_tags: s.voice_tags,
-        say_as: s.say_as,
-      }).trim();
-    } catch {
-      // fall through
-    }
-  }
-  return typeof s.narration === "string" ? s.narration.trim() : "";
-}
-
 /**
  * Scans published episodes from the last 60 days for Multi-Language Audio breakout
  * candidates and optionally prepares up to `maxPreparePerRun` translation manifests.
@@ -120,7 +86,7 @@ export async function runDubQueueJob(opts: {
     youtube_video_id: string;
     title: string | null;
     description: string | null;
-    script_json: unknown;
+    narration: string | null;
     duration: number | null;
     views: number | null;
     avg_pct: number | null;
@@ -128,7 +94,7 @@ export async function runDubQueueJob(opts: {
     `SELECT e.id, e.lane, e.youtube_video_id,
             COALESCE(e.script_json->'youtube'->>'title', e.script_json->>'headline') AS title,
             e.script_json->'youtube'->>'description' AS description,
-            e.script_json,
+            e.script_json->>'narration' AS narration,
             (e.assets_json->>'durationSeconds')::real AS duration,
             MAX(m.views) AS views,
             MAX((m.raw->>'averageViewPercentage')::real) AS avg_pct
@@ -176,12 +142,11 @@ export async function runDubQueueJob(opts: {
       reason: elig.reason,
     });
 
-    const narration = narrationFromScriptJson(r.script_json);
     if (
       opts.prepare &&
       opts.llm &&
       preparedCount < maxPrepare &&
-      narration &&
+      r.narration &&
       elig.missingLanguages[0]
     ) {
       const lang = elig.missingLanguages[0];
@@ -191,7 +156,7 @@ export async function runDubQueueJob(opts: {
         language: lang,
         title: r.title ?? r.id,
         description: r.description ?? "",
-        narration,
+        narration: r.narration,
         durationSeconds: Number(r.duration ?? 30),
       }).catch((err) => {
         log("warn", "dub package preparation failed", {

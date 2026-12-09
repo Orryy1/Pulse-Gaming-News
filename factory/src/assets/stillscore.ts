@@ -169,7 +169,6 @@ export async function rankStills(
     text: `Sentences:\n${targets.map((t) => `- ${t.key}: "${t.sentence}" (show: ${t.show})`).join("\n")}`,
   });
   const r = await llm.structured({
-    site: "stillrank",
     tier: "mid",
     system: `${PROMPT}${
       scope === "campaign"

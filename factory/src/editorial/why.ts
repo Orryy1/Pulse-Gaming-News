@@ -169,7 +169,6 @@ export async function selectWhyTopic(
     system: whyTopicPrompt(),
     content: `Candidates:\n${candidates.map((c, i) => `${i}. ${c.name} (${c.source}${c.note ? `: ${c.note}` : ""})`).join("\n")}\n\nQuestions covered recently:\n${covered.map((c) => `- ${c}`).join("\n") || "- none"}${games}${demand ? `\n\n${demand}` : ""}${fix}`,
     schema: WhyTopicSchema,
-    tier: "mid",
     effort: "low",
   });
 }

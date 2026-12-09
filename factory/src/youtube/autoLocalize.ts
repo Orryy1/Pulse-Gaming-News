@@ -150,9 +150,6 @@ export async function runAutoLocalizeJob(opts: RunAutoLocalizeOptions): Promise<
   ledgerSize: number;
 }> {
   const ledger = await readAutoLocalizeLedger(opts.dataDir);
-  if (!opts.apply) {
-    return { processed: 0, applied: 0, ledgerSize: Object.keys(ledger.entries).length };
-  }
   const maxPerRun = Math.max(1, Math.min(8, opts.maxPerRun ?? 4));
   const rows = await opts.db.query<{
     id: string;
@@ -160,18 +157,14 @@ export async function runAutoLocalizeJob(opts: RunAutoLocalizeOptions): Promise<
     title: string | null;
     description: string | null;
   }>(
-    `SELECT e.id, e.youtube_video_id,
-            e.script_json->'youtube'->>'title' AS title,
-            e.script_json->'youtube'->>'description' AS description
-       FROM episodes e
-      WHERE e.status = 'published'
-        AND e.youtube_video_id IS NOT NULL
-        AND e.created_at > now() - interval '14 days'
-        AND NOT EXISTS (
-          SELECT 1 FROM events v
-           WHERE v.episode_id = e.id AND v.kind = 'localized'
-        )
-      ORDER BY e.created_at DESC
+    `SELECT id, youtube_video_id,
+            script_json->'youtube'->>'title' AS title,
+            script_json->'youtube'->>'description' AS description
+       FROM episodes
+      WHERE status = 'published'
+        AND youtube_video_id IS NOT NULL
+        AND created_at > now() - interval '14 days'
+      ORDER BY created_at DESC
       LIMIT 30`,
   );
 

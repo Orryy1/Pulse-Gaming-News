@@ -3192,32 +3192,18 @@ async function main(): Promise<void> {
   );
   let lastRestartDay = new Date().toISOString().slice(0, 10);
   setInterval(async () => {
-    try {
-      const now = new Date();
-      const day = now.toISOString().slice(0, 10);
-      if (
-        now.getUTCHours() !== 4 ||
-        day === lastRestartDay ||
-        running ||
-        runningLong ||
-        activeUploads() > 0 ||
-        activeRenders() > 0
-      )
-        return;
-      const [busy] = await db.query<{ n: string }>(
-        `SELECT count(*) AS n FROM episodes WHERE status IN ('selected','scripted','voiced')
-            OR (status IN ('approved','uploading') AND (next_attempt_at IS NULL OR next_attempt_at <= now() + interval '5 minutes'))`,
-      );
-      if (Number(busy?.n ?? 0) > 0) return;
-      if (running || runningLong || activeUploads() > 0 || activeRenders() > 0)
-        return;
-      lastRestartDay = day;
-      log("info", "daily restart for updates");
-      await db.close();
-      process.exit(0);
-    } catch (err) {
-      log("warn", "daily restart check failed", { error: errorMessage(err) });
-    }
+    const now = new Date();
+    const day = now.toISOString().slice(0, 10);
+    if (now.getUTCHours() !== 4 || day === lastRestartDay || running) return;
+    const [busy] = await db.query<{ n: string }>(
+      `SELECT count(*) AS n FROM episodes WHERE status IN ('selected','scripted','voiced')
+          OR (status IN ('approved','uploading') AND (next_attempt_at IS NULL OR next_attempt_at <= now() + interval '5 minutes'))`,
+    );
+    if (Number(busy?.n ?? 0) > 0) return;
+    lastRestartDay = day;
+    log("info", "daily restart for updates");
+    await db.close();
+    process.exit(0);
   }, 5 * 60_000);
   // The Pulse Fact Vault (FACT_VAULT): its seed loaded once, then from 04:00 local the nightly integrity run that reads
   // stale and low-confidence facts again at their source (src/factvault/nightly.ts). Nothing at all when it is off.
@@ -3516,8 +3502,6 @@ async function main(): Promise<void> {
         episodeDir: (id) => episodeDir(cfg, id),
         enabled: process.env.AUTO_MEGA_COMPILATIONS === "true",
         upload: process.env.AUTO_UPLOAD_MEGA_COMPILATIONS === "true",
-        db,
-        cfg,
         yt: services.youtube(),
         notify: async (content) => {
           await services.notify({ level: "info", content });

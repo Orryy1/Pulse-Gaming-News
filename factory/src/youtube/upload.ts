@@ -7,7 +7,7 @@
 //  3. hard failures (quota, auth, policy) are surfaced, never retried blindly.
 
 import fs from "node:fs/promises";
-import { FatalError, fetchWithTimeout } from "../lib/util.ts";
+import { FatalError } from "../lib/util.ts";
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -91,55 +91,14 @@ async function apiError(res: Response, what: string): Promise<Error> {
   const msg =
     `${what}: HTTP ${res.status} ${reason} ${text.slice(0, 300)}`.trim();
   if (res.status === 401) return new FatalError(msg);
-  if (
-    res.status === 403 &&
-    (reason === "rateLimitExceeded" || reason === "userRateLimitExceeded")
-  )
-    return new Error(msg);
   if (res.status === 403 || res.status === 400) return new FatalError(msg); // quota, scope, policy or bad metadata
   return new Error(msg);
-}
-
-const MAX_UPLOAD_STALLS = 3;
-const MAX_CHUNK_ATTEMPTS = 3;
-
-function parseRangeOffset(range: string | null, size: number): number | null {
-  if (!range) return 0;
-  const m = range.match(/bytes=\d+-(\d+)/i);
-  if (!m) return null;
-  const next = Number(m[1]) + 1;
-  if (!Number.isFinite(next) || next < 0 || next > size) return null;
-  return next;
-}
-
-async function readExact(
-  handle: fs.FileHandle,
-  length: number,
-  position: number,
-): Promise<Buffer<ArrayBuffer>> {
-  const buf = Buffer.alloc(length);
-  let filled = 0;
-  while (filled < length) {
-    const { bytesRead } = await handle.read(
-      buf,
-      filled,
-      length - filled,
-      position + filled,
-    );
-    if (bytesRead === 0) {
-      throw new Error(
-        `unexpected EOF while reading upload chunk at offset ${position + filled} (wanted ${length} bytes, got ${filled})`,
-      );
-    }
-    filled += bytesRead;
-  }
-  return buf;
 }
 
 export class YouTubeClient {
   constructor(
     private token: () => Promise<string>,
-    private fetchFn: FetchLike = (url, init) => fetchWithTimeout(url, init, 300_000),
+    private fetchFn: FetchLike = fetch,
   ) {}
 
   private async auth(): Promise<Record<string, string>> {
@@ -222,87 +181,39 @@ export class YouTubeClient {
     if (statusRes.status !== 308)
       throw await apiError(statusRes, "upload status");
     const range = statusRes.headers.get("range"); // e.g. "bytes=0-1048575"
-    const parsedInitial = parseRangeOffset(range, size);
-    if (parsedInitial === null)
-      throw new Error(`upload status returned invalid Range header: ${range}`);
-    let offset = parsedInitial;
+    let offset = range ? Number(range.split("-")[1]) + 1 : 0;
 
     // Sent in 64 MiB pieces read from disk one at a time: a 1.9 GB documentary sent in one body failed
     // with "fetch failed" every time (26 Oct 2026). A Short under one piece goes in a single request as before.
     // Counted so a restart waits for the bytes to finish (/health uploads_active): three videos sat at
     // "Processing will begin shortly" after restarts and a dropped connection cut their uploads.
     const handle = await fs.open(file, "r");
-    const retryBaseMs = process.env.NODE_TEST_CONTEXT ? 10 : 1000;
     uploadsActive++;
     try {
-      let stalls = 0;
       for (;;) {
-        if (offset >= size) {
-          throw new Error(
-            `upload offset ${offset} reached end of file (${size}) without completion`,
-          );
-        }
         const end = Math.min(offset + chunk, size) - 1;
-        const body = await readExact(handle, end - offset + 1, offset);
+        const body = Buffer.alloc(end - offset + 1);
+        await handle.read(body, 0, body.length, offset);
         const whole = offset === 0 && end === size - 1;
-        let res: Response | undefined;
-        let lastErr: unknown;
-        for (let attempt = 1; attempt <= MAX_CHUNK_ATTEMPTS; attempt++) {
-          try {
-            res = await this.fetchFn(sessionUri, {
-              method: "PUT",
-              headers: {
-                ...(await this.auth()),
-                "content-type": "video/mp4",
-                "content-length": String(body.length),
-                ...(whole
-                  ? {}
-                  : { "content-range": `bytes ${offset}-${end}/${size}` }),
-              },
-              body,
-            });
-            if (
-              res.status >= 500 &&
-              res.status < 600 &&
-              attempt < MAX_CHUNK_ATTEMPTS
-            ) {
-              await res.text().catch(() => "");
-              await new Promise((resolve) =>
-                setTimeout(resolve, retryBaseMs * attempt),
-              );
-              continue;
-            }
-            break;
-          } catch (err) {
-            lastErr = err;
-            if (err instanceof FatalError || attempt >= MAX_CHUNK_ATTEMPTS)
-              throw err;
-            await new Promise((resolve) =>
-              setTimeout(resolve, retryBaseMs * attempt),
-            );
-          }
-        }
-        if (!res) throw lastErr ?? new Error("upload chunk failed");
+        const res = await this.fetchFn(sessionUri, {
+          method: "PUT",
+          headers: {
+            ...(await this.auth()),
+            "content-type": "video/mp4",
+            "content-length": String(body.length),
+            ...(whole
+              ? {}
+              : { "content-range": `bytes ${offset}-${end}/${size}` }),
+          },
+          body,
+        });
         if (res.status === 200 || res.status === 201) return this.idFrom(res);
         if (res.status === 404 || res.status === 410)
           throw new SessionGone(`upload session expired (HTTP ${res.status})`);
         if (res.status !== 308) throw await apiError(res, "upload");
         // The server says how far it has got; a 308 with no range means it kept nothing.
         const got = res.headers.get("range");
-        const nextOffset = parseRangeOffset(got, size);
-        if (nextOffset === null)
-          throw new Error(`upload returned invalid Range header: ${got}`);
-        if (nextOffset <= offset) {
-          stalls++;
-          if (stalls >= MAX_UPLOAD_STALLS) {
-            throw new Error(
-              `upload stalled: server did not advance offset past ${offset} after ${stalls} chunks`,
-            );
-          }
-        } else {
-          stalls = 0;
-        }
-        offset = nextOffset;
+        offset = got ? Number(got.split("-")[1]) + 1 : 0;
       }
     } finally {
       uploadsActive--;

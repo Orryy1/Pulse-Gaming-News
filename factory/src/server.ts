@@ -392,6 +392,15 @@ export function createApp(
       return;
     }
 
+    // The PC's heartbeat guard (C:/Claude/orchestrator/empire_heartbeat_guard.py) reads these two through pulsegmg.com
+    // and restarts the factory when both fail twice. They did not exist, so it restarted a healthy factory every 10
+    // minutes (9 Dec 2026, 25 restarts logged from 10:46). Answering at all means the server is up; /health has detail.
+    if (url.pathname === "/api/health/zero-stop" || url.pathname === "/api/health/sla") {
+      res
+        .writeHead(200, { "content-type": "application/json", "cache-control": "no-store", "x-robots-tag": "noindex" })
+        .end(JSON.stringify({ ok: true, up: true, at: new Date().toISOString() }));
+      return;
+    }
     if (url.pathname === "/health") {
       const [counts] = await db.query<Record<string, string>>(
         `SELECT count(*) FILTER (WHERE status = 'published' AND updated_at > now() - interval '24 hours') AS published_24h,

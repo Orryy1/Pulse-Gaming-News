@@ -426,7 +426,14 @@ export function tokens(word: string): string[] {
   // (it failed a good narration against "30 fps", QA notes 26 Oct 2026). Ordinals stay whole.
   const split = word
     .replace(/%/g, " percent")
-    .replace(/(\d)(?!(?:st|nd|rd|th)\b)([a-z]{2,})/gi, "$1 $2");
+    .replace(/(\d)(?!(?:st|nd|rd|th)\b)([a-z]{2,})/gi, "$1 $2")
+    // One capital letter run onto a figure ("2077V" for Cyberpunk 2077's V, 9 Dec 2026: a false alarm cost a second voicing)
+    // is the figure then the letter, as the voice says it.
+    // Not "1080P" (a resolution, speakExact reads it) or "2K25" (a digit after the letter).
+    .replace(/\b(\d+)([A-Z])(?![A-Za-z0-9])/g, (m, d: string, l: string) =>
+      // "A" and "I" stay on: split off they read as the words the check forgives dropping ("4A Games" heard as "Four Games").
+      l === "A" || l === "I" || (l === "P" && /^(480|720|1080|1440|2160)$/.test(d)) ? m : `${d} ${l}`,
+    );
   for (const piece of speakExact(split).split(/[\s\-–—]+/)) {
     let t = piece
       .toLowerCase()
@@ -439,6 +446,8 @@ export function tokens(word: string): string[] {
     // The letter V inside a word ("V-Gauge") and Whisper's lone "V" for it are one sound; a lone capital V already reads
     // as five above, so the two have to meet or every "V-" name is a fault.
     if (t === "v") t = "five";
+    // "V's" split off a figure ("2077V's") is "fives", as a lone "V's" is above; never every "vs", which is also "versus".
+    else if (/^V['’]s$/.test(piece)) t = "fives";
     const ord = t.match(/^(\d+)(st|nd|rd|th)$/);
     if (ord) t = ord[1]!;
     if (/^\d+$/.test(t) && t.length <= 9) {

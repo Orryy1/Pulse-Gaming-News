@@ -139,6 +139,8 @@ export function testConfig(
     mentionReceipts: false,
     mentionOutlets: false,
     mentionInworld: false,
+    longPip: false,
+    shortPip: false,
     mentionMaxPerShort: 5,
     appleSmartCrop: false,
     appleSubjectLift: false,

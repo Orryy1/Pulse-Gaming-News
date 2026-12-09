@@ -99,9 +99,11 @@ import { FFMPEG, FFPROBE, YTDLP_TEXT } from "./lib/bin.ts";
 import { searchCommons, downloadCommons } from "./assets/commons.ts";
 import { personPortrait } from "./assets/people.ts";
 import { findMentions } from "./assets/mentions.ts";
+import { findPip } from "./assets/pip.ts";
+import { z } from "zod";
 import { siteFor } from "./assets/publishersite.ts";
 import { ffmpegFinish, storeTrailerSource, type StoreId } from "./assets/storetrailers.ts";
-import { readBoxes } from "./assets/applevision.ts";
+import { appleVisionReady, readBoxes } from "./assets/applevision.ts";
 import { findIgdbGame, fetchIgdbArt, fetchIgdbCharacter, findIgdbSeries } from "./assets/igdb.ts";
 import { gameplayClips, judgeGameplay } from "./assets/gameplay.ts";
 import { footageFirstDeps } from "./assets/footagedeps.ts";
@@ -528,6 +530,15 @@ export function createServices(db: Db, cfg: Config): Services {
       const st = await ytGuard.state();
       return anonClosedWindow(st, Date.now(), guardSettings());
     },
+    // SHORT_PIP: Apple Vision's faces (the Mac mini), for keeping picture-in-picture groups clear of them; a picture it
+    // could not read is left out of the map, so the group keeps its place (src/assets/pipfaces.ts).
+    readFaces: async (files) => {
+      const boxes = await readBoxes(files);
+      return new Map(
+        [...boxes].map(([f, b]) => [f, { width: b.width, height: b.height, faces: b.faces.map(({ x, y, w, h }) => ({ x, y, w, h })) }]),
+      );
+    },
+    facesReady: () => appleVisionReady(),
     // MENTION_*: the pictures behind the mention insets (src/assets/mentions.ts): Steam capsules, Commons logos and
     // place photos under free licences, the publisher site's named gallery pictures, and the story's own sources.
     // Outlet logos and in-world pictures are cached between videos under <data>/mentioncache; in-world pictures come
@@ -571,6 +582,26 @@ export function createServices(db: Db, cfg: Config): Services {
             return page ? textBox(page, phrase) : undefined;
           },
         },
+        // LONG_PIP (src/assets/pip.ts): the curated dictionary first, then the free local model's other names, each
+        // checked on Wikidata; Commons photos and logos, IGDB box art, cached under <data>/mentioncache/pip.
+        pip: (input) =>
+          findPip(input, {
+            cacheDir: path.join(cfg.dataDir, "mentioncache"),
+            igdb: { clientId: cfg.twitchClientId, secret: cfg.twitchClientSecret },
+            localNames: localOnly
+              ? async (spoken) =>
+                  (
+                    await localOnly.structured({
+                      site: "classify.pip",
+                      system:
+                        "You list proper names from a video game narration. Return only names that appear word for word in the text and are one of: video game hardware (consoles, handhelds, VR headsets, controllers and other peripherals), game engines, digital game storefronts or services, or game companies and studios. Never games, people, characters, places or news outlets.",
+                      content: spoken.slice(0, 40000),
+                      schema: z.object({ names: z.array(z.string()) }),
+                      tier: "low",
+                    })
+                  ).names
+              : undefined,
+          }),
       }),
     gameplayClips: async (
       game,

@@ -16,10 +16,19 @@ import { SPRING } from "../motion.ts";
 import { platformColour } from "./cards/helpers.ts";
 import {
   insetFrame,
+  PIP_GAP,
+  PIP_ROW,
+  pipWidths,
+  SHORT_PIP_EDGE,
+  SHORT_PIP_TOP,
+  shortPipScale,
   type MentionInset,
   type MentionLayout,
   type MentionPicture,
 } from "../mentions.ts";
+
+// The group geometry lives with the schedule (pure, so the pipeline's face check measures the same box).
+export { PIP_ROW, pipWidths };
 
 const clamp = { extrapolateLeft: "clamp", extrapolateRight: "clamp" } as const;
 const PANEL = "rgba(11,11,14,0.88)";
@@ -126,6 +135,73 @@ const Framed: React.FC<{
   </div>
 );
 
+/**
+ * A picture-in-picture group (LONG_PIP, SHORT_PIP): the thing itself (a cutout, or whole on a clean light card), its
+ * logo on a light card and a game's box art in the accent frame, popping in one after another, one name strip under
+ * the row.
+ */
+const PipGroup: React.FC<{
+  m: MentionInset;
+  accent: string;
+  pop: (k: number) => number;
+}> = ({ m, accent, pop }) => {
+  const pics = m.pictures.slice(0, 3);
+  const widths = pipWidths(pics);
+  const gap = PIP_GAP;
+  const rowWidth = widths.reduce((a, b) => a + b, 0) + gap * Math.max(0, pics.length - 1);
+  const credit = pics.find((p) => p.credit)?.credit;
+  const enter = (k: number) => ({
+    opacity: Math.min(1, pop(k * 1.2) * 1.4),
+    transform: `translateY(${(1 - pop(k * 1.2)) * 26}px) scale(${0.92 + 0.08 * pop(k * 1.2)})`,
+  });
+  const card = (k: number, p: MentionPicture, w: number) => {
+    if (p.role === "box")
+      return (
+        <div key={k} style={enter(k)}>
+          <Framed src={p.src} width={w} height={PIP_ROW} accent={accent} />
+        </div>
+      );
+    if (p.cutout)
+      return (
+        <div key={k} style={{ ...enter(k), width: w, height: PIP_ROW }}>
+          <Img
+            src={p.src}
+            style={{ width: "100%", height: "100%", objectFit: "contain", filter: "drop-shadow(0 18px 30px rgba(0,0,0,0.65))" }}
+          />
+        </div>
+      );
+    const pad = p.role === "logo" ? 18 : 10;
+    return (
+      <div
+        key={k}
+        style={{
+          ...enter(k),
+          width: w,
+          height: PIP_ROW,
+          padding: pad,
+          boxSizing: "border-box",
+          borderRadius: 22,
+          background: "rgba(245,245,242,0.97)",
+          border: `5px solid ${p.role === "logo" ? accent : "rgba(245,245,242,0.97)"}`,
+          boxShadow: SHADOW,
+        }}
+      >
+        <Img src={p.src} style={{ width: "100%", height: "100%", objectFit: "contain" }} />
+      </div>
+    );
+  };
+  return (
+    <div style={{ width: rowWidth }}>
+      <div style={{ display: "flex", gap, alignItems: "flex-end" }}>
+        {pics.map((p, k) => card(k, p, widths[k]!))}
+      </div>
+      <div style={enter(pics.length)}>
+        <NameStrip p={{ src: "", label: m.label ?? pics[0]?.label ?? "", ...(credit ? { credit } : {}) }} width={rowWidth} />
+      </div>
+    </div>
+  );
+};
+
 /** What one inset draws, at the Short's sizes (the long video scales the whole block). */
 const Body: React.FC<{
   m: MentionInset;
@@ -161,6 +237,7 @@ const Body: React.FC<{
       </div>
     );
   }
+  if (m.kind === "hardware") return <PipGroup m={m} accent={accent} pop={pop} />;
   if (m.kind === "inworld") {
     // The in-game thing itself: its logo or sign on a light card, or the frame that shows it, named and credited.
     const p = m.pictures[0]!;
@@ -385,12 +462,36 @@ export const MentionInsetView: React.FC<{
   len: number;
   accent: string;
   layout: MentionLayout;
-}> = ({ m, len, accent, layout }) => {
+  /** SHORT_PIP: the side a Short's group sits on (src/assets/pipfaces.ts keeps it clear of faces). */
+  anchor?: "left" | "right";
+}> = ({ m, len, accent, layout, anchor }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const at = insetFrame(layout);
   const s = spring({ frame, fps, config: SPRING.ENTER });
   const out = interpolate(frame, [len - 8, len], [1, 0], clamp);
+  // A Short's picture-in-picture group: larger (read on a phone), at the top on its side (src/render/mentions.ts
+  // shortPipRect, the box the face check measured).
+  if (layout === "short" && m.kind === "hardware") {
+    const scale = shortPipScale(m.pictures);
+    const left = anchor === "left";
+    return (
+      <div
+        style={{
+          position: "absolute",
+          top: SHORT_PIP_TOP,
+          ...(left ? { left: SHORT_PIP_EDGE } : { right: SHORT_PIP_EDGE }),
+          display: "flex",
+          justifyContent: left ? "flex-start" : "flex-end",
+          opacity: out * Math.min(1, s * 1.4),
+          transform: `translateY(${(1 - s) * 40}px) scale(${scale * (0.9 + 0.1 * s)})`,
+          transformOrigin: left ? "0% 0%" : "100% 0%",
+        }}
+      >
+        <Body m={m} accent={accent} frame={frame} fps={fps} />
+      </div>
+    );
+  }
   return (
     <div
       style={{

@@ -80,7 +80,12 @@ export interface Span {
   from: number;
   /** Exclusive. */
   to: number;
+  /** SHORT_PIP: a card cut short for a picture-in-picture group (settleMentions); the full chrome draws it so too. */
+  cut?: boolean;
 }
+
+/** The shortest stretch a card cut short for a picture-in-picture group keeps (1.2 s); shorter and the group replaces it. */
+export const PIP_CARD_KEEP = 36;
 
 /** The free stretches of [from, to) once the taken spans are cut out. */
 function freePieces(
@@ -333,6 +338,11 @@ export function overlaySpans(input: {
     if (!s.explainer && (!s.visual || s.visual.kind === "none" || !s.visual.primary.trim())) return;
     if (input.tracklist?.segment === i) return;
     if (settled.replaced.has(i)) return;
+    const cut = settled.cut.get(i);
+    if (cut) {
+      out.push({ key: `card${i}`, kind: "card", from: cut.from, to: cut.to, cut: true });
+      return;
+    }
     const w = cardWindow(segments, words, i, fps, plan.totalFrames);
     out.push({ key: `card${i}`, kind: isEntryCard(s) ? "entry" : "card", from: w.from, to: w.from + w.len });
   });
@@ -364,7 +374,7 @@ export function settleMentions(input: {
   tracklist?: { segment: number };
   /** Overlays above the insets (the hook, word moments, freezes, fillers, the people insets). */
   blockers?: Span[];
-}): { slots: MentionSlot[]; replaced: Set<number> } {
+}): { slots: MentionSlot[]; replaced: Set<number>; cut: Map<number, { from: number; to: number }> } {
   const { segments, words, plan } = input;
   const blockers = [...(input.blockers ?? [])].sort((a, b) => a.from - b.from);
   const cards: Array<{ i: number; from: number; to: number; entry: boolean }> = [];
@@ -391,10 +401,26 @@ export function settleMentions(input: {
     const m = { ...slot, from, to };
     const over = cards.filter((c) => c.from < m.to && c.to > m.from);
     if (over.some((c) => c.entry) || (over.length && YIELDS_TO_CARD.has(m.m.kind))) continue;
-    for (const c of over) replaced.add(c.i);
+    // SHORT_PIP: a picture-in-picture group never removes a card with time of its own (a Short's card says something
+    // of its own, the "What you need" specs beside "Samsung TVs"): the card is cut to its longest stretch the groups
+    // leave free, below; only a card left too short goes, as for any other inset.
+    if (m.m.kind !== "hardware") for (const c of over) replaced.add(c.i);
     slots.push(m);
   }
-  return { slots, replaced };
+  const cut = new Map<number, { from: number; to: number }>();
+  for (const c of cards) {
+    if (replaced.has(c.i) || c.entry) continue;
+    const groups = slots.filter((sl) => sl.m.kind === "hardware" && sl.from < c.to && sl.to > c.from);
+    if (!groups.length) continue;
+    const best = freePieces(
+      c.from,
+      c.to,
+      groups.map((g) => ({ key: g.key, kind: "mention" as const, from: g.from, to: g.to })),
+    ).sort((x, y) => y[1] - y[0] - (x[1] - x[0]) || x[0] - y[0])[0];
+    if (best && best[1] - best[0] >= PIP_CARD_KEEP) cut.set(c.i, { from: best[0], to: best[1] });
+    else replaced.add(c.i);
+  }
+  return { slots, replaced, cut };
 }
 
 /**

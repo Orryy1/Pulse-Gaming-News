@@ -1418,6 +1418,8 @@ export interface Config {
   mentionOutlets: boolean; // MENTION_OUTLETS (default on): a news outlet or magazine the story cites (Edge, IGN, Bloomberg) shows its own logo or masthead on its name (Wikidata's, on Commons), cached
   mentionInworld: boolean; // MENTION_INWORLD (default on): an in-game brand, shop, radio station or place the script names ("Scooter Bros") shows its real in-game logo, sign or a frame of it: our own frames first, then official art, then a game wiki's in-game picture; never generated
   mentionMaxPerShort: number; // MENTION_MAX_PER_SHORT: most mention insets in a Short (default 5)
+  longPip: boolean; // LONG_PIP (default off): in long videos, a picture-in-picture group on a console, handheld, VR headset, engine, storefront or studio the narration names (the console, its logo and a game's box art; src/assets/pip.ts), standing in for its line's weak card
+  shortPip: boolean; // SHORT_PIP (default off): the same groups in Shorts (a Samsung TV and the Samsung logo on "Samsung TVs", a service's logo and a TV running it), on the word, at least 2 s, top of the frame clear of the captions, the hook and any face Apple Vision finds; a strong card is cut short for it, never removed
   shortVivid: boolean; // SHORT_VIVID: a Short's picture under a lighter scrim and vignette, for the clean frame
   /** APPLE_SMART_CROP (Mac mini only, off until switched on): Apple Vision follows the subject so a wide clip's
    * upright crop keeps the action in frame, not the middle third (src/render/smartcrop.ts). */
@@ -2852,6 +2854,8 @@ export function loadConfig(): Config {
   mentionOutlets: bool("MENTION_OUTLETS", true),
   mentionInworld: bool("MENTION_INWORLD", true),
   mentionMaxPerShort: Math.min(8, Math.max(0, int("MENTION_MAX_PER_SHORT", 5))),
+  longPip: bool("LONG_PIP", false),
+  shortPip: bool("SHORT_PIP", false),
   shortVivid: bool("SHORT_VIVID", false),
   appleSmartCrop: bool("APPLE_SMART_CROP", false),
   appleSubjectLift: bool("APPLE_SUBJECT_LIFT", false),

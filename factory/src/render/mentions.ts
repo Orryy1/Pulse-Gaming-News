@@ -13,6 +13,12 @@
 //                                  as Wikidata files it on Commons, on its name (default on, 20 Nov 2026)
 //   inworld    MENTION_INWORLD     an in-game brand, shop, radio station or place ("Scooter Bros"): its real in-game logo,
 //                                  sign or a frame showing it, from our own frames, official art or a game wiki (default on)
+//   hardware   LONG_PIP/SHORT_PIP  a picture-in-picture group on a console, handheld, VR headset, TV or its maker, PC
+//                                  hardware maker, engine, storefront, service or studio ("Dreamcast": the console, its logo
+//                                  and a Dreamcast game's box art; "Samsung TVs": a Samsung TV and the Samsung logo),
+//                                  src/assets/pip.ts; on screen at least 2 s; in a long video it stands in for its line's
+//                                  weak card; in a Short it sits at the top, larger, on the side no face is under, and a
+//                                  strong card is cut short for it (src/render/cleanframe.ts settleMentions)
 //
 // Rules for every kind (owner and the top-creator study, 18 Nov 2026): on screen at least 1.2 s, never two new insets at
 // once, about five a Short (MENTION_MAX_PER_SHORT), never over the captions, the hook or another overlay; an inset stands
@@ -31,7 +37,8 @@ export type MentionKind =
   | "platform"
   | "receipt"
   | "outlet"
-  | "inworld";
+  | "inworld"
+  | "hardware";
 
 /** One picture in an inset, as the render gets it. */
 export interface MentionPicture {
@@ -46,6 +53,10 @@ export interface MentionPicture {
   aspect?: number;
   /** A logo or sign on a light card (shown whole), not a photo or frame cut to fill. */
   logo?: boolean;
+  /** A picture-in-picture group's part: the hardware photo, its logo or a game's box art. */
+  role?: "photo" | "logo" | "box";
+  /** A photo with a transparent background, drawn as a cutout instead of on a card. */
+  cutout?: boolean;
 }
 
 /** A mention as the render gets it: what to draw and when its name is first said. */
@@ -73,6 +84,8 @@ export interface MentionSlot {
   /** Exclusive. */
   to: number;
   m: MentionInset;
+  /** SHORT_PIP: the side of the Short a group sits on, clear of faces (src/assets/pipfaces.ts); right when absent. */
+  anchor?: "left" | "right";
 }
 
 export type MentionLayout = "short" | "long";
@@ -84,6 +97,8 @@ export const MENTION_HOLD: Record<MentionLayout, number> = {
 };
 /** Never shorter than this on screen (1.2 s), or it is not shown at all. */
 export const MENTION_MIN_FRAMES = 36;
+/** A picture-in-picture group is up at least 2 s (three pictures read at a glance, owner 5 Dec 2026). */
+export const PIP_MIN_FRAMES = 60;
 /** Most insets a Short shows when MENTION_MAX_PER_SHORT is not set. */
 export const MENTION_MAX_DEFAULT = 5;
 /** A long video's allowance: one inset a minute on top of the Short's cap, and the same thing again after 4 minutes. */
@@ -97,6 +112,8 @@ export const PAIR_SECONDS = 3;
  * the noun, so receipts and compared games first; a logo or the platform row last).
  */
 export const KIND_RANK: Record<MentionKind, number> = {
+  // The hardware the line names, as itself (owner, 5 Dec 2026: "a dreamcast console, logo and dreamcast game box art").
+  hardware: 6.5,
   // The outlet the line credits, as its own masthead: the noun of a "says Edge" line (owner, 20 Nov 2026).
   outlet: 7,
   receipt: 6,
@@ -530,6 +547,8 @@ export function mentionText(m: MentionInset): string {
   if (m.kind === "platform") return (m.platforms ?? []).join(" ");
   // A logo is read as a picture; the other pictures by their names. Credits are legal lines, not counted.
   if (m.kind === "logo" || m.kind === "outlet") return m.pictures[0]?.label ?? "";
+  // A group is read by its one name strip; the box art carries its own title.
+  if (m.kind === "hardware") return m.label ?? m.pictures[0]?.label ?? "";
   return m.pictures.map((p) => p.label).join(" ");
 }
 export function mentionNeedFrames(m: MentionInset, fps: number): number {
@@ -538,7 +557,7 @@ export function mentionNeedFrames(m: MentionInset, fps: number): number {
     .split(/\s+/)
     .filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
   return Math.max(
-    MENTION_MIN_FRAMES,
+    m.kind === "hardware" ? Math.round((PIP_MIN_FRAMES / 30) * fps) : MENTION_MIN_FRAMES,
     Math.round(Math.max(1.2, 0.6 + 0.3 * n) * fps),
   );
 }
@@ -599,6 +618,8 @@ export function mentionSlots(
     max: number;
     layout: MentionLayout;
     taken?: Array<{ from: number; to: number }>;
+    /** What picture-in-picture groups may not enter (default: taken); a long video frees weak sentences for them. */
+    takenHardware?: Array<{ from: number; to: number }>;
   },
 ): MentionSlot[] {
   const { fps } = o;
@@ -638,7 +659,7 @@ export function mentionSlots(
     // Never into a span something else holds (on its word or not at all).
     .map((p) => {
       let to = p.to;
-      for (const t of o.taken ?? []) {
+      for (const t of (p.m.kind === "hardware" ? (o.takenHardware ?? o.taken) : o.taken) ?? []) {
         if (t.from <= p.from && t.to > p.from) return { ...p, to: p.from };
         if (t.from > p.from && t.from < to) to = t.from;
       }
@@ -673,6 +694,45 @@ export function mentionSlots(
     .map((p, k) => ({ key: `mention${k}`, from: p.from, to: p.to, m: p.m }));
 }
 
+// ---- Picture-in-picture stand-ins (long videos) -------------------------------------------------------------------
+
+/**
+ * The sentence graphics a picture-in-picture group may stand in for: none (a kinetic caption at most) or a plain list
+ * card. A milestone and any pack-styled card fill the frame as an explainer, so they are never weak.
+ */
+export const PIP_WEAK_GRAPHICS: ReadonlySet<string> = new Set(["none", "list"]);
+
+/**
+ * A long video draws an inset only on a sentence with nothing of its own (Long.tsx), so a group on "a Dreamcast
+ * version of Half-Life" would never show over that line's "Original plan" list card. A picture-in-picture group may
+ * therefore also use a weak sentence (a graphic in PIP_WEAK_GRAPHICS or a kinetic caption, with no name tag, filler,
+ * 3D clip or pop-in picture): mentionSlots places it with those sentences free (takenHardware), and this then decides,
+ * from the placed slots only (pure): each group ends with its own sentence when that already gives it its reading
+ * time (so the next line keeps its card), and the weak sentences a placed group covers are the ones whose own card is
+ * left out. A sentence no group lands on keeps its card.
+ */
+export function pipStandIns(
+  slots: MentionSlot[],
+  lines: ReadonlyArray<{ k: number; from: number; to: number; weak: boolean }>,
+  fps = 30,
+): { slots: MentionSlot[]; blanked: number[] } {
+  const blanked = new Set<number>();
+  const out = slots.map((sl) => {
+    if (sl.m.kind !== "hardware") return sl;
+    const own = [...lines].filter((l) => l.from <= sl.from && sl.from < l.to).sort((x, y) => y.from - x.from)[0];
+    const need = mentionNeedFrames(sl.m, fps);
+    // It ends with the first line that gives it its reading time (its own when it can): a short line after it never
+    // costs a third line its card.
+    const enough = [...lines]
+      .filter((l) => l.to > sl.from && l.to - sl.from >= need)
+      .sort((x, y) => x.to - y.to)[0];
+    const to = enough ? Math.min(sl.to, Math.max(enough.to, own ? Math.min(own.to, sl.to) : 0)) : sl.to;
+    for (const l of lines) if (l.weak && l.from < to && l.to > sl.from) blanked.add(l.k);
+    return { ...sl, to };
+  });
+  return { slots: out, blanked: [...blanked].sort((x, y) => x - y) };
+}
+
 // ---- Where each inset sits ---------------------------------------------------------------------------------------
 
 export interface InsetFrame {
@@ -696,3 +756,86 @@ export function insetFrame(layout: MentionLayout): InsetFrame {
 
 /** The tallest an inset block grows (px, before scale): its bottom stays above the Short's rail and captions. */
 export const INSET_MAX_HEIGHT = 620;
+
+// ---- Picture-in-picture geometry (both layouts) -------------------------------------------------------------------
+
+/** What the group geometry reads of a picture (any picture passes). */
+export type PipPart = Partial<MentionPicture>;
+
+/** The height of a picture-in-picture group's row (before the layout's scale). */
+export const PIP_ROW = 170;
+/** The gap between a group's pictures (px, before scale). */
+export const PIP_GAP = 14;
+/** The name strip under a group's row (px, before scale): its margin, padding, name and a credit line. */
+export const PIP_STRIP = 96;
+
+/** Each part's width in a picture-in-picture group's row, at PIP_ROW high (pure). */
+export function pipWidths(pictures: ReadonlyArray<PipPart>): number[] {
+  return pictures.map((p) => {
+    const a = p.aspect ?? (p.role === "box" ? 0.75 : 1.6);
+    if (p.role === "box") return Math.round(PIP_ROW * Math.min(1, Math.max(0.6, a)));
+    if (p.role === "logo") return Math.round(Math.min(260, Math.max(150, (PIP_ROW - 36) * Math.min(4, a) + 36)));
+    return Math.round(Math.min(320, Math.max(170, PIP_ROW * Math.min(2.4, a) + (p.cutout ? 0 : 20))));
+  });
+}
+
+/** A group's row width (px, before scale), up to three pictures (pure). */
+export function pipRowWidth(pictures: ReadonlyArray<PipPart>): number {
+  const pics = pictures.slice(0, 3);
+  return pipWidths(pics).reduce((a, b) => a + b, 0) + PIP_GAP * Math.max(0, pics.length - 1);
+}
+
+/** A Short's group: its top (under the brand band and source line) and its distance from the frame's side. */
+export const SHORT_PIP_TOP = 330;
+export const SHORT_PIP_EDGE = 64;
+/** A Short's group is drawn larger than a plain inset (read on a phone), up to this, and always inside the frame. */
+export const SHORT_PIP_MAX_SCALE = 1.3;
+
+/** How much larger a Short draws a group (pure): up to SHORT_PIP_MAX_SCALE, never wider than the frame allows. */
+export function shortPipScale(pictures: ReadonlyArray<PipPart>): number {
+  const w = Math.max(1, pipRowWidth(pictures));
+  return Math.min(SHORT_PIP_MAX_SCALE, (1080 - 2 * SHORT_PIP_EDGE) / w);
+}
+
+/**
+ * Where a Short's group sits (px in the 1080 x 1920 frame, pure): at SHORT_PIP_TOP on the given side. Its bottom
+ * stays above the lower third and captions (y 900+): three pictures at full scale end near y 680.
+ */
+export function shortPipRect(
+  pictures: ReadonlyArray<PipPart>,
+  anchor: "left" | "right" = "right",
+): { x: number; y: number; w: number; h: number } {
+  const s = shortPipScale(pictures);
+  const w = Math.round(pipRowWidth(pictures) * s);
+  const h = Math.round((PIP_ROW + PIP_STRIP) * s);
+  return { x: anchor === "left" ? SHORT_PIP_EDGE : 1080 - SHORT_PIP_EDGE - w, y: SHORT_PIP_TOP, w, h };
+}
+
+/** Whether any box (fractions of the frame) overlaps a rectangle (px in the 1080 x 1920 frame), with a margin (pure). */
+export function boxesOverlap(
+  boxes: Array<{ x: number; y: number; w: number; h: number }>,
+  rect: { x: number; y: number; w: number; h: number },
+  marginPx = 24,
+): boolean {
+  const ax = rect.x - marginPx;
+  const ay = rect.y - marginPx;
+  const bx = rect.x + rect.w + marginPx;
+  const by = rect.y + rect.h + marginPx;
+  return boxes.some((f) => {
+    const fx = f.x * 1080;
+    const fy = f.y * 1920;
+    return fx < bx && fx + f.w * 1080 > ax && fy < by && fy + f.h * 1920 > ay;
+  });
+}
+
+/**
+ * The side of a Short a group sits on (pure): right unless a face is under it there, then left; undefined when a
+ * face is under both (the group is left out). `faces` are every sampled frame's faces in frame fractions.
+ */
+export function pipAnchor(
+  pictures: ReadonlyArray<PipPart>,
+  faces: Array<{ x: number; y: number; w: number; h: number }>,
+): "left" | "right" | undefined {
+  for (const side of ["right", "left"] as const) if (!boxesOverlap(faces, shortPipRect(pictures, side))) return side;
+  return undefined;
+}

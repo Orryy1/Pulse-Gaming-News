@@ -652,7 +652,13 @@ export const Short: React.FC<ShortProps> = (props) => {
     // MENTION_*: an inset stands in for its beat's card (cleanframe.ts settleMentions left the card out of the spans).
     (props.mentions?.length && !allSpans.some((x) => x.key === `card${i}`))
       ? undefined
-      : sceneOwnsCard(i) ? afterScene(i) : placed(`card${i}`, graphicWindow(i).from, graphicWindow(i).len);
+      : sceneOwnsCard(i) ? afterScene(i) : placed(`card${i}`, ...cardFrames(i));
+  // SHORT_PIP: a card cut short for a picture-in-picture group (cleanframe.ts settleMentions) keeps only the stretch the
+  // group leaves free, in the full chrome too.
+  function cardFrames(i: number): [number, number] {
+    const cut = allSpans.find((x) => x.key === `card${i}` && x.cut);
+    return cut ? [cut.from, cut.to - cut.from] : [graphicWindow(i).from, graphicWindow(i).len];
+  }
   // The flair, rule and source line: the opening 3 s (fading over its last 10 frames) and the loop's return to frame 0.
   // SHORT_LAYOUTS: the lower third is the opening's one line of text, so the label sits out (a rumour never opens on
   // it); a held close never returns to frame 0, so the label does not come back for it, except on a rumour, whose
@@ -1040,7 +1046,7 @@ export const Short: React.FC<ShortProps> = (props) => {
         if (mention)
           return (
             <Sequence key={k.key} from={k.from} durationInFrames={k.to - k.from} layout="none">
-              <MentionInsetView m={mention.m} len={k.to - k.from} accent={accent} layout="short" />
+              <MentionInsetView m={mention.m} len={k.to - k.from} accent={accent} layout="short" anchor={mention.anchor} />
             </Sequence>
           );
         if (k.kind === "tracklist" && props.tracklist)

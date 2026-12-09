@@ -88,6 +88,9 @@ export function usableLift(r: LiftResult | undefined): boolean {
   return !!r?.ok && (r.share ?? 0) >= 0.03 && (r.share ?? 1) <= 0.8;
 }
 
+/** Whether Apple Vision can run here (the Mac mini with its helper installed). */
+export const appleVisionReady = (): Promise<boolean> => ready();
+
 let warned = false;
 async function ready(): Promise<boolean> {
   if (process.platform !== "darwin" || process.env.NODE_TEST_CONTEXT)

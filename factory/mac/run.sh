@@ -19,13 +19,40 @@ while true; do
   log="data/logs/factory-$(date +%Y-%m-%d).log"
   release=$(cat data/admin/release 2>/dev/null)
   good=$(cat data/admin/good_release 2>/dev/null)
+  # One factory at a time (9 Dec 2026): a restart (launchctl kickstart, a deploy) can kill this loop and leave its node
+  # behind; the next copy then found the database in use, exited in a second, and the loop took that for a release
+  # that died at boot and rolled good code back. An orphan of this folder's server is stopped first.
+  for pid in $(pgrep -f "node --import tsx src/server.ts" 2>/dev/null); do
+    if [ "$(/usr/sbin/lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')" = "$(pwd -P)" ]; then
+      echo "[$(date -Iseconds)] stopping a leftover factory process $pid" >> "$log"
+      kill "$pid" 2>/dev/null
+      for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 2; done
+      kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null
+    fi
+  done
   echo "[$(date -Iseconds)] starting factory${release:+ ($release)}" >> "$log"
   started=$(date +%s)
-  node --import tsx src/server.ts >> "$log" 2>&1
+  lines=$(wc -l < "$log" 2>/dev/null || echo 0)
+  # Stopped (kickstart, unload): the server goes with it, so nothing is left holding the database.
+  child=""
+  trap '[ -n "$child" ] && kill "$child" 2>/dev/null && wait "$child" 2>/dev/null; exit 0' TERM INT HUP
+  node --import tsx src/server.ts >> "$log" 2>&1 &
+  child=$!
+  wait "$child"
   code=$?
+  trap - TERM INT HUP
   ran=$(( $(date +%s) - started ))
   echo "[$(date -Iseconds)] factory exited with $code after ${ran}s; restarting in 30s" >> "$log"
-  if [ "$ran" -lt 180 ] && [ -n "$release" ] && [ "$release" != "$good" ] && [ -d "$PREV" ]; then
+  # A start refused because the database was still held is not the release's fault.
+  locked=$(tail -n +$((lines + 1)) "$log" | grep -c "database is in use")
+  # Something else holding the database (a cli run over ssh) is left alone, but the owner hears after three refusals.
+  if [ "$locked" != 0 ]; then
+    locks=$((${locks:-0} + 1))
+    [ "$locks" = 3 ] && notify "Pulse Factory (Mac): the factory cannot start because something else holds its database (see data/logs/factory-$(date +%Y-%m-%d).log)."
+  else
+    locks=0
+  fi
+  if [ "$ran" -lt 180 ] && [ "$locked" = 0 ] && [ -n "$release" ] && [ "$release" != "$good" ] && [ -d "$PREV" ]; then
     # Fresh code (deployed by mac/post-receive), and it died inside three minutes: back to the version that ran.
     echo "[$(date -Iseconds)] release $release died ${ran}s after boot; rolling back to ${good:-the previous code}" >> "$log"
     echo "$release" > data/admin/bad_release

@@ -39,3 +39,16 @@ test("deploy.sh checks the gate before pushing", () => {
   const s = fs.readFileSync(path.join(import.meta.dirname, "..", "mac", "deploy.sh"), "utf8");
   assert.ok(s.indexOf(". mac/gate-only.sh") > 0 && s.indexOf(". mac/gate-only.sh") < s.indexOf("git push \"$remote\""));
 });
+
+// 9 Dec 2026: a restart left the old server holding the database, the new one exited in a second, and the loop rolled a
+// good release back as "died at boot".
+test("run.sh stops a leftover server first, takes its server down with it, and never blames a locked start", () => {
+  const s = fs.readFileSync(path.join(import.meta.dirname, "..", "mac", "run.sh"), "utf8");
+  const a = s.indexOf("stopping a leftover factory process");
+  const b = s.indexOf("node --import tsx src/server.ts >> \"$log\" 2>&1 &");
+  assert.ok(a >= 0 && b >= 0 && a < b);
+  assert.ok(s.indexOf("trap '") < b, "the trap is set before the server starts");
+  assert.match(s, /trap '\[ -n "\$child" \]/);
+  assert.match(s, /database is in use/);
+  assert.match(s, /\[ "\$locked" = 0 \]/);
+});

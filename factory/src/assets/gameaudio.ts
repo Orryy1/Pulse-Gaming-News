@@ -51,6 +51,8 @@ export function clipSoundKind(
   if (c.stock) return "none";
   const p = c.provenance ?? "";
   if (/^Cutscenes for "/.test(p)) return "cutscene";
+  // An exact shot is cut muted (src/assets/exactshots.ts): no sound, whatever its source's title says.
+  if (/^Exact shot of "/.test(p)) return "none";
   if (
     /^(Official (trailer|post|gameplay)\b|Official Steam trailer|Frame of official trailer)/i.test(
       p,

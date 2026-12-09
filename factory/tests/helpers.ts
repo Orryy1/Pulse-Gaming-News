@@ -859,6 +859,8 @@ export function testConfig(
     longAccentStillSeconds: 2.5,
     longIndexFirst: false,
     longLineGames: false,
+    longExactShots: false,
+    shortExactShots: false,
     longShowsSaidMin: 0,
     longClipRemainders: false,
     longChapterFootage: false,

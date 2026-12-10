@@ -277,7 +277,7 @@ export async function writeScript(
     : "";
   // A GTA File part ends on its own open question, so its last line never points to tomorrow's Why.
   const why = cluster.why
-    ? `\n\n${whyBrief(cluster.why.question, cluster.why.angle, cluster.why.follow, opts.noSeriesFollow || !!cluster.gtaFile)}${launchNotes(cluster)}`
+    ? `\n\n${whyBrief(cluster.why.question, cluster.why.angle, cluster.why.follow, opts.noSeriesFollow || !!cluster.gtaFile, cluster.why.evidence)}${launchNotes(cluster)}`
     : launchNotes(cluster);
   // The Why as a numbered serial (WHY_SERIAL_ENABLED, src/editorial/why.ts): claim hook, counterpoint, one "I" line.
   const serial =

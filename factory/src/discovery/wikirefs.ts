@@ -36,6 +36,8 @@ export interface PrimaryRead {
   outlet: string;
   title: string;
   chars: number;
+  /** The words added under its header: what a Why Short's writer reads when the original won't open again. */
+  excerpt?: string;
 }
 
 const SUP_DIGITS = "⁰¹²³⁴⁵⁶⁷⁸⁹";
@@ -530,6 +532,7 @@ export async function readPrimaries(
       outlet: r.outlet,
       title,
       chars: excerpt.length,
+      excerpt,
     });
   }
   if (!parts.length) return article;

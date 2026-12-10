@@ -19,6 +19,8 @@ import type { Llm } from "./llm.ts";
 import type { EvergreenCandidate } from "./evergreen.ts";
 import { voiceFor } from "./voice.ts";
 import { videoPlugProblems } from "./shortrules.ts";
+import type { ArticleText } from "../discovery/article.ts";
+import { stripRefMarks } from "../discovery/wikirefs.ts";
 
 /**
  * Well-loved games whose history has a turning point a Why Short can answer from Wikipedia: a sequel that
@@ -347,10 +349,19 @@ export function whyBrief(
   follow?: WhyFollow,
   /** Kept for callers: since 13 Nov 2026 the last line points to nothing either way (followRule). */
   _noSeriesFollow = false,
+  /** WHY_ANSWER_CHECK: the sentences in the sources that give the reason; `angle` is then their answer. */
+  evidence: readonly string[] = [],
 ): string {
+  const answer = evidence.length
+    ? `The answer the sources give: ${angle}
+Where they say it, word for word:
+${evidence.map((e) => `- "${e}"`).join("\n")}
+Build the answer on these lines.`
+    : `Likely answer to test against the sources: ${angle}`;
   return `This Short is not breaking news: it answers one question about a game, using the sources (background notes on the game and the originals they cite) as the evidence. Credit the original outlet or studio, never Wikipedia.
 Question: ${question}
-Likely answer to test against the sources: ${angle}
+${answer}
+${WHY_REASON_RULE}
 Structure for this Short (it replaces the news hook and beat rules where they differ):
 - hook: the question as tension, in under 3 seconds, ideally with a contrast fact: "Rockstar has re-released GTA 5 three times. GTA 4? Not once." The hook may be or contain the question itself. When the answer text above says "Open close to" a line, the hook is that line, almost word for word: it was chosen on purpose and it outranks the rule about naming the game in the first five words. Clarity still comes first: if that line would leave a first-time viewer guessing what it means (a metaphor, a "your" on something that isn't theirs, a "this" with nothing to point at), keep its point and its game and say it plainly.
 - beats: two to four pieces of evidence from the sources, each with a hard specific (a year, a number, a named person or a quote), told as a story with a turn: what fans loved, what changed, where it stands now.
@@ -359,6 +370,150 @@ Structure for this Short (it replaces the news hook and beat rules where they di
 ${followRule(follow)}
 - story_type is "explainer". If the sources do not support an answer, say what is known and what is not, never guess.
 The YouTube title is the question or a claim with a named company or game and a verb, under 60 characters.`;
+}
+
+/**
+ * The fact check's commonest refusal of a Why (10 Dec 2026): a reason the writer joined on itself. Red Dead Redemption's
+ * 14 years to PC were blamed on 2010 layoffs a headline mentioned, and Village was made "less scary so more of you
+ * would see it through to the end" where the producer only spoke of "a wider audience".
+ */
+export const WHY_REASON_RULE = `Every reason, motive or cause you give must be one a source states in its own words. Never join two facts with "because", "so", "which is why" or "that's why" unless a source makes that link, never say why a company or a person did something unless a source says why, and never lean on a source that is only a headline.`;
+
+/**
+ * WHY_ANSWER_CHECK (10 Dec 2026): the editor picks a question from memory, sure the article answers it. In the week to
+ * 10 Dec, 3 of 21 Why picks were dropped as thin because their sources never said why (the Vice City remaster's broken
+ * launch, its cut radio songs, the 2002 Resident Evil remake), and the writer filled the gap itself in two that failed
+ * their fact check. Before the slot is spent, one low-tier read finds the sentences that give the reason; each must be
+ * in the sources word for word, and the writer gets them as its answer in place of the editor's guess.
+ */
+export const WhyAnswerSchema = z.object({
+  answered: z
+    .boolean()
+    .describe("True only when the text itself states the reason; what happened, when or how much is not a reason"),
+  answer: z
+    .string()
+    .describe("One plain sentence: the reason as the quoted sentences give it, nothing added; empty when not answered"),
+  evidence: z
+    .array(z.string())
+    .describe("One to three sentences copied word for word from the text that state the reason; empty when not answered"),
+});
+export type WhyAnswer = z.infer<typeof WhyAnswerSchema>;
+
+export function whyAnswerPrompt(): string {
+  return `You check whether a "Why" Short's sources answer its question before anyone writes it.
+Read only the text you are given, never what you remember. The question is answered when the text states the reason in its own words: a cause, a decision with who made it and why, or a stated motive ("Mikami decided to produce a remake because he felt the original had not aged well"). A sentence that only says what happened, when, where or how much (a release date, a port, a sales figure, a layoff) is not a reason, and neither is a reason you would have to infer by putting two facts together, nor one the text only reports as speculation, a rumour or something denied.
+When it is answered, give the reason in one plain sentence that uses the text's own words and adds nothing to it, and copy one to three whole sentences that state it exactly as they appear, letter for letter, from their first word to their full stop. When it is not, set answered false and leave the rest empty.`;
+}
+
+/** One low-tier read: do the sources say why? (WHY_ANSWER_CHECK). */
+export async function readWhyAnswer(llm: Llm, question: string, notes: string): Promise<WhyAnswer> {
+  return llm.structured({
+    site: "why.answer",
+    tier: "low",
+    effort: "low",
+    system: whyAnswerPrompt(),
+    content: `Question: ${question}\n\nText:\n${notes}`,
+    schema: WhyAnswerSchema,
+  });
+}
+
+const flat = (t: string) =>
+  stripRefMarks(t)
+    .toLowerCase()
+    .replace(/[‘’]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/\s+/g, " ")
+    .trim();
+
+const sentencesOf = (t: string) =>
+  t
+    .split(/\n+/)
+    .flatMap((line) => flat(line).split(/(?<=[.!?]["')]?)\s+/))
+    .map((x) => x.replace(/^["'(]+|["'.!?)]+$/g, "").trim())
+    .filter(Boolean);
+
+/** A line that reports a guess or a denial: the reason it names is not one the sources stand behind. */
+const NOT_A_REASON = /\b(?:speculat\w*|rumou?r\w*|theori[sz]\w*|denied|denies|deny|alleged\w*|unconfirmed)\b/i;
+
+/**
+ * The quotes that are whole sentences of the notes, word for word (pure): case, spacing, curly quotes and the end stop set
+ * aside. A fragment is refused, so "the songs were cut because of licensing costs" never stands for "Some fans speculated
+ * that the songs were cut because of licensing costs"; so is a sentence that only reports a guess or a denial, and one
+ * under six words.
+ */
+export function verifiedEvidence(quotes: readonly string[], notes: string): string[] {
+  const whole = new Set(sentencesOf(notes));
+  return quotes
+    .map((q) => q.trim())
+    .filter((q) => {
+      const parts = sentencesOf(q);
+      return (
+        parts.length > 0 &&
+        parts.join(" ").split(" ").length >= 6 &&
+        parts.every((p) => whole.has(p)) &&
+        !NOT_A_REASON.test(q)
+      );
+    });
+}
+
+const ANSWER_STOP = new Set(
+  "that this with from they their them have been were what when which would could should about because into than then there these those after before while also just only very more most some such over under made make makes".split(
+    " ",
+  ),
+);
+const contentWords = (t: string) =>
+  [...new Set(flat(t).split(/[^a-z0-9']+/).filter((w) => w.length >= 4 && !ANSWER_STOP.has(w)))];
+
+/** The read judged (pure): the answer and its verified lines, or why the pick gives way. */
+export function whyAnswerVerdict(
+  read: WhyAnswer,
+  notes: string,
+): { ok: true; answer: string; evidence: string[] } | { ok: false; why: string } {
+  if (!read.answered) return { ok: false, why: "its sources never say why" };
+  const evidence = verifiedEvidence(read.evidence, notes);
+  if (!evidence.length || !read.answer.trim())
+    return { ok: false, why: "the reason given for it is not in its sources word for word" };
+  // The one-line answer may only say what its lines say: most of its words must come from them.
+  const said = new Set(contentWords(evidence.join(" ")));
+  const words = contentWords(read.answer);
+  if (words.length && words.filter((w) => said.has(w)).length / words.length < 0.5)
+    return { ok: false, why: "the answer given for it says more than the lines it quotes" };
+  return { ok: true, answer: read.answer.trim(), evidence };
+}
+
+/**
+ * The research text without the originals' excerpts readPrimaries added under "[Outlet] headline" (pure): the originals
+ * are sources of their own in a Why Short, so the notes do not carry them twice.
+ */
+export function notesWithoutOriginals(text: string, originals: ReadonlyArray<{ outlet: string }>): string {
+  const cuts = originals.map((o) => text.indexOf(`\n\n[${o.outlet}] `)).filter((i) => i > 0);
+  return cuts.length ? text.slice(0, Math.min(...cuts)).trim() : text;
+}
+
+/** How an excerpt kept from pick time is labelled, so the fact check never reads it as the whole article. */
+export const EXCERPT_NOTE =
+  "(An excerpt read when the question was picked; the full article would not open now, so this is not the whole article.)";
+
+/**
+ * A Why Short's source as its writer and fact check read it: the background notes from the research made when the
+ * question was picked (`notes`: the article's sections on the question first and whole), an original fetched again when
+ * it still carries what was read from it, else that excerpt, labelled as one. Never a bare headline: on 10 Dec a fifth
+ * source reached both as one and the writer built a reason on it (Red Dead Redemption).
+ */
+export async function readWhySource(
+  item: { url: string; title: string; summary: string },
+  fetch: (url: string) => Promise<ArticleText | undefined>,
+  notes?: string,
+): Promise<ArticleText | undefined> {
+  if (/^https?:\/\/en\.wikipedia\.org\/wiki\//.test(item.url) && notes && notes.length >= 200)
+    return { url: item.url, title: item.title, text: notes };
+  const read = await fetch(item.url).catch(() => undefined);
+  const excerpt = item.summary.trim();
+  if (excerpt.length < 60) return read;
+  // A cookie wall or a redirect home is not the article the excerpt came from: the excerpt stands.
+  const opening = flat(excerpt).split(" ").slice(0, 8).join(" ");
+  if (read && flat(read.text).includes(opening)) return read;
+  return { url: item.url, title: item.title, text: `${EXCERPT_NOTE}\n${excerpt}` };
 }
 
 /** The pinned comment's last line on a Why Short: where the whole story is (comment links are plain text on Shorts). */

@@ -86,6 +86,13 @@ export interface MentionSlot {
   m: MentionInset;
   /** SHORT_PIP: the side of the Short a group sits on, clear of faces (src/assets/pipfaces.ts); right when absent. */
   anchor?: "left" | "right";
+  /**
+   * LOGO_ON_WORD: a company's mark that may ride beside the hook's headline or a word moment as a small chip in the top
+   * corner (src/render/companion.ts) when one of them holds its word, instead of being left out (mentionSlots `ride`).
+   */
+  rides?: boolean;
+  /** LOGO_ON_WORD: drawn as that chip (cleanframe.ts settleMentions sets it; the card and the headline stay). */
+  companion?: boolean;
 }
 
 export type MentionLayout = "short" | "long";
@@ -609,6 +616,10 @@ export function pairGames(ms: MentionInset[]): MentionInset[] {
  * earlier ones stay; never two at once: an inset that arrives while another is up cuts it short when that one has had
  * its reading time, and is left out otherwise; spans in `taken` (frames something else holds) are never entered;
  * nothing shorter than MENTION_MIN_FRAMES and nothing past the last frames.
+ *
+ * "Once" counts the times a thing can be shown, not the times it is said (LOGO_ON_WORD, 10 Dec 2026): a Short that
+ * names Rockstar in its hook, where the headline holds the frame, and again later showed no Rockstar at all, because
+ * only the first saying was ever tried. Now the first saying that fits is the one shown.
  */
 export function mentionSlots(
   mentions: MentionInset[],
@@ -620,6 +631,21 @@ export function mentionSlots(
     taken?: Array<{ from: number; to: number }>;
     /** What picture-in-picture groups may not enter (default: taken); a long video frees weak sentences for them. */
     takenHardware?: Array<{ from: number; to: number }>;
+    /**
+     * A Short's cards: a kind that gives way to a card (YIELDS_TO_CARD, a logo) is placed on a saying no card holds, as
+     * settleMentions would refuse it there. Absent: no cards known.
+     */
+    cards?: Array<{ from: number; to: number }>;
+    /**
+     * LOGO_ON_WORD (a clean Short): the kinds that may ride beside the hook's headline as a chip (RIDE_KINDS) enter
+     * `taken` from `from` (the thumbnail frames stay clean; a word said in them rides from there), except in `barred`
+     * (the honesty label reaches the chip's corner): there they are placed as any other kind. Absent: no riders.
+     */
+    ride?: {
+      kinds: ReadonlySet<MentionKind>;
+      from: number;
+      barred?: Array<{ from: number; to: number }>;
+    };
   },
 ): MentionSlot[] {
   const { fps } = o;
@@ -637,35 +663,50 @@ export function mentionSlots(
           : m.pictures.length > 0 && m.pictures.every((p) => !!p.src)) &&
       (m.kind !== "realplace" || m.pictures.length === 2),
   );
-  // The same thing again only after the repeat gap.
-  const lastAt = new Map<string, number>();
-  const once = pairGames(drawable).filter((m) => {
-    // A pair ("a+b") shows unless both of its things were just shown.
-    const parts = m.key.split("+");
-    if (parts.every((k) => lastAt.has(k) && m.at - lastAt.get(k)! < repeat))
-      return false;
-    for (const k of parts) lastAt.set(k, m.at);
-    return true;
-  });
   const hold = MENTION_HOLD[o.layout];
-  type P = { m: MentionInset; from: number; to: number; need: number };
-  const planned: P[] = once
-    .map((m) => {
-      const from = Math.round(m.at * fps);
+  type P = { m: MentionInset; from: number; to: number; need: number; rides?: boolean };
+  const ride = o.ride;
+  const placeable: P[] = pairGames(drawable)
+    .map((m): P => {
+      const word = Math.round(m.at * fps);
       const need = mentionNeedFrames(m, fps);
-      return { m, from, to: Math.min(end, from + Math.max(hold, need)), need };
+      // A rider starts on its word, or where the thumbnail frames end when its word is said in them.
+      const from = ride?.kinds.has(m.kind) ? Math.max(word, ride.from) : word;
+      const p = { m, from, to: Math.min(end, from + Math.max(hold, need)), need };
+      const rides =
+        !!ride?.kinds.has(m.kind) && !(ride.barred ?? []).some((b) => b.from < p.to && b.to > p.from);
+      return rides ? { ...p, rides } : { ...p, from: word, to: Math.min(end, word + Math.max(hold, need)) };
     })
     .filter((p) => p.to - p.from >= MENTION_MIN_FRAMES)
-    // Never into a span something else holds (on its word or not at all).
+    // Never into a span something else holds (on its word or not at all); a rider passes the hook (the caller leaves
+    // it out of what a rider meets), and a kind that gives way to a card never lands in one.
     .map((p) => {
       let to = p.to;
-      for (const t of (p.m.kind === "hardware" ? (o.takenHardware ?? o.taken) : o.taken) ?? []) {
+      const held = [
+        ...((p.m.kind === "hardware" ? (o.takenHardware ?? o.taken) : p.rides ? [] : o.taken) ?? []),
+        // A rider passing the hook will be a chip, which a card ends (cleanframe.ts settleMentions): it never takes a
+        // saying a card would cut short. Past the hook an outlet is an inset as ever, and replaces the card it meets.
+        ...(YIELDS_TO_CARD.has(p.m.kind) || (p.rides && (o.taken ?? []).some((t) => t.from <= p.from && t.to > p.from))
+          ? (o.cards ?? [])
+          : []),
+      ];
+      for (const t of held) {
         if (t.from <= p.from && t.to > p.from) return { ...p, to: p.from };
         if (t.from > p.from && t.from < to) to = t.from;
       }
       return { ...p, to };
     })
     .filter((p) => p.to - p.from >= p.need);
+  // The same thing again only after the repeat gap, counted on the sayings that can be shown.
+  const lastAt = new Map<string, number>();
+  const planned = placeable.filter((p) => {
+    // A pair ("a+b") shows unless both of its things were just shown.
+    const parts = p.m.key.split("+");
+    if (parts.every((k) => lastAt.has(k) && p.m.at - lastAt.get(k)! < repeat))
+      return false;
+    for (const k of parts) lastAt.set(k, p.m.at);
+    return true;
+  });
   const rank = (p: P) =>
     KIND_RANK[p.m.kind] +
     (p.m.kind === "game" && p.m.pictures.length > 1 ? 0.5 : 0);
@@ -691,8 +732,14 @@ export function mentionSlots(
   });
   return out
     .filter((p) => p.to - p.from >= MENTION_MIN_FRAMES)
-    .map((p, k) => ({ key: `mention${k}`, from: p.from, to: p.to, m: p.m }));
+    .map((p, k) => ({ key: `mention${k}`, from: p.from, to: p.to, m: p.m, ...(p.rides ? { rides: true } : {}) }));
 }
+
+/**
+ * LOGO_ON_WORD: the kinds that may ride beside the hook's headline or a word moment as a small chip: a company's or an
+ * outlet's own mark (a picture read at a glance, no words of its own to compete with the headline).
+ */
+export const RIDE_KINDS: ReadonlySet<MentionKind> = new Set<MentionKind>(["logo", "outlet"]);
 
 // ---- Picture-in-picture stand-ins (long videos) -------------------------------------------------------------------
 

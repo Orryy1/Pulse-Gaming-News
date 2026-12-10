@@ -27,6 +27,8 @@ import {
   type MentionPicture,
 } from "../mentions.ts";
 
+import { COMPANION, companionBox } from "../companion.ts";
+
 // The group geometry lives with the schedule (pure, so the pipeline's face check measures the same box).
 export { PIP_ROW, pipWidths };
 
@@ -452,6 +454,43 @@ const Body: React.FC<{
           {m.note}
         </div>
       ) : null}
+    </div>
+  );
+};
+
+/**
+ * LOGO_ON_WORD (src/render/companion.ts): a company's or an outlet's mark riding beside the hook's headline or a word
+ * moment, drawn inside a Sequence of `len` frames: a small light chip in the top corner opposite the PULSE logo, dropping
+ * in on its word and fading over its last 8 frames.
+ */
+export const MentionCompanionView: React.FC<{ m: MentionInset; len: number; accent: string }> = ({ m, len, accent }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const p = m.pictures[0];
+  if (!p?.src) return null;
+  const box = companionBox(p.aspect);
+  const s = spring({ frame, fps, config: SPRING.ENTER });
+  const out = interpolate(frame, [len - 8, len], [1, 0], clamp);
+  return (
+    <div
+      style={{
+        position: "absolute",
+        left: box.left,
+        top: box.top,
+        width: box.width,
+        height: box.height,
+        padding: COMPANION.pad,
+        boxSizing: "border-box",
+        borderRadius: 22,
+        background: "rgba(245,245,242,0.96)",
+        border: `${COMPANION.border}px solid ${accent}`,
+        boxShadow: SHADOW,
+        opacity: out * Math.min(1, s * 1.4),
+        transform: `translateY(${(1 - s) * -24}px) scale(${0.9 + 0.1 * s})`,
+        transformOrigin: "100% 0%",
+      }}
+    >
+      <Img src={p.src} style={{ width: "100%", height: "100%", objectFit: "contain" }} />
     </div>
   );
 };

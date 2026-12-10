@@ -27,6 +27,8 @@ import {
   saveState,
   stopIfOverdue,
   undoLaunch,
+  checkSignIn,
+  SignInError,
   writeInboxItem,
   type Fault,
 } from "../handsoff/gate.ts";
@@ -357,6 +359,9 @@ async function main(): Promise<void> {
       fs.writeFileSync(promptFile, prompt);
       if (!shadow) {
         try {
+          // A signed-out exe starts, prints one API error and quits: never count that as a session for the fault.
+          const signedOut = checkSignIn(CLAUDE_EXE);
+          if (signedOut) throw new SignInError(signedOut);
           const started = await launchClaude({
             exe: CLAUDE_EXE,
             promptFile,
@@ -375,6 +380,7 @@ async function main(): Promise<void> {
           const last = d.state.launches[d.state.launches.length - 1];
           if (last) last.pid = pid;
           d.state.extra.launchFails = 0;
+          d.state.extra.signedOutSince = undefined;
           if (!started.start)
             notes.push(
               "fix session started but its start time was not read: it will not be tracked as running",
@@ -382,9 +388,37 @@ async function main(): Promise<void> {
         } catch (err) {
           // It never started: the caps are not used up, and the next run tries again.
           d.state = undoLaunch(d.state, d.launchKeys, now.toISOString());
-          const fails = Number(d.state.extra.launchFails ?? 0) + 1;
+          const isSignIn = err instanceof SignInError;
+          // A sign-out is its own alert: it never uses up the count for other launch failures.
+          const fails = Number(d.state.extra.launchFails ?? 0) + (isSignIn ? 0 : 1);
           d.state.extra.launchFails = fails;
-          if (fails === 3) {
+          if (isSignIn) {
+            // One item per sign-out, written at once (titled by the day it began): nothing can be fixed until it is done.
+            const since = String(d.state.extra.signedOutSince ?? now.toISOString().slice(0, 10));
+            d.state.extra.signedOutSince = since;
+            const day = new Date(since).toLocaleString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+            const r = writeInboxItem(
+              INBOX,
+              "Pulse",
+              `sign Claude in again on the PC (signed out ${day})`,
+              [
+                "**Device: the PC.** About 2 minutes.",
+                "",
+                "Claude Code on the PC is signed out, so the Pulse watch cannot start any fix session: faults (missed slots, failed videos) wait until you sign in.",
+                "",
+                "1. On the PC, open PowerShell and run:",
+                "",
+                "   ```",
+                "   claude auth login",
+                "   ```",
+                "",
+                "2. A browser page opens. Sign in with your usual Claude account and approve.",
+                "",
+                "The next quarter-hourly watch run picks up from there by itself.",
+              ].join("\n"),
+            );
+            notes.push(`Claude signed out: inbox ${r.status}`);
+          } else if (fails === 3) {
             const r = writeInboxItem(
               INBOX,
               "Pulse",

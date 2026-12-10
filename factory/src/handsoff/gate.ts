@@ -541,6 +541,40 @@ export function launchClaude(
   });
 }
 
+/**
+ * Why a headless session would die at once for want of a sign-in, read from `claude auth status` (pure), or undefined
+ * when it is signed in or the output cannot be read (an unreadable answer never blocks a launch). 9-10 Dec 2026: the
+ * PC's sign-in ended and every fix session for 21 hours printed one API error and quit, while the watch counted each
+ * as a session that had gone to its fault.
+ */
+export function signInProblem(statusOut: string): string | undefined {
+  const m = statusOut.match(/\{[\s\S]*\}/);
+  if (!m) return undefined;
+  try {
+    const j = JSON.parse(m[0]) as { loggedIn?: unknown; authMethod?: unknown };
+    if (j.loggedIn === false)
+      return `Claude Code on the PC is signed out (auth method ${String(j.authMethod ?? "none")})`;
+  } catch {
+    // Not JSON: say nothing.
+  }
+  return undefined;
+}
+
+/** A launch refused because Claude is signed out: marked, so callers never sort errors by their wording. */
+export class SignInError extends Error {
+  readonly signIn = true;
+}
+
+/** Asks the Claude exe whether it is signed in; the reason it is not, or undefined (signed in, or no answer). */
+export function checkSignIn(exe: string): string | undefined {
+  const r = spawnSync(exe, ["auth", "status"], {
+    encoding: "utf8",
+    timeout: 30_000,
+    windowsHide: true,
+  });
+  return signInProblem(`${r.stdout ?? ""}`);
+}
+
 /** A safe file title (pure): no path characters, one line, at most 80 characters. */
 export function inboxTitle(project: string, what: string): string {
   const clean = what

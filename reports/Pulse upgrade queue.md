@@ -4,7 +4,7 @@ Ranked list the weekly improvement task (Thursdays 11:00) works from. Top item f
 
 ## Next engine pick, 5 Dec 22:35: single-game history longs starved of pictures
 
-'The Fall and Return of Cyberpunk 2077' stopped before render: 17% empty slate (limit 8%), chapters short by about 127 to 149 s each, all Cyberpunk 2077. First read that episode's per-chapter media and why it ran out (one game shared across chapters, download blocks, or the picture checks rejecting). Check whether LONG_TOPUP_STEAM (built, off) would add anything: it only helps chapters holding no Steam picture. Not yet diagnosed. Judge by: long videos stopped for empty slate.
+'The Fall and Return of Cyberpunk 2077' stopped before render: 17% empty slate (limit 8%), chapters short by about 127 to 149 s each, all Cyberpunk 2077. First read that episode's per-chapter media and why it ran out (one game shared across chapters, download blocks, or the picture checks rejecting). Check whether LONG_TOPUP_STEAM (built, off) would add anything: it only helps chapters holding no Steam picture. Not yet diagnosed. 10 Dec: two more stops with LONG_TOPUP_STEAM on: Final Fantasy mainline ranking ep_20261210_bdc08427 23% and documentary ep_20261208_d52b58d1 27% (older numbered games, few Steam trailers). Judge by: long videos stopped for empty slate.
 
 ## Built, not switched on, 4 Dec (engine): Steam art for thin long-video chapters (LONG_TOPUP_STEAM)
 

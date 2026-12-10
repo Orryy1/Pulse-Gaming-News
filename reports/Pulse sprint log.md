@@ -90,3 +90,10 @@ Daily record of the 30-day growth sprint (21 Nov to 20 Dec 2026), written by the
 - Facebook step 1 (read the Page recommendation status in Brave): NOT DONE, held for the usage limit. Carried to Mon 7 Dec, so the owner step on 7 Dec moves to 8 Dec if still needed.
 - Carried items (Studio auto-dubbing check, Ocarina retrospective, CUTDOWNS_ENABLED, gap writer proof, social cut, trending sound): not reached; carried in that order.
 - Main finding: no Short can pass its picture check until Codex comes back Tue 8 Dec 13:00 UTC (see the fault ledger, 6 Dec). Owner told in inbox 47.
+
+## Thu 10 Dec (daily review, about 09:40-11:00 UK)
+
+- No entries for 7-9 Dec from the review (Claude's week was spent until 9 Dec 11:00). Facebook step 1, the 14-day Facebook test, LIVE_CLIPS stream-moment Shorts and the GTA history compilation plan: not done; carried in that order.
+- Judge the fandom weighting: DONE, keep. Public Shorts (not LIVE), median views by week, GTA against the rest: w/c 16 Nov 111 v 285 (0/23 v 3/11 past 500 views); 23 Nov 33 v 631 (0/14 v 8/15); 30 Nov 125 v 229 (0/3 v 3/9); 7 Dec so far 1,006 v 885 (2/2 v 2/3). Non-GTA strong-fandom Shorts keep breaking out; weighting stays on (ANALYTICS_LOOP_SCORING=true).
+- Re-measure GTA saturation: DONE, no change. With GTA Shorts down to 2-3 a week, the last two (Samsung TV streaming, PC fans) both passed 890 views; saturation came from volume (20+ a week in mid-November). Cap stays at 2 a day; it is not the limit now. The limit is overall output: 5 Shorts public this week. Re-judge 17 Dec with the search Shorts verdict.
+- Fault work: watch fix sessions dead since 9 Dec (Claude signed out on the PC); guard built and live (see the fault ledger, 10 Dec). Owner step: inbox 45/45b.

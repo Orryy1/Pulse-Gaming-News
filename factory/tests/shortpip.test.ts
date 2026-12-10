@@ -709,6 +709,71 @@ test("a Short's card is never removed for a group: the one-at-a-time rule cuts i
   );
 });
 
+test("the full chrome's shelf runs under every frame, and a group, an inset or a people row still shows above it", () => {
+  const inputs: SegmentInput[] = [
+    { kind: "hook", text: "Can you play GTA 6 without buying a console?" },
+    {
+      kind: "beat",
+      text: "Xbox Cloud Gaming now streams GTA 6 to Samsung TVs from twenty twenty-one onward, and your Xbox copy works there. The catch is time.",
+      visual: { kind: "specs", primary: "What you need", secondary: "TV: Samsung, 2021+" },
+    },
+    { kind: "loop", text: "Now your Wi-Fi does the console's job." },
+  ];
+  const words = inputs
+    .flatMap((s) => s.text.split(/\s+/))
+    .map((w, i) => ({ text: w, start: i * 0.36, end: i * 0.36 + 0.3 }));
+  const seconds = words.at(-1)!.end + 1;
+  const segments = buildSegments(inputs, words, seconds);
+  const totalFrames = Math.round(seconds * 30);
+  // As the planner writes it (the proof Short of 9 Dec 2026): one shelf device per segment, end to end, so in the full
+  // chrome some shelf device is up on every frame of the video.
+  const starts = segments.map((sg, i) => (i === 0 ? 0 : Math.round(sg.start * 30)));
+  const shelf = segments.map((_, i) => ({
+    segment: i,
+    device: i % 2 ? "gamecard" : "source",
+    from: starts[i]!,
+    to: i === segments.length - 1 ? totalFrames : starts[i + 1]!,
+    data: {},
+  }));
+  const plan = { fps: 30, totalFrames, shelf, craft: undefined } as unknown as Parameters<typeof overlaySpans>[0]["plan"];
+  const at = words.find((w) => w.text === "Samsung")!.start;
+  const group: MentionInset = {
+    kind: "hardware",
+    key: "hardware:samsungtv",
+    at,
+    label: "Samsung Smart TV",
+    pictures: asset("samsungtv").pictures.map((p) => ({ ...p, src: p.file })),
+  };
+  const from = Math.round(at * 30);
+  const layout = shortLayout(segments, 30, totalFrames, 30);
+  const spans = overlaySpans({
+    segments,
+    words,
+    plan,
+    layout,
+    stamps: [],
+    sting: false,
+    mentions: [slot(group, from, from + 84, "mention0")],
+  });
+  assert.ok(spans.filter((x) => x.kind === "shelf").reduce((n, x) => n + x.to - x.from, 0) >= totalFrames);
+  // The full chrome: the group keeps its word and its 2 s over the shelf (the shelf has a band of its own, y 900-1180;
+  // the group, an inset and a people row sit in the hero band above it).
+  const yielded = yieldingSpans(spans, ["people", "tracklist", "mention"]);
+  const pip = yielded.find((x) => x.key === "mention0");
+  assert.ok(pip, "the group is drawn in the full chrome: " + JSON.stringify(yielded));
+  assert.equal(pip!.from, from);
+  assert.ok(pip!.to - pip!.from >= PIP_MIN_FRAMES);
+  // It still gives way to everything else drawn in the hero band (the hook, the cut card).
+  for (const o of spans.filter((x) => x.kind !== "mention" && x.kind !== "shelf"))
+    assert.ok(pip!.to <= o.from || pip!.from >= o.to, `mention0 covers ${o.key}`);
+  // A people row over the same shelf shows too.
+  const row = yieldingSpans(
+    [...spans.filter((x) => x.kind !== "mention"), { key: "people0", kind: "people", from, to: from + 84 }],
+    ["people", "tracklist", "mention"],
+  );
+  assert.ok(row.some((x) => x.key === "people0" && x.from === from));
+});
+
 test("a name that redirects to a section of another article is never looked up further (PlayStation Plus is part of PlayStation Network)", async () => {
   const calls: string[] = [];
   const fetchFn = (async (url: string) => {

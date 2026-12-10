@@ -427,9 +427,13 @@ export function settleMentions(input: {
  * On a Short in the full chrome (no one-at-a-time rule), the kinds that must still never cover another overlay (the
  * people insets and the tracklist card): each cut to the longest stretch every other planned overlay leaves free,
  * or dropped under its MIN_KEEP. The other overlays draw as planned.
+ *
+ * The shelf is not one of them: in the full chrome one shelf device is up on every frame, in a band of its own (y
+ * 900-1180) under the hero band the insets sit in, so yielding to it left no frame free and no inset, picture-in-picture
+ * group or people row was ever drawn (the SHORT_PIP proof Short, 10 Dec 2026).
  */
 export function yieldingSpans(spans: Span[], kinds: OverlayKind[]): Span[] {
-  const taken: Span[] = spans.filter((s) => !kinds.includes(s.kind));
+  const taken: Span[] = spans.filter((s) => !kinds.includes(s.kind) && s.kind !== "shelf");
   const out: Span[] = [];
   const mine = spans
     .filter((s) => kinds.includes(s.kind))

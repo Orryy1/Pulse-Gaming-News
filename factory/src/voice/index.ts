@@ -399,6 +399,8 @@ export async function narrate(
     ) => Promise<void> | void;
     /** A Short's narration: its hook may be retaken (HOOK_TAKES). */
     hookTakes?: boolean;
+    /** The local voice keeps the narration's takes for a mend take by take (src/voice/local.ts keepTakes). */
+    keepTakes?: boolean;
   } = {},
 ): Promise<NarrationWithVoice> {
   // The very last door: nothing that talks about the writing task reaches a voice, whoever is calling.
@@ -427,6 +429,7 @@ export async function narrate(
           voiceId: cfg.localVoiceId,
           speakingRate: cfg.localSpeakingRate,
           startScript: cfg.localTtsStart || undefined,
+          keepTakes: hooks.keepTakes,
         });
       } else {
         if (!cfg.elevenLabsApiKey)

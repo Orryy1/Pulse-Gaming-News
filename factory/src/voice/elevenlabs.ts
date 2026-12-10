@@ -16,10 +16,19 @@ export interface Word {
   end: number;
 }
 
+/** One take of a narration voiced in takes (src/voice/local.ts): its key and its first and last word in `words`. */
+export interface TakeSpan {
+  key: string;
+  first: number;
+  last: number;
+}
+
 export interface Narration {
   audioPath: string;
   words: Word[];
   durationSeconds: number;
+  /** The local voice's takes, in order, so a slip can be voiced again on its own (takesToRedo). */
+  takes?: TakeSpan[];
 }
 
 /** Collapses character timings into word timings (punctuation stays attached). */

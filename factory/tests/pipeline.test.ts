@@ -4329,3 +4329,89 @@ test("WHY_ANSWER_CHECK: the refused question counts as covered, and picked again
   assert.equal(f.whyAnswerPrompts!.length, 1, "no second read is paid for the same question");
   await db.close();
 });
+
+// 10 Dec 2026: the Zelda ranking's 111 takes of Liam failed the narration check twice on a few slips, each inside one
+// take, and each retry voiced every take again. A fault the local voice's takes can locate is mended there, in the step.
+async function voicedInTakes(keys = ["a", "b", "c"]) {
+  const set = await setup();
+  const kept: Array<string[] | undefined> = [];
+  const baseSynth = set.s.synthesise;
+  set.s.synthesise = async (text, out, voice, opts) => {
+    assert.equal(opts?.keepTakes, true, "the voice step asks the local voice to keep its takes");
+    kept.push(
+      await fs
+        .readFile(path.join(path.dirname(out), "takes", "takes_keep.json"), "utf8")
+        .then((t) => JSON.parse(t) as string[], () => undefined),
+    );
+    const n = await baseSynth(text, out, voice, opts);
+    const third = Math.floor(n.words.length / 3);
+    return {
+      ...n,
+      takes: [
+        { key: keys[0]!, first: 0, last: third - 1 },
+        { key: keys[1]!, first: third, last: 2 * third - 1 },
+        { key: keys[2]!, first: 2 * third, last: n.words.length - 1 },
+      ],
+    };
+  };
+  return { ...set, kept };
+}
+
+test("a slip inside one take of the local voice is voiced again in that take, and the step goes on", async () => {
+  const { db, s, kept } = await voicedInTakes();
+  let checks = 0;
+  s.checkNarration = async (_file, words) => {
+    checks++;
+    const at = words[Math.floor(words.length / 2)]!.start;
+    return checks === 1
+      ? { ok: false, issues: [{ at, meant: "", heard: "But" }], drift: 0, matched: 0.99, pauses: [] }
+      : { ok: true, issues: [], drift: 0, matched: 1, pauses: [] };
+  };
+  await tick(s);
+  const ep = await only(db);
+  assert.equal(ep.attempts, 0, ep.last_error ?? "");
+  assert.ok(!["scripted", "failed"].includes(ep.status), ep.status);
+  assert.deepEqual(kept, [undefined, ["a", "c"]], "the second voicing keeps the takes without a slip");
+  const events = await db.query<{ kind: string; detail: { ok?: boolean; takes?: number[] } }>(
+    `SELECT kind, detail FROM events WHERE episode_id = $1 AND kind IN ('take_redo','narration_check') ORDER BY id`,
+    [ep.id],
+  );
+  assert.deepEqual(
+    events.map((e) => [e.kind, e.detail.ok ?? e.detail.takes]),
+    [
+      ["take_redo", [2]],
+      ["narration_check", true],
+    ],
+    "the mended narration's check is the step's one check",
+  );
+});
+
+test("slips that keep coming back after the take-by-take rounds fall back to voicing the narration again", async () => {
+  const { db, s, kept } = await voicedInTakes();
+  s.checkNarration = async (_file, words) => ({
+    ok: false,
+    issues: [{ at: words[Math.floor(words.length / 2)]!.start, meant: "", heard: "Fjep Ship" }],
+    drift: 0,
+    matched: 0.99,
+    pauses: [],
+  });
+  await tick(s);
+  const ep = await only(db);
+  assert.equal(ep.status, "scripted");
+  assert.equal(ep.attempts, 1);
+  assert.match(ep.last_error ?? "", /^narration check failed, voicing again/);
+  assert.deepEqual(kept, [undefined, ["a", "c"], ["a", "c"]], "two rounds of the slipped take, then the step gives it back");
+  const left = await fs.readdir(path.join(s.cfg.dataDir, "episodes", ep.id, "takes")).catch(() => []);
+  assert.deepEqual(left, [], "nothing is kept for the whole re-voice");
+});
+
+test("a slip in a sentence said twice voices both copies again: they share one take on disk", async () => {
+  const { s, kept } = await voicedInTakes(["a", "b", "b"]);
+  let checks = 0;
+  s.checkNarration = async (_file, words) =>
+    ++checks === 1
+      ? { ok: false, issues: [{ at: words[Math.floor(words.length / 2)]!.start, meant: "", heard: "But" }], drift: 0, matched: 0.99, pauses: [] }
+      : { ok: true, issues: [], drift: 0, matched: 1, pauses: [] };
+  await tick(s);
+  assert.deepEqual(kept, [undefined, ["a"]]);
+});

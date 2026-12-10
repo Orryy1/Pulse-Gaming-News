@@ -343,6 +343,7 @@ import type { RenderInput } from "./render/render.ts";
 import type { TechQa } from "./qa/media.ts";
 import type { FactCheck, VisionQa } from "./editorial/schema.ts";
 import { heardAgain, narrationSummary, type NarrationCheck } from "./qa/narration.ts";
+import { clearTakes, keepTakes, TAKE_REDO_ROUNDS, takesToRedo } from "./voice/local.ts";
 import type { YouTubeClient } from "./youtube/upload.ts";
 import type { DiscordMessage } from "./approval/discord.ts";
 import { COLOURS } from "./approval/discord.ts";
@@ -1139,7 +1140,14 @@ export interface Services {
     text: string,
     outPath: string,
     voice?: { id: string; name: string },
-    opts?: { provider?: Config["voiceProvider"]; minWpm?: number; speed?: number; hookTakes?: boolean },
+    opts?: {
+      provider?: Config["voiceProvider"];
+      minWpm?: number;
+      speed?: number;
+      hookTakes?: boolean;
+      /** The local voice keeps the narration's takes for a mend take by take (src/voice/local.ts keepTakes). */
+      keepTakes?: boolean;
+    },
   ): Promise<
     Narration & {
       voice?: { provider: "local" | "elevenlabs"; id: string; name: string };
@@ -11016,6 +11024,8 @@ async function stepVoice(s: Services, ep: Episode): Promise<void> {
     ]);
   }
   let narration: Awaited<ReturnType<Services["synthesise"]>>;
+  // The whole narration voiced again with the same text: the local voice reuses the takes keepTakes names.
+  let respeak: (() => ReturnType<Services["synthesise"]>) | undefined;
   if (desk && s.stitchTakes) {
     // The desk experiment: the narrator up to the facts, the desk partner's question in a second voice,
     // the narrator's take and close; three takes stitched onto one timeline.
@@ -11051,15 +11061,18 @@ async function stepVoice(s: Services, ep: Episode): Promise<void> {
       question: sc.desk_question,
     });
   } else {
-    narration = await s.synthesise(
+    respeak = () => s.synthesise(
       // The one text that carries the writer's delivery tags: the voice acts them, nothing else sees them.
       twin
         ? twinNarration(ep.script_json!)
         : narrationOf(ep.script_json!, { tags: true }),
       path.join(dir, "voice.mp3"),
       voice,
-      twin
-        ? { provider: "elevenlabs" }
+      {
+        // The local voice's takes stay until the narration check has heard them (the mend take by take below).
+        keepTakes: true,
+        ...(twin
+          ? { provider: "elevenlabs" as const }
         : // A test dial, off by default: documentaries keep their natural pace whatever it says.
           s.cfg.longMinWpm && ep.script_json?.evergreen_format === "ranking"
           ? { minWpm: s.cfg.longMinWpm }
@@ -11071,14 +11084,18 @@ async function stepVoice(s: Services, ep: Episode): Promise<void> {
                 // HOOK_TAKES: the Short's hook line may be retaken and the best read kept (src/voice/hooktakes.ts).
                 ...(s.cfg.hookTakes > 0 ? { hookTakes: true } : {}),
               }
-            : undefined,
+              : undefined),
+      },
     );
+    narration = await respeak();
   }
   await logEvent(s.db, ep.id, "voice", {
     provider: narration.voice?.provider ?? "unknown",
     id: narration.voice?.id,
     name: narration.voice?.name,
   });
+  // What follows a voicing, up to the narration check: run again on a narration mended take by take (below).
+  const settle = async (): Promise<NarrationCheck | undefined> => {
   // The voice sometimes stalls mid-sentence: cut those silences to a natural beat, with the word timings shifted to match.
   const tight = await tightenPauses(
     path.join(dir, "voice.mp3"),
@@ -11114,7 +11131,7 @@ async function stepVoice(s: Services, ep: Episode): Promise<void> {
   // The narration check: what the voice says against its script, before anything is rendered on it.
   // A fault re-voices once; a second one is reported and the episode goes on (a misheard line should
   // not cost a week's long video). Caught the GTA ranking's "Sayus" and drifting timings (23 Oct 2026).
-  const check = await (
+    return await (
     twin
       ? undefined
       : s.checkNarration?.(path.join(dir, "voice.mp3"), narration.words)
@@ -11122,6 +11139,50 @@ async function stepVoice(s: Services, ep: Episode): Promise<void> {
     log("warn", "narration check unavailable", { error: errorMessage(err) });
     return undefined;
   });
+  };
+  let check: NarrationCheck | undefined;
+  try {
+    check = await settle();
+    // Slips mended take by take (10 Dec 2026): the Zelda ranking's 111-take narration failed twice on four or five slips,
+    // each inside one take (three of them at a take's first word), and every retry voiced all 111 takes again and rolled
+    // new slips elsewhere. Only the takes a fault falls in are voiced again, the rest kept as they were, and the whole
+    // narration is checked again; these checks are logged as take_redo, so the step's own check below counts once.
+    for (let round = 1; round <= TAKE_REDO_ROUNDS && respeak && check && !check.ok; round++) {
+      const redo = takesToRedo(narration.takes, narration.words, check);
+      if (!redo) break;
+      const takes = narration.takes!;
+      await logEvent(s.db, ep.id, "take_redo", {
+        round,
+        takes: redo.map((i) => i + 1),
+        of: takes.length,
+        drift: check.drift,
+        issues: check.issues.slice(0, 10),
+      });
+      log("warn", "narration check: voicing only the takes with a slip again", {
+        episode: ep.id,
+        round,
+        takes: redo.map((i) => i + 1),
+        of: takes.length,
+        problems: narrationSummary(check),
+      });
+      // A sentence said twice is one take on disk: a slip in either copy voices it again.
+      const slipped = new Set(redo.map((i) => takes[i]!.key));
+      await keepTakes(path.join(dir, "voice.mp3"), takes.map((t) => t.key).filter((k) => !slipped.has(k)));
+      const before = narration.voice;
+      narration = await respeak();
+      // A mend the local voice could not make was voiced whole by the next provider: the voice event says so.
+      if (narration.voice?.provider !== before?.provider || narration.voice?.id !== before?.id)
+        await logEvent(s.db, ep.id, "voice", {
+          provider: narration.voice?.provider ?? "unknown",
+          id: narration.voice?.id,
+          name: narration.voice?.name,
+        });
+      check = await settle();
+    }
+  } finally {
+    // Heard, or given up on: none of these takes is used again (a retry below voices the narration afresh).
+    await clearTakes(path.join(dir, "voice.mp3")).catch(() => undefined);
+  }
   // What the voice actually said, as much as the script: this fails closed, unlike a misheard word below.
   if (s.cfg.writerNotesGuard) {
     const found = [

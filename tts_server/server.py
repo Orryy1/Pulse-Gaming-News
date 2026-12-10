@@ -84,24 +84,60 @@ except Exception as _e:  # never let diag setup kill the server
 # to die with no trace. faulthandler dumps all thread stacks to the chosen
 # file just before the process exits. Effectively zero runtime cost.
 _FAULT_LOG_PATH = BOOT_DIAG_DIR / f"faulthandler.{BOOT_ID}.log"
+_periodic_fault_dumps_armed = False
 try:
     _fault_fp = open(_FAULT_LOG_PATH, "w", buffering=1, encoding="utf-8")
     faulthandler.enable(file=_fault_fp, all_threads=True)
-    # Dump every 60s while the supervisor is warming — if the load thread
-    # wedges holding the GIL, this still fires from a C-level timer thread
-    # so we get a live stack trace of the hang without having to run py-spy.
-    # Cancelled when the supervisor flips phase='ready' or phase='failed'.
-    # The cancel is best-effort — worst case the file grows by one stack
-    # trace every minute until restart, which is cheap.
-    _fault_dump_every_s = int(os.getenv("BOOT_FAULT_DUMP_EVERY_S", "60"))
+    # Optional periodic dump while the supervisor is warming: it fires from a
+    # C-level timer thread, so a wedged load leaves a live stack trace without
+    # py-spy. 10 Dec 2026: OFF by default (was 60). The timer thread reads the
+    # other threads' frames without the GIL and crashed Liam mid-narration
+    # (see _stop_periodic_fault_dumps). Set BOOT_FAULT_DUMP_EVERY_S=60 only to
+    # chase a boot wedge, knowing a dump can itself crash a busy load; it is
+    # still cancelled before any synthesis runs.
+    _fault_dump_every_s = int(os.getenv("BOOT_FAULT_DUMP_EVERY_S", "0"))
     if _fault_dump_every_s > 0:
         faulthandler.dump_traceback_later(
             _fault_dump_every_s,
             repeat=True,
             file=_fault_fp,
         )
+        _periodic_fault_dumps_armed = True
 except Exception as _e:
     log.warning(f"[forensics] faulthandler setup failed: {_e}")
+
+
+def _stop_periodic_fault_dumps(reason: str) -> None:
+    """Cancel the boot-phase periodic stack dumps; the crash-time dump stays on.
+
+    10 Dec 2026: the periodic dump killed Liam mid-narration. faulthandler's
+    timer thread walks every thread's frames WITHOUT the GIL, so when it fires
+    while the synth thread is busy in Python it reads frames that are being
+    pushed or popped and crashes python311.dll (0xc0000005). PREWARM_ON_BOOT
+    is off in production, so the cancel below never ran and the dump fired
+    every 60 s for the life of the process. 10 Dec 04:05-06:06: 10 python311.dll
+    access violations, each printed as "Windows fatal exception: access
+    violation" in the middle of a "Timeout (0:01:00)!" dump (e.g. diag/
+    faulthandler.c0e90afd.log), each 7-10 s before an nvlddmkm event 153: the
+    process died with CUDA work in flight and the driver logged the teardown.
+    The driver error is the symptom, not the cause. Same crash on CPU only
+    with a 10 ms dump interval (python311.dll, 0xc0000005), none without it.
+    So periodic dumps are off by default (BOOT_FAULT_DUMP_EVERY_S=0); when
+    turned on they cover the boot/load phase only and are cancelled before any
+    synthesis. A cold load in /v1/prewarm or in the first synth is therefore
+    not dumped periodically; a prewarm watchdog expiry still takes one dump
+    (from a thread holding the GIL, which is safe), and py-spy covers the rest.
+    """
+    global _periodic_fault_dumps_armed
+    if not _periodic_fault_dumps_armed:
+        return
+    try:
+        faulthandler.cancel_dump_traceback_later()
+        _periodic_fault_dumps_armed = False
+        log.info(f"[forensics] periodic stack dumps stopped ({reason}); crash dumps stay on")
+    except Exception as e:
+        log.warning(f"[forensics] could not stop periodic stack dumps: {e}")
+
 
 # Make Python's own stdout line-buffered. VoxCPM (and its deps) print
 # directly to stdout — that's how "Loading model from safetensors: ..."
@@ -478,15 +514,13 @@ def _run_engine_load_watchdogged(voice_id: str, watchdog_s: int) -> Dict[str, ob
         # certainly in safetensors/torch native — killing from Python
         # would leave CUDA context in a bad state anyway. The supervisor
         # flags phase='failed' and leaves the thread orphaned; process
-        # restart is the only clean recovery. faulthandler's periodic
-        # dump_traceback_later is still firing, so the stuck thread's
-        # stack will be captured in BOOT_DIAG_DIR/faulthandler.<boot>.log
-        # — that's the primary evidence for the next root-cause pass.
+        # restart is the only clean recovery. The explicit dump below is the
+        # stack captured in BOOT_DIAG_DIR/faulthandler.<boot>.log (periodic
+        # dumps are off by default since 10 Dec 2026); take a py-spy dump too.
         _mark_phase("watchdog_expired", voice_id=voice_id,
                     watchdog_s=watchdog_s)
-        # One explicit dump right now too, so we don't have to wait up to
-        # the full BOOT_FAULT_DUMP_EVERY_S cadence to get a stack trace
-        # of the wedged thread.
+        # One explicit stack dump of the wedged thread, taken from this
+        # thread while it holds the GIL (safe, unlike the periodic timer).
         try:
             faulthandler.dump_traceback(file=_fault_fp, all_threads=True)
             _fault_fp.flush()
@@ -521,13 +555,8 @@ def _run_prewarm_supervisor(voice_id: str) -> None:
         SERVICE_STATE["last_error"] = None
         _mark_phase("ready", voice_id=voice_id,
                     elapsed_ms=outcome["elapsed_ms"])
-        # Cancel the periodic faulthandler dump — the dangerous window
-        # (load call) is over, further periodic stack dumps just bloat
-        # the fault log for no incident value.
-        try:
-            faulthandler.cancel_dump_traceback_later()
-        except Exception:
-            pass
+        # The load window is over; periodic dumps must not run during synthesis.
+        _stop_periodic_fault_dumps("prewarm ready")
         log.info(
             f"[boot] prewarm complete voice_id={voice_id} "
             f"elapsed_ms={outcome['elapsed_ms']} engine_count={len(_engine_cache)}"
@@ -712,6 +741,7 @@ def _on_startup():
         # should POST /v1/prewarm before dispatching jobs.
         SERVICE_STATE["phase"] = "ready-skipped"
         SERVICE_STATE["ready"] = True
+        _stop_periodic_fault_dumps("prewarm skipped, serving")
         return
 
     log.info(
@@ -956,6 +986,7 @@ def _synth(voice_id: str, req: TTSRequest) -> TTSResponse:
     rate = (req.voice_settings.speaking_rate if req.voice_settings else None) or 1.0
 
     alias = VOICES_MAP.get(voice_id, {}).get("alias", voice_id)
+    _stop_periodic_fault_dumps("synthesis starting")  # 10 Dec 2026: see _stop_periodic_fault_dumps
     with _synth_lock:
         engine = _get_engine(voice_id)
         log.info(f"Synth [{alias}]: '{text[:60]}...' (rate={rate})")

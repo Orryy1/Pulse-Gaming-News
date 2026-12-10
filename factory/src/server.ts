@@ -184,7 +184,7 @@ import {
   macReservationsDoc,
   publishPcSchedule,
 } from "./pcschedule.ts";
-import { creditAlertDue } from "./voice/creditalert.ts";
+import { creditAlertBackup, creditAlertDue } from "./voice/creditalert.ts";
 import { activeUploads } from "./youtube/upload.ts";
 import {
   allowRoutineLan,
@@ -3246,6 +3246,7 @@ async function main(): Promise<void> {
           lowCredits: cfg.elevenLabsLowCredits,
           lowDays: cfg.elevenLabsLowDays,
           reserve: cfg.elevenLabsReserve,
+          backup: creditAlertBackup(cfg.voiceProvider),
         },
         path.join(cfg.dataDir, "admin", "credit_alert.json"),
         new Date().toISOString().slice(0, 10),

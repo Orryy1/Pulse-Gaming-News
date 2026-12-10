@@ -44,6 +44,14 @@ Interim readings (not verdicts):
 - **1 and 2, decided 3 Dec (friend pass, expressive narration): failed.** Average viewed 56.6% (12 to 23 Nov) and 58.1% (24 Nov to 2 Dec) against 62.1%; subscribers per 1,000 about 0.29 against 0.37. FRIEND_PASS=documentary (off for Shorts). Narrator and tone kept, owner's choice.
 - **Started 3 Dec: no GTA search Shorts** (SEARCH_PER_DAY=0, SEARCH_PER_DAY_LAUNCH=0). Pass: median views a Short, 7-day readings, above 100 over 20 Shorts; judge 17 Dec.
 
+### 10 Dec 2026 (weekly cycle)
+
+- **5. Fandom and why weighting (e3): failed its pass mark.** 0.25 subscribers per 1,000 Shorts views over 9 Nov to 7 Dec (11 on 44,372) and 0.28 in 3 to 10 Dec, against 0.8 (baseline 0.39). Not reverted: the 10 Dec daily review kept it on separate breakout evidence, and a switch-off now would be a second change during a guardrail trip. No subscriber effect is claimed; conversion becomes its own test.
+- **Story premise gate (e6, STORY_PREMISE_GATE_SHARE=0.5, started 26 Nov): extended once to 24 Dec.** News lane, arms rebuilt from slot times: gate 7 Shorts, median 86, engaged 49.9%; open 9, median 179, engaged 46.7%. The gate dropped stories only twice in 14 days, so the arms barely differ and the gap is noise. Pass mark unchanged (engaged +5 points, median no lower, 20 a side).
+- **No GTA search Shorts (e5): interim.** 13 public Shorts since 3 Dec, median 384 so far against 115; under 20 Shorts. Judge 17 Dec.
+- **Guardrail tripped again, nothing started.** Shorts views 3,540 against 10,017 and watch hours 12.7 against 29.5, caused by output (13 Shorts against 22) while the median per Short rose. The newest change, REPEAT_GUARD (9 Dec 23:00, deploy pending), came after the drop, so it was not reverted.
+- **Fixed live:** the cut-down jBfV2GeOlRs carried the ranking template title "1 Half-Life: Alyx Games Ranked Worst to Best"; retitled to its own title, confirmed on YouTube.
+
 ### 3 Dec 2026 (weekly cycle)
 
 - **1 and 2. Friend pass and expressive narration: failed, reverted** by this morning's daily review (numbers above). Checked on the Mac: FRIEND_PASS=documentary.

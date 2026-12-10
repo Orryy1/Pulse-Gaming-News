@@ -14,6 +14,26 @@ The owner's goal, 4 Nov 2026: never miss a story, world-class videos in every fo
 
 Numbers: `/admin/channel-report?days=7` on the Mac, 11 Nov 21:00 (YouTube Analytics lags about 2 days, so 138 of 305 listed videos have rows) and `data/logs/alert_digest.md`.
 
+## Week to 10 Dec (weekly cycle)
+
+YouTube channel report on the Mac, 3 to 10 Dec against 26 Nov to 3 Dec (Analytics lags about 2 days); public counts read 10 Dec 11:20.
+
+| Measure | 3 to 10 Dec | 26 Nov to 3 Dec |
+| --- | --- | --- |
+| Shorts published (public) | 13 | 22 |
+| Median public views per Short so far | 384 | 115 |
+| Shorts views (Analytics) | 3,540 | 10,017 |
+| Shorts average viewed / engaged | 53.2% / 50.3% | n/a / 45.6% |
+| Shorts subscribers (per 1,000) | 1 (0.28) | 3 (0.30) |
+| Shorts watch hours | 12.7 | 29.5 |
+| Long videos: views, watch hours, subscribers | 134, 6.7, 1 | 952, 19.7, 0 |
+| Comments (Shorts) | 9 | 28 |
+
+Channel: 61 subscribers (57 on 3 Dec), about 0.6 a day against about 18 a day needed for 1,000 by 1 Feb 2027. Watch hours run at about 20 a week against about 150 a week needed for 8,000 in a year.
+
+**Weakest:** (1) output: 13 Shorts and 1 new public long in seven days (Claude week out and Codex paused 5 to 9 Dec; long videos stopped on empty slate); (2) subscribers, 0.28 per 1,000 Shorts views, e3 failed; (3) watch hours, long views 134.
+**Wins:** (1) median per Short up to 384 from 115; (2) GTA 6 Shorts recovered at low volume (PC fans 1,127, Samsung TV streaming 901); (3) non-GTA fandom Shorts keep breaking out (Half-Life 2 why 1,061, Twin Peaks 940, Blue Shift cut-down 924).
+
 ## Week to 3 Dec (weekly cycle)
 
 Public counts read 3 Dec 11:20; YouTube Analytics from Monday 30 Nov (28 days). The live channel report was not read this week (permission refused), so there is no fresh 7-day watch-hour or hold figure.

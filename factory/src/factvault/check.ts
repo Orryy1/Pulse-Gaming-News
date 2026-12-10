@@ -463,6 +463,41 @@ export function applyFixes<T>(
 
 export { aliasKeys };
 
+/**
+ * Hands the vault's fixes to the caller's draft one at a time. A fix the draft did not take is missed; the same fix
+ * from a second resolution (same `from`, same `to`) is not offered again, since the draft already took it.
+ */
+export function offerFixes(
+  fixes: readonly Fix[],
+  fix: (fixes: Fix[]) => void | number,
+): { landed: Fix[]; missed: Set<Fix> } {
+  const landed: Fix[] = [];
+  const missed = new Set<Fix>();
+  const took = new Map<string, Set<string>>();
+  for (const vf of fixes) {
+    if (took.get(vf.from)?.has(vf.to)) continue;
+    const n = fix([vf]);
+    if (typeof n !== "number" || n >= 1) {
+      landed.push(vf);
+      took.set(vf.from, (took.get(vf.from) ?? new Set()).add(vf.to));
+    } else missed.add(vf);
+  }
+  return { landed, missed };
+}
+
+/**
+ * The vault's fixed blockers that must still stand: all of them when the caller can take no fixes (`missed`
+ * undefined), else each one with a fix its draft did not take (none landed, or the caller refused it).
+ */
+export function standingFixed(
+  fixed: readonly Resolution[],
+  missed: ReadonlySet<Fix> | undefined,
+): Resolution[] {
+  return fixed.filter(
+    (r) => !missed || !r.fixes.length || r.fixes.some((f) => missed.has(f)),
+  );
+}
+
 /** The vault game named last before a quote in a script's full text (the ranking entry the line belongs to). */
 export function nearestEntityBefore(fullText: string, quote: string, ctx: VaultContext): string {
   const at = fullText.indexOf(quote.slice(0, 60));

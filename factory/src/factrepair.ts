@@ -67,6 +67,51 @@ const ROUNDING_PROBLEM = /\bround(?:ing|ed|s)?\b/i;
 const NOT_ROUNDING =
   /\bnot\s+(?:a\s+|just\s+|simply\s+|merely\s+)?(?:a\s+)?round/i;
 
+/**
+ * The checker offering the hedged wording itself: "Say '$2.99' or 'about three dollars'" (10 Dec 2026: a Buy, Wait or
+ * Skip was lost over "$2.99", which the voice says as "three dollars", in a problem that never said "rounding").
+ */
+const OFFERED_HEDGE =
+  /["'“‘](?:about|around|roughly|approximately)\s+([^"'“”‘’]+?)\s*[.,;]?["'”’]/gi;
+/** "Do not say 'about three dollars'", "instead of 'about...'": an offer the checker turns down is no offer. */
+const OFFER_REFUSED = /\b(?:not|never|avoid|instead\s+of|rather\s+than)\b|n't\b/i;
+/** The refusal must sit in the same clause; a decimal point ("Never write $2.99 as ...") ends no clause. */
+const offerRefused = (problem: string, at = 0) =>
+  OFFER_REFUSED.test(problem.slice(0, at).split(/[;:!?]|\.(?!\d)/).pop() ?? "");
+
+/**
+ * A figure offered in quotes as the plain alternative right beside the hedge: "Say '$2.99' or 'about three dollars'",
+ * or "'about three dollars' or '$2.99'". A figure quoted anywhere else ("'$29.60' is wrong", "the line says '$29.60'")
+ * is the checker naming what it rejects, never an offer (10 Dec review).
+ */
+const HEDGE_WORD = "(?:about|around|roughly|approximately)";
+const QUOTED_FIG = `["'“‘]\\s*((?:${FIGURE.source}))\\s*[.,;]?["'”’]`;
+const OR = String.raw`\s*,?\s*or\s+`;
+const FIGURE_OR_HEDGE = new RegExp(`${QUOTED_FIG}${OR}["'“‘]${HEDGE_WORD}\\b`, "gi");
+const HEDGE_OR_FIGURE = new RegExp(
+  `["'“‘]${HEDGE_WORD}\\s+[^"'“”‘’]+?\\s*[.,;]?["'”’]${OR}${QUOTED_FIG}`,
+  "gi",
+);
+function quotedFigures(problem: string): string[] {
+  return [...problem.matchAll(FIGURE_OR_HEDGE), ...problem.matchAll(HEDGE_OR_FIGURE)]
+    .filter((m) => !offerRefused(problem, m.index))
+    .map((m) => m[1]!.trim());
+}
+
+/**
+ * The figures the problem offers with "about" or its like ("three dollars", "$30"), each one figure and nothing else.
+ * "under fifty dollars" is no offer: "about fifty dollars" would not be true of $34.99.
+ */
+function offeredFigures(problem: string): string[] {
+  return [...problem.matchAll(OFFERED_HEDGE)]
+    .filter((m) => !offerRefused(problem, m.index))
+    .map((m) => m[1]!.trim())
+    .filter((f) => {
+      const all = [...f.matchAll(FIGURE)];
+      return all.length === 1 && core(all[0]![0]) === core(f);
+    });
+}
+
 /** A line that announces a rank: cutting it would leave a hole in the countdown. */
 const ORDINAL =
   "first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|last|\\d+(?:st|nd|rd|th)";
@@ -200,11 +245,17 @@ export function locate(
   return new Set(hits.map((h) => h.sentence)).size === 1 ? hits[0] : undefined;
 }
 
-/** "about" before the rounded figure the quote says; undefined when the figure can't be pinned down. */
+/**
+ * "about" before the rounded figure the quote says; undefined when the figure can't be pinned down. With `offered`,
+ * only when that figure is one the checker itself offered hedged, so a wrong figure ("two dollars" for $2.99) is never
+ * just hedged: written the same as the offer ("three dollars"), or written as the problem gives the true value
+ * ("$2.99") and spoken as the offer. A raw "$29.60" the voice also says as "thirty dollars" stays unrepaired.
+ */
 function hedgeFigure(
   sentence: string,
   quote: string,
   speak: (t: string) => string,
+  offered?: { figures: readonly string[]; problem: string },
 ): string | undefined {
   const q = lower(core(quote));
   const figures = [...sentence.matchAll(FIGURE)];
@@ -215,6 +266,24 @@ function hedgeFigure(
   // Only the figure the checker quoted, never a neighbour that happens to be the sentence's only figure.
   const pick = quoted.length === 1 ? quoted[0] : undefined;
   if (!pick || pick.index === undefined) return undefined;
+  if (offered) {
+    const raw = (t: string) => lower(core(t));
+    const said = (t: string) => lower(speak(core(t))).replace(/\s+/g, " ");
+    // The draft's raw figure counts only when the checker itself offers it in quotes ("Say '$2.99' or ..."), never when
+    // it merely names it ("The line says $29.60 but the price is $29.99"), and only when no other figure in the problem
+    // is spoken the same way (10 Dec review).
+    const offeredRaw = quotedFigures(offered.problem).some((f) => raw(f) === raw(pick[0]));
+    // Figures in the problem, other than the offered words themselves, that are spoken as the offer.
+    const soundAlike = (o: string) =>
+      new Set(
+        [...offered.problem.matchAll(FIGURE)]
+          .filter((m) => raw(m[0]) !== raw(o) && said(m[0]) === said(o))
+          .map((m) => raw(m[0])),
+      ).size;
+    const same = (o: string) =>
+      raw(o) === raw(pick[0]) || (offeredRaw && said(o) === said(pick[0]) && soundAlike(o) <= 1);
+    if (!offered.figures.some(same)) return undefined;
+  }
   let at = pick.index;
   // "US$30", "C$30": the currency prefix belongs to the figure.
   while (at > 0 && /[A-Za-z]/.test(sentence[at - 1]!)) at--;
@@ -332,6 +401,18 @@ export function repairBlockers(
         to,
       });
       continue;
+    }
+    // The checker offered the hedged figure itself ("Say 'about three dollars'"): "about" goes in, nothing is cut.
+    // Any other figure in the quote leaves this an ordinary blocker.
+    const offered = offeredFigures(parsed.problem);
+    if (offered.length) {
+      const to = hedgeFigure(at.sentence, parsed.quote, speak, { figures: offered, problem: parsed.problem });
+      if (to) {
+        touched.add(at.sentence);
+        out.fixes.push({ from: at.sentence, to });
+        out.repairs.push({ quote: parsed.quote, kind: "rounding", from: at.sentence, to });
+        continue;
+      }
     }
     // An absolute the checker objects to is softened in place (nothing is cut, so the hook and rank lines may take it).
     if (ABSOLUTE_PROBLEM.test(parsed.problem)) {

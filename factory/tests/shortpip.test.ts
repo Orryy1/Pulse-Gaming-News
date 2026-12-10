@@ -37,8 +37,11 @@ import {
   yieldingSpans,
   overlaySpans,
   settleMentions,
+  shelfStepsBack,
   shortLayout,
+  type Span,
 } from "../src/render/cleanframe.ts";
+import { SHELF_TOP } from "../src/render/layout.ts";
 import { buildSegments, type SegmentInput } from "../src/render/timeline.ts";
 import {
   mentionKinds,
@@ -772,6 +775,47 @@ test("the full chrome's shelf runs under every frame, and a group, an inset or a
     ["people", "tracklist", "mention"],
   );
   assert.ok(row.some((x) => x.key === "people0" && x.from === from));
+});
+
+test("in the full chrome the shelf steps back under every inset, group, people row and tracklist card (they reach its band)", () => {
+  // The shelf's top rule sits at SHELF_TOP - 14 (y 910). A Short's group stays above it at its largest (three pictures at
+  // 1.3x); the rest reach it (a tracklist card's third row sits at y 920-945, entry slides and shadows spill past the
+  // box), so the shelf is not drawn while any of them is up.
+  const rule = SHELF_TOP - 14;
+  assert.equal(rule, 910);
+  const three = [
+    { role: "photo" as const, aspect: 16 / 9 },
+    { role: "logo" as const, aspect: 4 },
+    { role: "box" as const, aspect: 0.75 },
+  ];
+  for (const anchor of ["left", "right"] as const) {
+    const r = shortPipRect(three, anchor);
+    assert.ok(r.y + r.h <= rule, `a three-picture group ends at y ${r.y + r.h}`);
+  }
+  const total = 900;
+  const shelf: Span[] = [0, 300, 600].map((a, i) => ({ key: `shelf${i}`, kind: "shelf", from: a, to: Math.min(total, a + 300) }));
+  // One of each: a game capsule with its name strip, an in-world photo, a hardware group, a people row, the tracklist
+  // (three rows, a title not reported on one), each on its own word.
+  const insets: Span[] = [
+    { key: "mention0", kind: "mention", from: 100, to: 184 }, // game:red_dead_redemption_2
+    { key: "mention1", kind: "mention", from: 220, to: 304 }, // inworld:vice_city_radio
+    { key: "mention2", kind: "mention", from: 340, to: 424 }, // hardware:samsungtv (1.3x)
+    { key: "people0", kind: "people", from: 460, to: 560 },
+    { key: "tracklist", kind: "tracklist", from: 600, to: 760 },
+  ];
+  const spans: Span[] = [{ key: "hook", kind: "hook", from: 0, to: 90 }, ...shelf, ...insets];
+  const kept = yieldingSpans(spans, ["people", "tracklist", "mention"]);
+  assert.deepEqual(
+    kept.map((k) => `${k.key}:${k.from}-${k.to}`),
+    insets.map((k) => `${k.key}:${k.from}-${k.to}`),
+    "each keeps its frames over the shelf",
+  );
+  for (const k of kept)
+    for (let f = k.from - 4; f < k.to + 4; f++) assert.ok(shelfStepsBack(kept, f), `the shelf shows under ${k.key} at ${f}`);
+  // Elsewhere the shelf draws as planned.
+  for (const f of [50, 95, 200, 440, 580, 780]) assert.equal(shelfStepsBack(kept, f), false, `frame ${f}`);
+  // Only these kinds: a card or a stamp keeps its own rules.
+  assert.equal(shelfStepsBack([{ key: "card1", kind: "card", from: 0, to: 100 }], 50), false);
 });
 
 test("a name that redirects to a section of another article is never looked up further (PlayStation Plus is part of PlayStation Network)", async () => {

@@ -6,6 +6,7 @@ import { buildSegments, type SegmentInput } from "../src/render/timeline.ts";
 import {
   arbitrate,
   overlaySpans,
+  shelfStepsBack,
   shortLayout,
   yieldingSpans,
 } from "../src/render/cleanframe.ts";
@@ -586,13 +587,21 @@ test("one overlay at a time: the insets land on the names, the tracklist replace
     subtitle: "GTA VI",
     insetTimes: people.map((p) => p.at),
   })!;
+  // As the planner writes it: one shelf device per segment, end to end (some shelf device is up on every frame).
+  const starts = sh.segments.map((sg, i) => (i === 0 ? 0 : Math.round(sg.start * 30)));
   const plan = {
     fps: 30,
     totalFrames: sh.totalFrames,
     tailFrames: 30,
-    shelf: [],
+    shelf: sh.segments.map((_, i) => ({
+      segment: i,
+      device: "source",
+      from: starts[i]!,
+      to: i === sh.segments.length - 1 ? sh.totalFrames : starts[i + 1]!,
+      data: {},
+    })),
     craft: undefined,
-  };
+  } as unknown as Parameters<typeof overlaySpans>[0]["plan"];
   const layout = shortLayout(sh.segments, 30, sh.totalFrames, 30);
   const spans = overlaySpans({
     segments: sh.segments,
@@ -621,13 +630,19 @@ test("one overlay at a time: the insets land on the names, the tracklist replace
     "the row shows on the first name",
   );
   assert.ok(kept.some((k) => k.kind === "tracklist"));
-  // The full chrome draws the rest as planned; the insets still give way to all of it.
+  // The full chrome draws the rest as planned; the insets give way to all of it but the shelf, which steps back
+  // under them instead (it runs under every frame: yielding to it would leave them nowhere).
   const y = yieldingSpans(spans, ["people", "tracklist"]);
-  for (const s of y)
+  // (In the full chrome the row still gives way to the line's card, so it may start after the name; it is never lost.)
+  assert.ok(y.some((s) => s.kind === "people" && s.from >= row.from && s.to <= row.to), "the row shows, shelf or not");
+  assert.ok(y.some((s) => s.kind === "tracklist"), "the tracklist shows, shelf or not");
+  for (const s of y) {
     for (const o of spans.filter(
-      (x) => x.kind !== "people" && x.kind !== "tracklist",
+      (x) => x.kind !== "people" && x.kind !== "tracklist" && x.kind !== "shelf",
     ))
       assert.ok(s.to <= o.from || s.from >= o.to, `${s.key} covers ${o.key}`);
+    for (let f = s.from; f < s.to; f++) assert.ok(shelfStepsBack(y, f), `the shelf shows under ${s.key} at ${f}`);
+  }
 });
 
 test("the graphics audit reads the insets and the tracklist in time and moves a card off the faces", () => {

@@ -59,7 +59,7 @@ import { VBOX, type VStyle } from "./components/vertical/types.ts";
 import { storyYearOf } from "./components/vertical/pulse/map.ts";
 import { VFiller, VFreezeLabel } from "./components/vertical/craft.tsx";
 import { HOUSE, SHORT_TRACK_FRAMES, cardData, spanWindow } from "./shortcraft.ts";
-import { arbitrate, keptSpan, OPENING_LABEL_FRAMES, overlaySpans, shortLayout, yieldingSpans } from "./cleanframe.ts";
+import { arbitrate, keptSpan, OPENING_LABEL_FRAMES, overlaySpans, shelfStepsBack, shortLayout, yieldingSpans } from "./cleanframe.ts";
 import { lowerLineSize, silenceDipAt } from "./untemplate.ts";
 import { peopleGroups } from "./people.ts";
 import { PeopleRow, TracklistCard } from "./components/PeopleInsets.tsx";
@@ -326,6 +326,9 @@ export const Short: React.FC<ShortProps> = (props) => {
   // The shelf also steps back under a full-width card or a filler, which draw over its band.
   const overShelf = (f: number) =>
     upgradeOver(f) ||
+    // A kept mention inset, people row or tracklist card (cleanframe.ts shelfStepsBack; peopleKept is set further down,
+    // before any frame is drawn).
+    shelfStepsBack(peopleKept, f) ||
     (plan.craft?.fillers ?? []).some((x) => f >= x.from - 4 && f < x.from + x.len + 4) ||
     // EXPLAINERS: an explainer fills the frame.
     props.segments.some((sg, i) => {
@@ -624,7 +627,8 @@ export const Short: React.FC<ShortProps> = (props) => {
     [props.segments, words, plan, layout, props.stamps, stingOn, stingAt?.from, stingAt?.frames, props.people, props.tracklist, props.mentions, props.shape],
   );
   const kept = useMemo(() => (clean ? arbitrate(allSpans) : undefined), [clean, allSpans]);
-  // PEOPLE_INSETS (src/render/people.ts): the insets and the tracklist never cover another overlay, clean or not.
+  // PEOPLE_INSETS (src/render/people.ts) and MENTION_*: the insets and the tracklist never cover another overlay, clean
+  // or not, except the shelf in the full chrome, which steps back under them (overShelf); the clean frame cuts it.
   const peopleKept = useMemo(
     () =>
       (kept ?? yieldingSpans(allSpans, ["people", "tracklist", "mention"])).filter(

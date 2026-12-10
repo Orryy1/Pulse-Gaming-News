@@ -590,3 +590,27 @@ test("an offered hedge for another figure is not taken on an ordinary line eithe
   assert.ok(!r.repairs.some((x) => x.kind === "rounding"));
   assert.ok(!r.fixes.some((f) => /about/.test(f.to)));
 });
+
+test("an offer that only names the draft's wrong figure is no offer (second review)", () => {
+  const r = repairBlockers(
+    [HOOK, "Fine so far. It is $29.60 now.", PAD],
+    [fc("It is thirty dollars now.", 'The line says $29.60 but the price is $29.99. Say "about thirty dollars".')],
+    speak,
+  );
+  assert.ok(!r.repairs.some((x) => x.kind === "rounding"), JSON.stringify(r.repairs));
+  assert.ok(!r.fixes.some((f) => /about/.test(f.to)));
+});
+
+test("a refusal before a decimal figure still refuses the offer (second review)", () => {
+  for (const problem of [
+    "Never write $2.99 as 'about three dollars'.",
+    "Do not turn $2.99 into 'about three dollars'.",
+  ]) {
+    const r = repairBlockers(
+      [HOOK, "Fine so far. The low was three dollars.", PAD],
+      [fc("The low was three dollars.", problem)],
+      speak,
+    );
+    assert.ok(!r.repairs.some((x) => x.kind === "rounding"), problem);
+  }
+});

@@ -15,7 +15,7 @@ import { strandThumbWords, strandTitleProblems } from "./strandframe.ts";
 import { runSecondChance } from "./packaging/secondchance.ts";
 import { packagingAtLeast } from "./packaging/settings.ts";
 import { openSession, growFromSteam, growFromResearch, growFromArticles } from "./factvault/session.ts";
-import { applyFixes as applyVaultFixes, standingFixed, type Fix as VaultFix } from "./factvault/check.ts";
+import { applyFixes as applyVaultFixes, offerFixes, standingFixed, type Fix as VaultFix } from "./factvault/check.ts";
 import { repairBlockers } from "./factrepair.ts";
 import { longWords, plainCardFixes, repairLongform } from "./longrepair.ts";
 import { MEND_ROUNDS, mendLongDraft } from "./longmend.ts";
@@ -8285,13 +8285,11 @@ async function adjudicateRanking(
   if (vault && blockers.length) {
     const settled = await vault.settle(script, blockers, ep.id, `ranking attempt ${attempt}`);
     const fixedOnes = settled.resolutions.filter((r) => r.status === "fixed");
-    const missed = new Set<VaultFix>();
+    let missed = new Set<VaultFix>();
     if (fixedOnes.length && fix) {
-      for (const vf of settled.fixes) {
-        const took = fix([vf]);
-        if (typeof took !== "number" || took >= 1) vaultFixes.push(vf);
-        else missed.add(vf);
-      }
+      const offered = offerFixes(settled.fixes, fix);
+      vaultFixes.push(...offered.landed);
+      missed = offered.missed;
     }
     // A fixed blocker passes only when its fixes landed on the caller's draft; one the draft did not take (or refused)
     // stands, or the line the checker rejected would go out unchanged (10 Dec 2026 review).

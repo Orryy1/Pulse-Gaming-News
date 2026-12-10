@@ -75,6 +75,17 @@ const OFFERED_HEDGE =
   /["'“‘](?:about|around|roughly|approximately)\s+([^"'“”‘’]+?)\s*[.,;]?["'”’]/gi;
 /** "Do not say 'about three dollars'", "instead of 'about...'": an offer the checker turns down is no offer. */
 const OFFER_REFUSED = /\b(?:not|never|avoid|instead\s+of|rather\s+than)\b|n't\b/i;
+/** The refusal must sit in the same clause; a decimal point ("Never write $2.99 as ...") ends no clause. */
+const offerRefused = (problem: string, at = 0) =>
+  OFFER_REFUSED.test(problem.slice(0, at).split(/[;:!?]|\.(?!\d)/).pop() ?? "");
+
+/** A figure the problem gives in quotes as the wording to use ("Say '$2.99' or ..."), not turned down. */
+const QUOTED_FIGURE = new RegExp(`["'“‘]\\s*((?:${FIGURE.source}))\\s*[.,;]?["'”’]`, "gi");
+function quotedFigures(problem: string): string[] {
+  return [...problem.matchAll(QUOTED_FIGURE)]
+    .filter((m) => !offerRefused(problem, m.index))
+    .map((m) => m[1]!.trim());
+}
 
 /**
  * The figures the problem offers with "about" or its like ("three dollars", "$30"), each one figure and nothing else.
@@ -82,7 +93,7 @@ const OFFER_REFUSED = /\b(?:not|never|avoid|instead\s+of|rather\s+than)\b|n't\b/
  */
 function offeredFigures(problem: string): string[] {
   return [...problem.matchAll(OFFERED_HEDGE)]
-    .filter((m) => !OFFER_REFUSED.test(problem.slice(0, m.index).split(/[.;:!?]/).pop() ?? ""))
+    .filter((m) => !offerRefused(problem, m.index))
     .map((m) => m[1]!.trim())
     .filter((f) => {
       const all = [...f.matchAll(FIGURE)];
@@ -247,8 +258,19 @@ function hedgeFigure(
   if (offered) {
     const raw = (t: string) => lower(core(t));
     const said = (t: string) => lower(speak(core(t))).replace(/\s+/g, " ");
-    const inProblem = [...offered.problem.matchAll(FIGURE)].some((m) => raw(m[0]) === raw(pick[0]));
-    const same = (o: string) => raw(o) === raw(pick[0]) || (inProblem && said(o) === said(pick[0]));
+    // The draft's raw figure counts only when the checker itself offers it in quotes ("Say '$2.99' or ..."), never when
+    // it merely names it ("The line says $29.60 but the price is $29.99"), and only when no other figure in the problem
+    // is spoken the same way (10 Dec review).
+    const offeredRaw = quotedFigures(offered.problem).some((f) => raw(f) === raw(pick[0]));
+    // Figures in the problem, other than the offered words themselves, that are spoken as the offer.
+    const soundAlike = (o: string) =>
+      new Set(
+        [...offered.problem.matchAll(FIGURE)]
+          .filter((m) => raw(m[0]) !== raw(o) && said(m[0]) === said(o))
+          .map((m) => raw(m[0])),
+      ).size;
+    const same = (o: string) =>
+      raw(o) === raw(pick[0]) || (offeredRaw && said(o) === said(pick[0]) && soundAlike(o) <= 1);
     if (!offered.figures.some(same)) return undefined;
   }
   let at = pick.index;

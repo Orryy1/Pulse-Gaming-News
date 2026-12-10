@@ -145,9 +145,9 @@ export async function stepScriptVerdict(
   let factRepaired = false;
   const fix = (fx: Fix[]): number => {
     if (fx.some((x) => x.why !== "fact repair")) return 0;
-    factRepaired = true;
     const r = applyFixes(draft!, fx);
     draft = r.value;
+    if (r.applied > 0) factRepaired = true;
     return r.applied;
   };
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -158,6 +158,9 @@ export async function stepScriptVerdict(
       fix,
     );
     if (!factual.length) break;
+    // The last check's blockers stand: a rewrite here would ship unchecked.
+    if (attempt === 1)
+      throw new FatalError(`verdict fact-check still failing after a rewrite: ${factual[0]!.slice(0, 300)}`);
     draft = await writeVerdict(s.llm, brief, factual);
   }
   // A figure the data does not hold, or the verdict said wrong, never ships. Nothing rewrites the draft after this

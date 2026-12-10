@@ -602,3 +602,100 @@ test("a guard still on after 12 hours is called stuck, once; a pcUp that throws 
   }
   assert.deepEqual(alerts2, [GUARD_ALERT, GUARD_LONG_ALERT]);
 });
+
+test("10 Dec 18:12: the first guard ask times out and the retry says guard on, so the render guard alert, not 'down'", async () => {
+  const { askPcGuard } = await import("../src/assets/localvision.ts");
+  let calls = 0;
+  const get = async () => {
+    calls++;
+    if (calls === 1) throw new Error("The operation was aborted due to timeout");
+    return new Response(JSON.stringify({ guard: true, why: "waiting for a gpu lease", at: 1796926320, stale: false }));
+  };
+  const alerts: string[] = [];
+  const relay = createVisionRelay({
+    probe: async () => false,
+    alert: (x) => alerts.push(x),
+    pcUp: () => askPcGuard(get, "http://pc:8793/vision-guard", 0),
+  });
+  assert.equal(await relay.down(), true);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(calls, 2);
+  assert.deepEqual(alerts, [GUARD_ALERT]);
+});
+
+test("the PC's guard ask: a missed answer, a 5xx or a 404 is asked once more; junk, stale or guard off is no at once", async () => {
+  const { askPcGuard } = await import("../src/assets/localvision.ts");
+  const on = () => new Response(JSON.stringify({ guard: true, why: "x", at: 1, stale: false }));
+  const count = (first: () => Response | Promise<Response>, then: () => Response) => {
+    let n = 0;
+    const get = async () => (++n === 1 ? first() : then());
+    return { get, calls: () => n };
+  };
+  for (const first of [
+    () => Promise.reject(new Error("ECONNREFUSED")),
+    () => new Response("", { status: 503 }),
+    () => new Response("", { status: 404 }),
+  ]) {
+    const c = count(first, on);
+    assert.equal(await askPcGuard(c.get, "u", 0), true);
+    assert.equal(c.calls(), 2);
+  }
+  const dead = count(() => Promise.reject(new Error("ECONNREFUSED")), () => {
+    throw new Error("ECONNREFUSED");
+  });
+  assert.equal(await askPcGuard(dead.get, "u", 0), false);
+  assert.equal(dead.calls(), 2);
+  for (const answer of [
+    () => new Response("not json"),
+    () => new Response(JSON.stringify({ guard: false, why: "", at: 1, stale: true })),
+    () => new Response(JSON.stringify({ guard: false, why: "", at: 1, stale: false })),
+    () => new Response("", { status: 403 }),
+  ]) {
+    const c = count(answer, on);
+    assert.equal(await askPcGuard(c.get, "u", 0), false);
+    assert.equal(c.calls(), 1);
+  }
+  // The retry waits its turn.
+  const slow = count(() => new Response("", { status: 503 }), on);
+  const t0 = Date.now();
+  assert.equal(await askPcGuard(slow.get, "u", 60), true);
+  assert.ok(Date.now() - t0 >= 50, "waited before asking again");
+});
+
+test("a slow guard answer: never two asks at once, and an answer from an earlier pause is dropped", async () => {
+  let t = 0;
+  let answering = false;
+  const pending: ((guardOn: boolean) => void)[] = [];
+  const alerts: string[] = [];
+  const relay = createVisionRelay({
+    probe: async () => answering,
+    alert: (x) => alerts.push(x),
+    pcUp: () => new Promise((r) => pending.push(r)),
+    now: () => t,
+  });
+  await relay.down();
+  pending[0]!(true);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(alerts, [GUARD_ALERT]);
+  // Past three hours the PC is asked again each minute; a slow answer is not asked over.
+  t += 3 * 3_600_000;
+  for (let i = 0; i < 5; i++) {
+    t += 61_000;
+    await relay.down();
+  }
+  assert.equal(pending.length, 2, "one ask in flight, however many checks");
+  // The relay comes back and a new pause starts before that answer lands.
+  answering = true;
+  t += 61_000;
+  assert.equal(await relay.down(), false);
+  answering = false;
+  t += 61_000;
+  await relay.down();
+  assert.equal(pending.length, 3, "the new pause asks for itself");
+  pending[1]!(false);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(alerts, [GUARD_ALERT], "the old pause's answer is dropped");
+  pending[2]!(true);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(alerts, [GUARD_ALERT, GUARD_ALERT]);
+});

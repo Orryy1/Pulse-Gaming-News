@@ -111,10 +111,14 @@ export function createVisionRelay(opts: RelayOptions): VisionRelay {
   const guardHardMax = opts.guardHardMaxMs ?? 12 * 3_600_000;
   // When this pause began, and whether the owner has been told it is an outage (not just the guard).
   let downSince = 0;
+  // Which pause this is: an answer asked for in an earlier one is dropped, even at the same clock time.
+  let pause = 0;
   let outageSaid = false;
-  // Past guardMax: when the PC was last asked about its guard, whether an ask is in flight, and since when it is off.
+  // Past guardMax: when the PC was last asked about its guard, which ask is in flight (0: none; a counter, so an
+  // earlier pause's late answer never clears a newer ask), and since when it is off.
   let guardAskedAt = 0;
-  let guardAsking = false;
+  let asks = 0;
+  let guardAsking = 0;
   let guardOffSince = 0;
   let guardLongLogged = false;
   const say = (text: string) => {
@@ -126,15 +130,16 @@ export function createVisionRelay(opts: RelayOptions): VisionRelay {
   };
   const askGuard = () => {
     guardAskedAt = now();
-    guardAsking = true;
-    const since = downSince;
+    const ask = ++asks;
+    guardAsking = ask;
+    const since = pause;
     // Never awaited: down() sits on the frame path, and pcUp can take up to its own timeout.
     void Promise.resolve()
       .then(() => (opts.pcUp ? opts.pcUp() : false))
       .catch(() => false)
       .then((guardOn) => {
-        guardAsking = false;
-        if (state !== "down" || downSince !== since || outageSaid) return;
+        if (guardAsking === ask) guardAsking = 0;
+        if (state !== "down" || pause !== since || outageSaid) return;
         if (guardOn) {
           guardOffSince = 0;
           if (now() - downSince > guardHardMax) {
@@ -174,8 +179,9 @@ export function createVisionRelay(opts: RelayOptions): VisionRelay {
     if (state === "down") return;
     state = "down";
     downSince = now();
+    pause++;
     guardAskedAt = 0;
-    guardAsking = false;
+    guardAsking = 0;
     guardOffSince = 0;
     guardLongLogged = false;
     log(
@@ -188,13 +194,13 @@ export function createVisionRelay(opts: RelayOptions): VisionRelay {
       say(PAUSED_ALERT);
       return;
     }
-    const since = downSince;
+    const since = pause;
     const pcUp = opts.pcUp;
     void Promise.resolve()
       .then(() => pcUp())
       .catch(() => false)
       .then((pc) => {
-        if (state !== "down" || downSince !== since) return;
+        if (state !== "down" || pause !== since) return;
         if (pc) {
           log("info", "PC is up: the pause is its render guard (expected)");
           say(GUARD_ALERT);

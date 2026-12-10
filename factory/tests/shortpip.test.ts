@@ -37,8 +37,11 @@ import {
   yieldingSpans,
   overlaySpans,
   settleMentions,
+  shelfStepsBack,
   shortLayout,
+  type Span,
 } from "../src/render/cleanframe.ts";
+import { SHELF_TOP } from "../src/render/layout.ts";
 import { buildSegments, type SegmentInput } from "../src/render/timeline.ts";
 import {
   mentionKinds,
@@ -707,6 +710,112 @@ test("a Short's card is never removed for a group: the one-at-a-time rule cuts i
     }).replaced.size,
     1,
   );
+});
+
+test("the full chrome's shelf runs under every frame, and a group, an inset or a people row still shows above it", () => {
+  const inputs: SegmentInput[] = [
+    { kind: "hook", text: "Can you play GTA 6 without buying a console?" },
+    {
+      kind: "beat",
+      text: "Xbox Cloud Gaming now streams GTA 6 to Samsung TVs from twenty twenty-one onward, and your Xbox copy works there. The catch is time.",
+      visual: { kind: "specs", primary: "What you need", secondary: "TV: Samsung, 2021+" },
+    },
+    { kind: "loop", text: "Now your Wi-Fi does the console's job." },
+  ];
+  const words = inputs
+    .flatMap((s) => s.text.split(/\s+/))
+    .map((w, i) => ({ text: w, start: i * 0.36, end: i * 0.36 + 0.3 }));
+  const seconds = words.at(-1)!.end + 1;
+  const segments = buildSegments(inputs, words, seconds);
+  const totalFrames = Math.round(seconds * 30);
+  // As the planner writes it (the proof Short of 9 Dec 2026): one shelf device per segment, end to end, so in the full
+  // chrome some shelf device is up on every frame of the video.
+  const starts = segments.map((sg, i) => (i === 0 ? 0 : Math.round(sg.start * 30)));
+  const shelf = segments.map((_, i) => ({
+    segment: i,
+    device: i % 2 ? "gamecard" : "source",
+    from: starts[i]!,
+    to: i === segments.length - 1 ? totalFrames : starts[i + 1]!,
+    data: {},
+  }));
+  const plan = { fps: 30, totalFrames, shelf, craft: undefined } as unknown as Parameters<typeof overlaySpans>[0]["plan"];
+  const at = words.find((w) => w.text === "Samsung")!.start;
+  const group: MentionInset = {
+    kind: "hardware",
+    key: "hardware:samsungtv",
+    at,
+    label: "Samsung Smart TV",
+    pictures: asset("samsungtv").pictures.map((p) => ({ ...p, src: p.file })),
+  };
+  const from = Math.round(at * 30);
+  const layout = shortLayout(segments, 30, totalFrames, 30);
+  const spans = overlaySpans({
+    segments,
+    words,
+    plan,
+    layout,
+    stamps: [],
+    sting: false,
+    mentions: [slot(group, from, from + 84, "mention0")],
+  });
+  assert.ok(spans.filter((x) => x.kind === "shelf").reduce((n, x) => n + x.to - x.from, 0) >= totalFrames);
+  // The full chrome: the group keeps its word and its 2 s over the shelf (the shelf has a band of its own, y 900-1180;
+  // the group, an inset and a people row sit in the hero band above it).
+  const yielded = yieldingSpans(spans, ["people", "tracklist", "mention"]);
+  const pip = yielded.find((x) => x.key === "mention0");
+  assert.ok(pip, "the group is drawn in the full chrome: " + JSON.stringify(yielded));
+  assert.equal(pip!.from, from);
+  assert.ok(pip!.to - pip!.from >= PIP_MIN_FRAMES);
+  // It still gives way to everything else drawn in the hero band (the hook, the cut card).
+  for (const o of spans.filter((x) => x.kind !== "mention" && x.kind !== "shelf"))
+    assert.ok(pip!.to <= o.from || pip!.from >= o.to, `mention0 covers ${o.key}`);
+  // A people row over the same shelf shows too.
+  const row = yieldingSpans(
+    [...spans.filter((x) => x.kind !== "mention"), { key: "people0", kind: "people", from, to: from + 84 }],
+    ["people", "tracklist", "mention"],
+  );
+  assert.ok(row.some((x) => x.key === "people0" && x.from === from));
+});
+
+test("in the full chrome the shelf steps back under every inset, group, people row and tracklist card (they reach its band)", () => {
+  // The shelf's top rule sits at SHELF_TOP - 14 (y 910). A Short's group stays above it at its largest (three pictures at
+  // 1.3x); the rest reach it (a tracklist card's third row sits at y 920-945, entry slides and shadows spill past the
+  // box), so the shelf is not drawn while any of them is up.
+  const rule = SHELF_TOP - 14;
+  assert.equal(rule, 910);
+  const three = [
+    { role: "photo" as const, aspect: 16 / 9 },
+    { role: "logo" as const, aspect: 4 },
+    { role: "box" as const, aspect: 0.75 },
+  ];
+  for (const anchor of ["left", "right"] as const) {
+    const r = shortPipRect(three, anchor);
+    assert.ok(r.y + r.h <= rule, `a three-picture group ends at y ${r.y + r.h}`);
+  }
+  const total = 900;
+  const shelf: Span[] = [0, 300, 600].map((a, i) => ({ key: `shelf${i}`, kind: "shelf", from: a, to: Math.min(total, a + 300) }));
+  // One of each: a game capsule with its name strip, an in-world photo, a hardware group, a people row, the tracklist
+  // (three rows, a title not reported on one), each on its own word.
+  const insets: Span[] = [
+    { key: "mention0", kind: "mention", from: 100, to: 184 }, // game:red_dead_redemption_2
+    { key: "mention1", kind: "mention", from: 220, to: 304 }, // inworld:vice_city_radio
+    { key: "mention2", kind: "mention", from: 340, to: 424 }, // hardware:samsungtv (1.3x)
+    { key: "people0", kind: "people", from: 460, to: 560 },
+    { key: "tracklist", kind: "tracklist", from: 600, to: 760 },
+  ];
+  const spans: Span[] = [{ key: "hook", kind: "hook", from: 0, to: 90 }, ...shelf, ...insets];
+  const kept = yieldingSpans(spans, ["people", "tracklist", "mention"]);
+  assert.deepEqual(
+    kept.map((k) => `${k.key}:${k.from}-${k.to}`),
+    insets.map((k) => `${k.key}:${k.from}-${k.to}`),
+    "each keeps its frames over the shelf",
+  );
+  for (const k of kept)
+    for (let f = k.from - 4; f < k.to + 4; f++) assert.ok(shelfStepsBack(kept, f), `the shelf shows under ${k.key} at ${f}`);
+  // Elsewhere the shelf draws as planned.
+  for (const f of [50, 95, 200, 440, 580, 780]) assert.equal(shelfStepsBack(kept, f), false, `frame ${f}`);
+  // Only these kinds: a card or a stamp keeps its own rules.
+  assert.equal(shelfStepsBack([{ key: "card1", kind: "card", from: 0, to: 100 }], 50), false);
 });
 
 test("a name that redirects to a section of another article is never looked up further (PlayStation Plus is part of PlayStation Network)", async () => {

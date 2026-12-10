@@ -754,9 +754,6 @@ export function insetFrame(layout: MentionLayout): InsetFrame {
     : { right: 1824, top: 120, scale: 1.18 };
 }
 
-/** The tallest an inset block grows (px, before scale): its bottom stays above the Short's rail and captions. */
-export const INSET_MAX_HEIGHT = 620;
-
 // ---- Picture-in-picture geometry (both layouts) -------------------------------------------------------------------
 
 /** What the group geometry reads of a picture (any picture passes). */

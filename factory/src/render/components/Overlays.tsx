@@ -31,6 +31,7 @@ import {
   ruleThenContent,
 } from "../motion.ts";
 import { DISPLAY, BODY } from "./fonts.ts";
+import { LOGO_BUG } from "../logokeepout.ts";
 import { Timeline } from "./cards/Timeline.tsx";
 import { PriceTag } from "./cards/PriceTag.tsx";
 import { Platforms, Versus, Specs, Milestones, BuyPass } from "./cards/InfoCards.tsx";
@@ -99,13 +100,13 @@ export const TopBar: React.FC<{
       <div
         style={{
           position: "absolute",
-          top: SAFE.top,
-          left: SAFE.left,
+          top: LOGO_BUG.short.top,
+          left: LOGO_BUG.short.left,
           right: 1080 - SAFE.right,
-          height: 72,
+          height: LOGO_BUG.short.row,
           display: "flex",
           alignItems: "center",
-          gap: 18,
+          gap: LOGO_BUG.short.gap,
           transform: `translateY(${interpolate(rowIn, [0, 1], [-18, 0])}px)`,
           opacity: Math.min(1, rowIn + 0.6),
         }}
@@ -113,13 +114,17 @@ export const TopBar: React.FC<{
         {logoSrc ? (
           <Img
             src={logoSrc}
-            style={{ width: 64, height: 64, borderRadius: 16 }}
+            style={{
+              width: LOGO_BUG.short.mark,
+              height: LOGO_BUG.short.mark,
+              borderRadius: LOGO_BUG.short.radius,
+            }}
           />
         ) : null}
         <div
           style={{
             fontFamily: DISPLAY,
-            fontSize: TYPE.brand,
+            fontSize: LOGO_BUG.short.font,
             color: COLOUR.paper,
             letterSpacing: 2,
             lineHeight: 1,

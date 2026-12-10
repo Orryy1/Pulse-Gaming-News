@@ -17307,7 +17307,7 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
   });
   // ...and nothing in the first 7 s is what YouTube limits ads on; a failing later shot gives way to a picture that passes.
   if (opening) {
-    const seconds = await checkFirstSeconds(dir, plan, assets, { openingChecked: opening.clip });
+    const seconds = await checkFirstSeconds(dir, plan, assets, { openingChecked: opening.clip, segments });
     opening.seconds = seconds;
     await logEvent(s.db, ep.id, "opening_footage", { ...opening, seconds });
     const bad = seconds.replaced.filter((r) => !r.with);

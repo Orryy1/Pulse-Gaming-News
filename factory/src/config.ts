@@ -673,6 +673,11 @@ export interface Config {
    */
   creditScrub: boolean;
   /**
+   * DESC_SOURCES_SCRUB (default on): before a Short's fact check, the description's "Sources:" line keeps only names among
+   * the story's own sources (a publisher named only in background notes dropped two Why Shorts, 4 and 9 Dec 2026).
+   */
+  descSourcesScrub: boolean;
+  /**
    * The 11 Nov research upgrades (src/strandframe.ts, src/whydied.ts, src/reviewer.ts, src/stance.ts), each off by default:
    * STRAND_FRAMES: one title shape and one thumbnail layout per long strand, 0 to 4 thumbnail words;
    * SHORT_TITLE_GAME_FIRST: a Short's title names the game first, then the why or how (applied before upload);
@@ -2451,6 +2456,7 @@ export function loadConfig(): Config {
     qaFlattenDepth: bool("QA_FLATTEN_DEPTH", true),
     shotMisfitPerson: bool("SHOT_MISFIT_PERSON", true),
     creditScrub: bool("CREDIT_SCRUB", true),
+    descSourcesScrub: bool("DESC_SOURCES_SCRUB", true),
     strandFrames: bool("STRAND_FRAMES", false),
     shortTitleGameFirst: bool("SHORT_TITLE_GAME_FIRST", false),
     longChapterCadence: bool("LONG_CHAPTER_CADENCE", false),

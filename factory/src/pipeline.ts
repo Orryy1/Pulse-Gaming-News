@@ -698,7 +698,7 @@ import {
 } from "./editorial/spoilers.ts";
 import { ccCredit } from "./render/cleanframe.ts";
 import { offendingMedia, dropOffending, rebindMisfitsToPeople, rememberUnsafe, flattenDepthFaults } from "./qa/retry.ts";
-import { CREDIT_RULE, givenSources, scrubScriptCredits } from "./editorial/credits.ts";
+import { CREDIT_RULE, givenSources, scrubScriptCredits, scrubScriptSourceLine, sourceLineGiven } from "./editorial/credits.ts";
 import { shortSampleTimes, framesNamed, stampFrameNotes } from "./qa/vision.ts";
 import {
   checkFrame,
@@ -9639,20 +9639,30 @@ async function stepScript(s: Services, ep: Episode): Promise<void> {
         ...(newsVault
           ? { settle: (sc: Script, blockers: string[]) => newsVault.settle(sc, blockers, ep.id, "room") }
           : {}),
-        ...(s.cfg.creditScrub
+        ...(s.cfg.creditScrub || s.cfg.descSourcesScrub
           ? {
-              scrub: (sc: Script) =>
-                scrubScriptCredits(
-                  sc,
-                  givenSources({
-                    outlets: [
-                      ...cluster.items.map((i) => i.source),
-                      ...articles.map((a) => a.via),
-                      storeData ? "Steam" : undefined,
-                    ],
-                    vault: newsVault?.brief,
-                  }),
-                ).script,
+              scrub: (sc: Script) => {
+                const credited = s.cfg.creditScrub
+                  ? scrubScriptCredits(
+                      sc,
+                      givenSources({
+                        outlets: [
+                          ...cluster.items.map((i) => i.source),
+                          ...articles.map((a) => a.via),
+                          storeData ? "Steam" : undefined,
+                        ],
+                        vault: newsVault?.brief,
+                      }),
+                    ).script
+                  : sc;
+                // DESC_SOURCES_SCRUB: the room's description goes to its fact check with the same source line rule.
+                return s.cfg.descSourcesScrub
+                  ? scrubScriptSourceLine(
+                      credited,
+                      sourceLineGiven({ items: cluster.items, articles, steam: !!storeData, vaultBrief: newsVault?.brief }),
+                    ).script
+                  : credited;
+              },
             }
           : {}),
       },
@@ -9777,6 +9787,18 @@ async function stepScript(s: Services, ep: Episode): Promise<void> {
       if (scrubbed.removed.length) {
         script = scrubbed.script;
         await logEvent(s.db, ep.id, "credits_scrubbed", { attempt, removed: scrubbed.removed });
+      }
+    }
+    // DESC_SOURCES_SCRUB (src/editorial/credits.ts scrubSourceLine): the description's "Sources:" line keeps only the
+    // story's own sources and the Fact Vault's tagged outlets; a name from the background notes alone failed the check.
+    if (s.cfg.descSourcesScrub && script.youtube?.description) {
+      const line = scrubScriptSourceLine(
+        script,
+        sourceLineGiven({ items: cluster.items, articles, steam: !!storeData, vaultBrief: newsVault?.brief }),
+      );
+      if (line.removed.length) {
+        script = line.script;
+        await logEvent(s.db, ep.id, "source_line_scrubbed", { attempt, removed: line.removed });
       }
     }
     // SCRIPT_DESK: the writer's own answer said whether the story can carry a Short. Under "fix" a killed story takes the

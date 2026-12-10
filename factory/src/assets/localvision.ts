@@ -282,19 +282,49 @@ export const visionModelProblem = createModelCheck({
  * but {"guard": true} counts as false, so the pause is treated as an outage, as before.
  */
 async function pcGuardOn(): Promise<boolean> {
+  let host: string;
   try {
-    const host = new URL(LOCAL_VISION_URL).hostname;
-    if (host === "127.0.0.1" || host === "localhost") return false;
-    const res = await fetch(`http://${host}:8793/vision-guard`, { signal: AbortSignal.timeout(3000) });
-    if (!res.ok) {
-      await res.body?.cancel();
-      return false;
-    }
-    const body = (await res.json().catch(() => null)) as { guard?: unknown } | null;
-    return body?.guard === true;
+    host = new URL(LOCAL_VISION_URL).hostname;
   } catch {
     return false;
   }
+  if (host === "127.0.0.1" || host === "localhost") return false;
+  return askPcGuard((url) => fetch(url, { signal: AbortSignal.timeout(3000) }), `http://${host}:8793/vision-guard`);
+}
+
+/**
+ * One reading of the PC's /vision-guard: true only for {"guard": true}. No answer at all (a timeout, a refused
+ * connection, a 5xx) is asked once more after retryMs first, and so is a 404: gamelibserve answers 404 when the
+ * guard file cannot be read, which can happen for a moment while lan_relay swaps it in. 10 Dec 2026, 18:12: with the
+ * PC loaded by GPU jobs a single missed answer was told as "the relay is down" while the guard was on. Why the last
+ * try said no is logged, so the next false alarm can be traced.
+ */
+export async function askPcGuard(
+  get: (url: string) => Promise<Response>,
+  url: string,
+  retryMs = 2_000,
+): Promise<boolean> {
+  let why = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) await new Promise((r) => setTimeout(r, retryMs));
+    try {
+      const res = await get(url);
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        why = `answered ${res.status}`;
+        if (res.status >= 500 || res.status === 404) continue;
+        break;
+      }
+      const body = (await res.json().catch(() => null)) as { guard?: unknown; stale?: unknown; at?: unknown } | null;
+      if (body?.guard === true) return true;
+      log("info", "PC vision guard reads off", { stale: body?.stale, at: body?.at });
+      return false;
+    } catch (err) {
+      why = errorMessage(err);
+    }
+  }
+  log("info", "PC vision guard: no usable answer", { why });
+  return false;
 }
 
 /** The relay answers with the expected model in its list: no model run. A missing model is the relay down. */

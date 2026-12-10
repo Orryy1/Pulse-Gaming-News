@@ -117,6 +117,7 @@ export function testConfig(
     gameDayCap: [],
     deployWaitLongMaxMinutes: 240,
     creditScrub: true,
+    descSourcesScrub: true,
     strandFrames: false,
     shortTitleGameFirst: false,
     longChapterCadence: false,

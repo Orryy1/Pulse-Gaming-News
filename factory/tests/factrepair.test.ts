@@ -614,3 +614,24 @@ test("a refusal before a decimal figure still refuses the offer (second review)"
     assert.ok(!r.repairs.some((x) => x.kind === "rounding"), problem);
   }
 });
+
+test("a figure quoted only to reject it is no offer; only 'X' or 'about Y' side by side is (third review)", () => {
+  const hedged = (problem: string) =>
+    repairBlockers([HOOK, "Fine so far. It is $29.60 now.", PAD], [fc("It is thirty dollars now.", problem)], speak).repairs.filter(
+      (r) => r.kind === "rounding",
+    ).length;
+  for (const problem of [
+    '"$29.60" is wrong. Say "about thirty dollars".',
+    'The line says "$29.60", which the data does not hold. Say "about thirty dollars".',
+    'The script writes "$29.60" but the data gives 29.99. Say "about thirty dollars".',
+  ])
+    assert.equal(hedged(problem), 0, problem);
+  // The side-by-side offer, either way round.
+  const low = (problem: string) =>
+    repairBlockers([HOOK, "Fine so far. The low was $2.99.", PAD], [fc("The low was three dollars.", problem)], speak).repairs.filter(
+      (r) => r.kind === "rounding",
+    ).length;
+  assert.equal(low("The supplied historical low is $2.99 across stores. Say '$2.99' or 'about three dollars'; the exact historical price is not shown on screen."), 1);
+  assert.equal(low('The low is $2.99. Say "about three dollars", or "$2.99".'), 1);
+  assert.equal(low("The low is $2.99. Say 'about three dollars'."), 0);
+});

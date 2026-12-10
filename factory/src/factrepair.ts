@@ -79,10 +79,21 @@ const OFFER_REFUSED = /\b(?:not|never|avoid|instead\s+of|rather\s+than)\b|n't\b/
 const offerRefused = (problem: string, at = 0) =>
   OFFER_REFUSED.test(problem.slice(0, at).split(/[;:!?]|\.(?!\d)/).pop() ?? "");
 
-/** A figure the problem gives in quotes as the wording to use ("Say '$2.99' or ..."), not turned down. */
-const QUOTED_FIGURE = new RegExp(`["'“‘]\\s*((?:${FIGURE.source}))\\s*[.,;]?["'”’]`, "gi");
+/**
+ * A figure offered in quotes as the plain alternative right beside the hedge: "Say '$2.99' or 'about three dollars'",
+ * or "'about three dollars' or '$2.99'". A figure quoted anywhere else ("'$29.60' is wrong", "the line says '$29.60'")
+ * is the checker naming what it rejects, never an offer (10 Dec review).
+ */
+const HEDGE_WORD = "(?:about|around|roughly|approximately)";
+const QUOTED_FIG = `["'“‘]\\s*((?:${FIGURE.source}))\\s*[.,;]?["'”’]`;
+const OR = String.raw`\s*,?\s*or\s+`;
+const FIGURE_OR_HEDGE = new RegExp(`${QUOTED_FIG}${OR}["'“‘]${HEDGE_WORD}\\b`, "gi");
+const HEDGE_OR_FIGURE = new RegExp(
+  `["'“‘]${HEDGE_WORD}\\s+[^"'“”‘’]+?\\s*[.,;]?["'”’]${OR}${QUOTED_FIG}`,
+  "gi",
+);
 function quotedFigures(problem: string): string[] {
-  return [...problem.matchAll(QUOTED_FIGURE)]
+  return [...problem.matchAll(FIGURE_OR_HEDGE), ...problem.matchAll(HEDGE_OR_FIGURE)]
     .filter((m) => !offerRefused(problem, m.index))
     .map((m) => m[1]!.trim());
 }

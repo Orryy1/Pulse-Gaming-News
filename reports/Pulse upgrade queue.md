@@ -14,6 +14,16 @@ Merged 9fb17cfb1. Switch on only after a before and after render of a thin chapt
 
 Judge 11 Dec (improvement log). Still open: games with no Steam trailers (Half-Life, Blue Shift) still get stills only; YouTube search 429s and paused signed-in fetching also starve long chapters. Mention insets, game library and web game data still use the lookup without retries.
 
+## Weekly ranking, 10 Dec (weekly cycle)
+
+Nothing started: the guardrail tripped again on output (see Pulse experiments.md). Scout: C:/Claude/analytics/pulse/frontier/weekly-scout-2026-12-10.md (public counts picked by views, so leads only). Ranked by expected effect on subscribers and watch hours, evidence and size:
+
+1. **Output first.** 13 Shorts in 7 days against 22; every core drop this month traced to output. Keep Claude signed in on the PC (owner inbox 45b) and finish the long-video supply fix (top of this queue) so longs stop dying on empty slate. Biggest single lever for watch hours.
+2. **Subscriber conversion at the end of the Short** (truthful next-part line, item 9 of the plan; follow-up to our own hit as the "next part"). e3 showed story picks alone do not move subscribers (0.25 per 1,000). Scout: a fast grower made follow-ups to its own hit (1.25M, 639k, 135k). First to start when the guardrail clears; split by episode, pass +0.2 subscribers per 1,000, 20 a side.
+3. **Event-night speed for non-GTA reveals** (The Game Awards, 11 Dec 00:30 UK; Witcher 4, Resident Evil, Spyro teased). Not an experiment this week: the breaking lane covers it under current caps. Read the results on 17 Dec against the 28-day non-GTA news median.
+4. **Verdict titles on company news** (scout: 320k to 360k on a big channel against 49k to 75k for opinion titles). Split by episode, 12 a side, 72-hour views +30%, hold no more than 3 points lower.
+5. Carried from 3 Dec: single-fact long videos (watch hours), one-incident stories off GTA (item 68, after e6 on 24 Dec), the writer floor (item 69), buy/wait/skip on a live price.
+
 ## Weekly ranking, 3 Dec (weekly cycle)
 
 Nothing started: the guardrail tripped (see Pulse experiments.md). Scout evidence is public counts picked by views, so treat it as leads.

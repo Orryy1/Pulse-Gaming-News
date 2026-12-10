@@ -373,6 +373,27 @@ The YouTube title is the question or a claim with a named company or game and a 
 }
 
 /**
+ * A Why Short's brief for the writers' room (SCRIPT_ROOM, src/editorial/room.ts): the question, the answer its sources give
+ * with the lines that give it (or the editor's guess to test when WHY_ANSWER_CHECK did not run) and the reason rule, with
+ * none of the normal writer's hook and beat structure, which the room's own drafts replace. Its pack, drafts, edits and
+ * voice pass all read it, so a Why the room writes follows the same evidence as one the normal writer writes.
+ */
+export function whyRoomBrief(question: string, angle: string, evidence: readonly string[] = []): string {
+  const answer = evidence.length
+    ? `The answer the sources give: ${angle}
+Where they say it, word for word:
+${evidence.map((e) => `- "${e}"`).join("\n")}
+Build the answer on these lines.`
+    : `Likely answer to test against the sources: ${angle}`;
+  return `WHY SHORT: this Short is not breaking news. It answers one question about a game from its sources (background notes on the game and the originals they cite). Credit the original outlet or studio, never Wikipedia.
+Question: ${question}
+${answer}
+${WHY_REASON_RULE}
+Every angle and every draft answers this question. The lines quoted above are the sources' own words, so they count as facts.
+If the sources do not support an answer, say what is known and what is not, never guess.`;
+}
+
+/**
  * The fact check's commonest refusal of a Why (10 Dec 2026): a reason the writer joined on itself. Red Dead Redemption's
  * 14 years to PC were blamed on 2010 layoffs a headline mentioned, and Village was made "less scary so more of you
  * would see it through to the end" where the producer only spoke of "a wider audience".

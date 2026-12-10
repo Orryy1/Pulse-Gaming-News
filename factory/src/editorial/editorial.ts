@@ -5,7 +5,7 @@ import { replyBrief } from "../commentreply.ts";
 import { lateAngleNote } from "../bigstories.ts";
 import { airsAtNote, releaseDateNote } from "../launchprep.ts";
 import { pulseCheckRule, PULSE_CHECK_ASK } from "./newssegment.ts";
-import { whyBrief, whySerialBrief } from "./why.ts";
+import { whyBrief, whyRoomBrief, whySerialBrief } from "./why.ts";
 import { gtaFileBrief } from "../gtafile.ts";
 import { callbackBrief } from "../callbacks.ts";
 import {
@@ -404,7 +404,9 @@ async function layoutScript(
     ? "\nThis story is NOT confirmed by an official source or two independent outlets. Set is_rumour true; the narration already labels it, and the on-screen text and title must say it is a report too."
     : "";
   const system = layoutPrompt(opts.length);
-  const base = `Sources:\n${sourcesBlock(articles, cluster)}${storeBlock(opts.storeData)}${opts.vault ? `\n\n${opts.vault}` : ""}${rules}${launchNotes(cluster)}`;
+  // A Why Short's question, answer and reason rule: the repair rewrites the very sentences the fact check blocked.
+  const why = cluster.why ? `\n\n${whyRoomBrief(cluster.why.question, cluster.why.angle, cluster.why.evidence)}` : "";
+  const base = `Sources:\n${sourcesBlock(articles, cluster)}${storeBlock(opts.storeData)}${opts.vault ? `\n\n${opts.vault}` : ""}${rules}${launchNotes(cluster)}${why}`;
   if (opts.layout.repair) {
     if (!opts.draft || !opts.feedback?.length)
       throw new Error("a room repair needs the laid-out draft and its problems");

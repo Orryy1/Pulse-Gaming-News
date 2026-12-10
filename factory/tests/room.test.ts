@@ -2439,3 +2439,58 @@ test("a cleared pick that opens on a verdict gets the edit on its first sentence
     /The edited version states a verdict/,
   );
 });
+
+// ---------------------------------------------------------------- a Why Short in the room (10 Dec 2026)
+
+test("a Why Short in the room: its pack, drafts, edits and voice pass all read the checked answer, its lines and the reason rule", async () => {
+  const { whyRoomBrief, WHY_REASON_RULE } = await import("../src/editorial/why.ts");
+  const { editRoom } = await import("../src/editorial/room.ts");
+  const line = "Bethesda said the extra months would go on the expansion's new planets.";
+  const brief = whyRoomBrief("Why did Starfield's second expansion slip?", "Bethesda wanted time for new planets.", [line]);
+  assert.match(brief, /^WHY SHORT/);
+  assert.ok(brief.includes(`- "${line}"`) && brief.includes(WHY_REASON_RULE));
+  assert.doesNotMatch(brief, /hook:|beats:|loop_line/, "none of the normal writer's structure");
+  assert.match(whyRoomBrief("Why?", "A guess."), /Likely answer to test against the sources: A guess\./);
+
+  const seen: Seen[] = [];
+  const out = await roomWriteStep(input(fakeLlm(roomQueues(), seen), { brief }), deps(), ["friend_pass"]);
+  assert.ok(out.script);
+  for (const site of [ROOM_PACK_SITE, ROOM_WRITE_SITE, ROOM_VOICE_SITE]) {
+    const call = seen.find((r) => r.site === site);
+    assert.ok(call, site);
+    assert.ok(call!.content.includes(line), `${site} reads the lines that give the answer`);
+    assert.ok(call!.content.includes(WHY_REASON_RULE), `${site} reads the reason rule`);
+  }
+  const edits: Seen[] = [];
+  await editRoom(
+    { structured: async (req: Seen) => (edits.push(req), { edits: [] }) } as unknown as Llm,
+    { draft: { title: "t", narration: NARRATION }, problems: ["x"], pack: pack(), words: WORDS, brief },
+  ).catch(() => undefined);
+  assert.ok(edits[0]?.content.includes(WHY_REASON_RULE), "the edit reads it too");
+
+  // The pack reads it as a brief, never as a source; every draft answers the question.
+  const packCall = seen.find((r) => r.site === ROOM_PACK_SITE)!;
+  assert.match(packCall.content, /<brief note="Not a source[^"]*">\nWHY SHORT/);
+  assert.match(brief, /Every angle and every draft answers this question/);
+  // The layout and the repair (which rewrites the sentences the fact check blocked) read it too.
+  const whyCluster = { ...(cluster as object), why: { question: "Why did Starfield's second expansion slip?", angle: "Bethesda wanted time for new planets.", evidence: [line] } } as never;
+  const laid: Seen[] = [];
+  await writeScript(fakeLlm({ "room.layout": [laidOut()] }, laid), whyCluster, articles, {
+    mustLabelRumour: false,
+    layout: { title: "t", narration: NARRATION },
+  });
+  assert.ok(laid[0]!.content.includes(WHY_REASON_RULE) && laid[0]!.content.includes(line), "the layout");
+  const fixed: Seen[] = [];
+  await writeScript(
+    { structured: async (req: Seen) => (fixed.push(req), { edits: [] }) } as unknown as Llm,
+    whyCluster,
+    articles,
+    { mustLabelRumour: false, draft: laidOut(), feedback: ["x"], layout: { title: "t", narration: NARRATION, repair: true } },
+  ).catch(() => undefined);
+  assert.ok(fixed[0]?.content.includes(WHY_REASON_RULE), "the repair");
+
+  // A news Short's room reads no Why brief.
+  const plain: Seen[] = [];
+  await roomWriteStep(input(fakeLlm(roomQueues(), plain)), deps(), ["friend_pass"]);
+  assert.ok(plain.every((r) => !r.content.includes("WHY SHORT")));
+});

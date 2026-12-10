@@ -29,6 +29,7 @@ import { firstComment, shortComment, strictShortComment } from "./social/firstco
 import { pollBlock, readPoll } from "./social/poll.ts";
 import {
   notesWithoutOriginals,
+  whyRoomBrief,
   readWhyAnswer,
   readWhySource,
   selectWhyTopic,
@@ -9727,6 +9728,8 @@ async function stepScript(s: Services, ep: Episode): Promise<void> {
   // SCRIPT_ROOM's inputs: the story's sources, the vault and the length lane, as the normal writer has them.
   const roomInput = (): RoomStepInput => ({
     ...(leadSources.length ? { leadPrimaries: leadSources } : {}),
+    // A Why Short's question, checked answer, its lines and the reason rule, as the normal writer has them.
+    ...(cluster.why ? { brief: whyRoomBrief(cluster.why.question, cluster.why.angle, cluster.why.evidence) } : {}),
     recent: roomRecent,
     llm: s.llm,
     cfg: s.cfg,

@@ -116,6 +116,8 @@ interface Fakes {
   /** WHY_ANSWER_CHECK's reads, in order (an unanswered one once they run out), and what each was shown. */
   whyAnswers?: WhyAnswer[];
   whyAnswerPrompts?: string[];
+  /** Calls the fake has no answer for (a room step, say), by site, with what they were shown. */
+  unexpected?: Array<{ site: string; content: string }>;
   /** What the Short's writer and its fact check were shown, call by call. */
   writerPrompts?: string[];
   checkPrompts?: string[];
@@ -161,9 +163,11 @@ function fakeLlm(f: Fakes): Llm {
     async structured<S extends z.ZodType>({
       schema,
       content,
+      site,
     }: {
       schema: S;
       content?: string;
+      site?: string;
     }) {
       if (schema === (WhyTopicSchema as unknown)) {
         (f.whyPrompts ??= []).push(String(content ?? ""));
@@ -264,6 +268,7 @@ function fakeLlm(f: Fakes): Llm {
           pinned_comment:
             "Nuestra lectura: todavía no es una alarma. ¿Esperas o pasas?",
         } as z.infer<S>;
+      (f.unexpected ??= []).push({ site: site ?? "", content: String(content ?? "") });
       throw new Error("unexpected schema");
     },
   } as Llm;
@@ -4203,5 +4208,22 @@ test("FACT_REPAIR: a news or Why Short whose rewrite still has one unsupported s
   const still = await setup({}, { script, factChecks: [fail, { ...fail }, { ...fail, issues: [{ quote: "this morning", problem: "no time given", severity: "blocker" }] }] });
   await tick(still.s);
   assert.ok((await listEpisodes(still.db)).some((e) => e.status === "rejected"), "nothing the checker disputes goes out");
+  await db.close();
+});
+
+test("SCRIPT_ROOM=on: a Why Short the room writes gets its checked answer, the lines and the reason rule, as the normal writer does", async () => {
+  const { db, f, s, setClock } = await setup({ ...WHY_EVERY_DAY, whyAnswerCheck: true, scriptRoom: "on", scriptRoomShare: 1 });
+  setClock(new Date("2026-11-03T10:30:00Z"));
+  f.whyTopics = [whyTopic("Starfield", "Why did Starfield's second expansion slip?")];
+  f.whyAnswers = [{ answered: true, answer: "Bethesda moved it to early 2027.", evidence: [STARFIELD_LINE] }];
+  const id = await maybeSelectWhy(s);
+  assert.ok(id);
+  await advance(s, (await getEpisode(db, id!))!);
+  // The fake has no room answers, so the pack call is the room's first and last; what it read is what matters.
+  const pack = f.unexpected?.find((c) => c.site === "room.pack");
+  assert.ok(pack, JSON.stringify(f.unexpected?.map((c) => c.site)));
+  assert.match(pack!.content, /The answer the sources give: Bethesda moved it to early 2027\./);
+  assert.ok(pack!.content.includes(`- "${STARFIELD_LINE}"`));
+  assert.match(pack!.content, /never say why a company or a person did something unless a source says why/);
   await db.close();
 });

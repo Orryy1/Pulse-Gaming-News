@@ -419,6 +419,8 @@ Use only the sources and long-established public knowledge. Leave a field empty 
 export interface PackInput {
   cluster: Pick<StoryCluster, "headline" | "items" | "gameHint">;
   articles: ArticleText[];
+  /** The lane's brief: a Why Short's question, its checked answer with the lines that give it, and the reason rule. */
+  brief?: string;
   /** The Pulse Fact Vault's note for the story's games (FACT_VAULT). */
   vault?: string;
   /** Live store numbers (Steam), a verified source. */
@@ -447,7 +449,7 @@ export function packContent(o: PackInput): string {
   const community = o.community?.length
     ? `\n\n<community>\n${o.community.map((c) => `- ${c}`).join("\n")}\n</community>`
     : "";
-  return `STORY: ${o.cluster.headline}${o.cluster.gameHint ? ` (game: ${o.cluster.gameHint})` : ""}\n\nSources:\n${sources}${primaries ? `\n${primaries}` : ""}${o.storeData ? `\n<source outlet="Steam store (live data)">\n${o.storeData}\n</source>` : ""}${o.vault ? `\n\n${o.vault}` : ""}${community}`;
+  return `STORY: ${o.cluster.headline}${o.cluster.gameHint ? ` (game: ${o.cluster.gameHint})` : ""}\n\nSources:\n${sources}${primaries ? `\n${primaries}` : ""}${o.storeData ? `\n<source outlet="Steam store (live data)">\n${o.storeData}\n</source>` : ""}${o.vault ? `\n\n${o.vault}` : ""}${community}${o.brief ? `\n\n<brief note="Not a source: what this Short must answer. Put nothing from it in a field unless a source text above says it.">\n${o.brief}\n</brief>` : ""}`;
 }
 
 /** The texts a quote may be found in (pure): the fetched articles, the primaries and the feed's own summaries. */
@@ -879,6 +881,8 @@ export async function voiceRoom(
     pack: FactPack;
     words: { min: number; max: number };
     recent?: readonly RecentShape[];
+    /** The lane's brief (a Why Short's checked answer and reason rule): the rewrite by ear keeps to it. */
+    brief?: string;
   },
 ): Promise<RoomVoiced> {
   const variety = recentNote(o.recent);
@@ -887,7 +891,7 @@ export async function voiceRoom(
     effort: "high",
     maxTokens: ROOM.maxTokens.voice,
     system: voicePrompt(o.words),
-    content: `${packText(o.pack)}\n\nTHE EDITED SHORT\nTITLE: ${o.draft.title}\nNARRATION: ${o.draft.narration}${variety ? `\n\n${variety}` : ""}`,
+    content: `${packText(o.pack)}${o.brief ? `\n\n${o.brief}` : ""}\n\nTHE EDITED SHORT\nTITLE: ${o.draft.title}\nNARRATION: ${o.draft.narration}${variety ? `\n\n${variety}` : ""}`,
     schema: RoomVoiceSchema,
   });
 }
@@ -1639,12 +1643,14 @@ export async function editRoom(
     pack?: FactPack;
     words: { min: number; max: number };
     site?: string;
+    /** The lane's brief (a Why Short's checked answer and reason rule), read with the pack. */
+    brief?: string;
   },
 ): Promise<RoomText | undefined> {
   return reviseByEdits(llm, {
     site: o.site ?? ROOM_EDIT_SITE,
     system: writerPrompt(o.words),
-    content: o.pack ? packText(o.pack) : "",
+    content: [o.pack ? packText(o.pack) : "", o.brief ?? ""].filter(Boolean).join("\n\n"),
     schema: RoomTextSchema,
     draft: o.draft,
     problems: o.problems,

@@ -143,6 +143,18 @@ function sandbox(dir: string, recorded: "a" | "none" | "unknown") {
     path.join(live, "data", "keep.txt"),
     "the factory's own data\n",
   );
+  // As on the Mac, the live folder was written at the last deploy, well before this one. A real rsync (Linux CI) skips a
+  // file whose size and time match, and 'release A' and 'release B' are the same size, so files written this second
+  // would look unchanged and the deploy would leave release A live (CI failures 10 Dec 2026).
+  const hourAgo = new Date(Date.now() - 3_600_000);
+  const backdate = (p: string): void => {
+    for (const e of fs.readdirSync(p, { withFileTypes: true })) {
+      const q = path.join(p, e.name);
+      if (e.isDirectory()) backdate(q);
+      fs.utimesSync(q, hourAgo, hourAgo);
+    }
+  };
+  backdate(live);
   if (recorded === "a") fs.writeFileSync(path.join(live, "data", "admin", "release"), `${a}\n`);
   // A commit the repo never had.
   if (recorded === "unknown")

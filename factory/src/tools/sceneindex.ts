@@ -31,6 +31,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { FFMPEG } from "../lib/bin.ts";
+import { isYtPaused } from "../lib/ytguard.ts";
 import { leaseStrict, loadOrch, NoOrchestrator } from "../lib/orch.ts";
 import { parseOcrOutput, type OcrPage } from "../assets/ocr.ts";
 import {
@@ -521,7 +522,16 @@ async function main(): Promise<void> {
         ? index.source
         : undefined;
     if (!source) {
-      source = await pickLightSource(game, s, { recentRelease: Boolean(flag("recent")), siblings: siblingsOf(game), exclude });
+      try {
+        source = await pickLightSource(game, s, { recentRelease: Boolean(flag("recent")), siblings: siblingsOf(game), exclude });
+      } catch (err) {
+        // 10 Dec 2026: the guard held every search or the details back. Not "no-source" (the job counts that as a try and
+        // rests the game twelve hours): the turn waits.
+        if (!isYtPaused(err)) throw err;
+        const e = err as { reason?: string; until?: number };
+        console.log(`waiting youtube ${e.reason ?? "paused"} ${e.until ?? ""}`.trim());
+        return;
+      }
     }
     if (!source) {
       console.log("no-source");
@@ -537,7 +547,14 @@ async function main(): Promise<void> {
       source,
       { dataDir: s.dataDir, ytdlp: s.ytdlp, comments: num(flag("comments"), 300), ocr: Boolean(flag("ocr")) },
       { names: gameNames },
-    );
+    ).catch((err: unknown) => {
+      // The captions held back by the signed-in ration's gap: the next turn asks again (its details are cached).
+      if (!isYtPaused(err)) throw err;
+      const e = err as { reason?: string; until?: number };
+      console.log(`waiting youtube ${e.reason ?? "paused"} ${e.until ?? ""}`.trim());
+      return undefined;
+    });
+    if (!r) return;
     console.log(JSON.stringify(r.stats));
     console.log(`light ${source.videoId} ${r.stats.bytes}`);
     return;

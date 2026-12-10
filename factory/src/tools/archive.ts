@@ -22,6 +22,7 @@ import {
   judgeUploads,
 } from "../sceneindex/build.ts";
 import { buildLight, pickLightSource } from "../sceneindex/light.ts";
+import { isYtPaused } from "../lib/ytguard.ts";
 import { gameNames } from "../sceneindex/names.ts";
 import { loadSceneIndex, type SceneSource } from "../sceneindex/schema.ts";
 
@@ -110,6 +111,7 @@ async function main(): Promise<void> {
           recentRelease: g.recent,
           maxHours: 12,
         }).filter((v) => v.ok).length;
+        let held = false;
         g.pick = await chooseSource(
           g.game,
           { ytdlp, maxHours: 12 },
@@ -118,10 +120,17 @@ async function main(): Promise<void> {
             // The searches just made, not made again.
             search: async (q) => (q ? found : []),
           },
-        );
+        ).catch((err: unknown) => {
+          // The guard held the details back (10 Dec 2026): say so for this game, the rest go on.
+          if (!isYtPaused(err)) throw err;
+          held = true;
+          return undefined;
+        });
         g.seconds = Math.round((Date.now() - t0) / 1000);
         console.log(
-          `${g.rank}. ${g.game}: ${g.pick ? `${g.pick.videoId} ${g.pick.kind} ${Math.round(g.pick.duration / 60)} min ${g.pick.height}p "${g.pick.title}"` : "no clean upload"} (${g.clean} clean of ${g.candidates}, ${g.seconds} s)`,
+          held
+            ? `${g.rank}. ${g.game}: held back by the YouTube guard, ask again later (${g.candidates} found, ${g.seconds} s)`
+            : `${g.rank}. ${g.game}: ${g.pick ? `${g.pick.videoId} ${g.pick.kind} ${Math.round(g.pick.duration / 60)} min ${g.pick.height}p "${g.pick.title}"` : "no clean upload"} (${g.clean} clean of ${g.candidates}, ${g.seconds} s)`,
         );
       }
     };

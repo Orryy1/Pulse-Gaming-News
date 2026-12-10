@@ -9,8 +9,9 @@
 // Steps 3 and 4 are separate on purpose: reading and listening need only this machine, looking needs the PC's GPU.
 
 import { execFile } from "node:child_process";
-import { guardActive, guardedYt, isYtPaused, ytGuard } from "../lib/ytguard.ts";
+import { YtOwnChannelError, YtPausedError, guardActive, guardedYt, isYtPaused, ytGuard } from "../lib/ytguard.ts";
 import { signedInArgs } from "../lib/ytsignin.ts";
+import { ownChannel, touchesOwnChannel } from "../lib/ytown.ts";
 import { noteVideoDuration, viaWholeVideo } from "../lib/ytwhole.ts";
 import { promisify } from "node:util";
 import fs from "node:fs/promises";
@@ -87,8 +88,8 @@ export function fetcherCookiesFile(command: string | undefined, complete: boolea
 }
 
 /**
- * A build's yt-dlp calls (searches, candidates' details, the proxy, and the sections a build fetches when its proxy
- * was released): signed in with the download account's cookies when this build has them (s.cookiesFile, every build
+ * A build's yt-dlp calls (candidates' details, the proxy, and the sections a build fetches when its proxy was
+ * released; its searches never, see searchUploads): signed in with the download account's cookies when this build has them (s.cookiesFile, every build
  * and light turn since 26 Nov 2026; src/lib/ytsignin.ts), and then never anonymous. Since 25 Nov 2026 a signed-in call is never made
  * again anonymously, whatever its answer (its lane's pause, its budget, refused cookies): the guard has noted why, the
  * anonymous lane is the one YouTube refuses outright, and the fetcher simply tries again on a later turn.
@@ -100,9 +101,14 @@ export async function fetcherRun(
 ) {
   // The call's own arguments go with it: Pulse's own channel and videos are never fetched signed in (src/lib/ytown.ts).
   const signed = s.cookiesFile ? await signedInArgs({ ytdlpCookiesFile: s.cookiesFile }, undefined, undefined, args) : [];
-  // A build with cookies never goes anonymous (26 Nov 2026): cookies it cannot use now mean no call at all.
-  if (s.cookiesFile && !signed.length)
-    throw new Error("scene index: the download account's cookies cannot be used now; nothing is fetched anonymously");
+  // A build with cookies never goes anonymous (26 Nov 2026): cookies it cannot use now mean no call at all. It is the
+  // signed-in lane held (10 Dec 2026), so the source picker waits instead of filing the game "no clean upload". Pulse's
+  // own channel or videos are never fetched signed in either, but that is no hold: the picker moves on to the next
+  // candidate (a hold there kept a game whose top candidate was Pulse's own stream archive waiting for good).
+  if (s.cookiesFile && !signed.length) {
+    if (touchesOwnChannel(args, ownChannel())) throw new YtOwnChannelError();
+    throw new YtPausedError("cookies", undefined, "signed");
+  }
   // YT_WHOLE_VIDEO: a section comes from a kept whole copy, or one request fetches the whole video (src/lib/ytwhole.ts).
   const go = (a: string[], timeout = o.timeout) => run(s.ytdlp, a, { ...o, timeout });
   return viaWholeVideo(s.ytdlp, [...signed, ...args], { section: (a) => go(a), whole: (a, timeoutMs) => go(a, timeoutMs) });
@@ -442,10 +448,12 @@ export function launchSearch(query: string, ytdlp: string): Promise<CutsceneUplo
 async function searchUploads(
   query: string,
   ytdlp: string,
-  cookiesFile?: string,
 ): Promise<CutsceneUpload[]> {
+  // Never signed in (10 Dec 2026): the guard hands the search to the Data API. With the build's cookies a search the API
+  // could not answer went to YouTube's search page on the download account's small ration, and its cache entry was
+  // not the light turn's or the dry run's for the same words.
   const { stdout } = await fetcherRun(
-    { ytdlp, cookiesFile },
+    { ytdlp },
     [
       ...YTDLP_TEXT.args,
       "--no-warnings",
@@ -543,7 +551,12 @@ export function enoughSearched(
   return !rest.some((q) => /\b(movie|cut\s*scenes?|cinematics?)\b/i.test(q));
 }
 
-/** Searches, confirms the best few uploads' details and picks one. Undefined when nothing clean is found. */
+/**
+ * Searches, confirms the best few uploads' details and picks one. Undefined when nothing clean is found. Throws the
+ * guard's YtPausedError when it held the answer back (10 Dec 2026): every search held (the Data API's background share
+ * used, the anonymous lane retired), or the details call held (the signed-in ration) before a clean upload was
+ * confirmed. That is not "no clean upload": the caller waits and asks again, and the guard's cache keeps what was found.
+ */
 export async function chooseSource(
   game: string,
   s: Pick<BuildSettings, "ytdlp" | "maxHours" | "cookiesFile">,
@@ -568,12 +581,16 @@ export async function chooseSource(
     }
     return out;
   };
+  let answered = 0;
+  let held: unknown;
   for (const [qi, query] of queries.entries()) {
     try {
       hits.push(
-        ...(await (deps.search?.(query) ?? searchUploads(query, s.ytdlp, s.cookiesFile))),
+        ...(await (deps.search?.(query) ?? searchUploads(query, s.ytdlp))),
       );
+      answered++;
     } catch (err) {
+      if (isYtPaused(err)) held = err;
       log("warn", "scene index: source search failed", {
         game,
         error: errorMessage(err),
@@ -581,6 +598,7 @@ export async function chooseSource(
     }
     if (qi < queries.length - 1 && enoughSearched(await usableHits(), queries.slice(qi + 1), game, { ...o, maxHours: s.maxHours })) break;
   }
+  if (!answered && held) throw held;
   const pending: CutsceneUpload[] = [];
   for (const h of new Map(hits.map((x) => [x.videoId, x])).values())
     if (await usableUpload(h.videoId, s)) pending.push(h);
@@ -597,7 +615,10 @@ export async function chooseSource(
       if (item) detailed.push(item);
     } catch (err) {
       // The guard held the call back (the ration, its spacing): the next candidates would be held too.
-      if (isYtPaused(err)) break;
+      if (isYtPaused(err)) {
+        held = err;
+        break;
+      }
       log("warn", "scene index: source details failed", {
         videoId: hit.videoId,
         error: errorMessage(err),
@@ -610,6 +631,7 @@ export async function chooseSource(
     game,
     { ...o, maxHours: s.maxHours },
   );
+  if (!pick && held) throw held;
   if (!pick) return undefined;
   return {
     videoId: pick.videoId,
@@ -1292,7 +1314,16 @@ export async function buildStep(
     await saveSceneIndex(s.dataDir, index);
   }
   if (!index || (o.refreshSource && !o.pinned)) {
-    const source = await chooseSource(game, s, o, deps);
+    let source: SceneSource | undefined;
+    try {
+      source = await chooseSource(game, s, o, deps);
+    } catch (err) {
+      // The guard held the search or the details back (10 Dec 2026): not "no-source", which counts a try and rests the
+      // game twelve hours. A refresh keeps the index it has.
+      if (!isYtPaused(err)) throw err;
+      const e = err as { reason?: string; until?: number };
+      if (!index) return { did: "waiting", detail: { youtube: e.reason ?? "paused", until: e.until } };
+    }
     if (!source && !index) return { did: "no-source" };
     const better = o.complete ? moreCompleteSource : betterSource;
     if (source && (!index || better(index.source, source))) {

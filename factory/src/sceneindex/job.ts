@@ -13,6 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { errorMessage, log } from "../lib/util.ts";
+import { backgroundSearchOpen, backgroundSignedOpen, cookieTroubleNow } from "../lib/ytguard.ts";
 import type { Config } from "../config.ts";
 import type { LaunchEntry } from "../discovery/launches.ts";
 import type { CalendarEntry } from "../calendar.ts";
@@ -28,6 +29,14 @@ export interface QueuedGame {
   tries?: number;
   /** "building": more turns to come; "waiting": the vision model or a turn was not available; "no-source": no clean upload yet; "done". */
   state?: "building" | "waiting" | "no-source" | "done";
+  /** ISO: the YouTube guard held its last turn back until then (10 Dec 2026); no turn before it, no try counted. */
+  heldUntil?: string;
+  /** ISO: the last time a video asked for it again while it was still waiting for its index (newest asked goes first). */
+  askedAt?: string;
+  /** ISO: the guard has held every turn back since then (any turn that goes clears it). Never given up for it. */
+  heldSince?: string;
+  /** The owner was told it had been held back HELD_ALERT_MS (once a hold). */
+  heldWarned?: boolean;
   /** GAME_FETCH (src/sceneindex/gamefetch.ts): the launch fetcher's plan for a big release. */
   fetch?: FetchPlan;
   /**
@@ -169,7 +178,21 @@ export function parseQueue(raw: unknown): SceneQueue {
   };
 }
 
-/** The queue with a game added, once a game however it is spelt; an existing entry is left as it is. */
+/** The reason a game is queued for when a video being made is about it (src/pipeline.ts, src/sceneindex/footage.ts). */
+export const VIDEO_REASON = "a video about it";
+
+/**
+ * True for a game a video is waiting on (pure): asked for by a video and not yet looked at, or held back by the guard
+ * before its first look. 10 Dec 2026: these go first, newest request first, so exact shots reach the video being made.
+ */
+export function videoWaiting(g: QueuedGame): boolean {
+  return g.reason === VIDEO_REASON && (!g.state || g.state === "waiting") && !g.pin && !g.fetch;
+}
+
+/**
+ * The queue with a game added, once a game however it is spelt; an existing entry is left as it is, except that a
+ * video asking again for a game it is still waiting on marks when (askedAt), which moves it up its tier.
+ */
 export function queueGame(
   queue: SceneQueue,
   game: string,
@@ -178,8 +201,10 @@ export function queueGame(
   recentRelease = false,
 ): SceneQueue {
   const slug = sceneSlug(game);
-  if (!slug || queue.games.some((g) => sceneSlug(g.game) === slug))
-    return queue;
+  const had = slug ? queue.games.find((g) => sceneSlug(g.game) === slug) : undefined;
+  if (had && reason === VIDEO_REASON && videoWaiting(had) && Date.parse(had.askedAt ?? had.requestedAt) < now.getTime())
+    return { games: queue.games.map((g) => (g === had ? { ...g, askedAt: now.toISOString() } : g)) };
+  if (!slug || had) return queue;
   return {
     games: [
       ...queue.games,
@@ -284,6 +309,7 @@ export function nextJob(queue: SceneQueue, now: Date): QueuedGame | undefined {
   // A launch plan (GAME_FETCH) waits for release, searches every few hours and goes in its priority's order.
   const ready = queue.games.filter((g) => {
     if (!g.pin && g.fetch?.notBefore && now.getTime() < Date.parse(g.fetch.notBefore)) return false;
+    if (g.heldUntil && now.getTime() < Date.parse(g.heldUntil)) return false;
     // A planned upload is built once and kept; a launch plan with planned later chapters keeps its chapter.
     if (g.state === "done") return !g.pin && !hasPlannedParts(queue, g) && sourceRecheckDue(g, now);
     const since = g.lastTry ? now.getTime() - Date.parse(g.lastTry) : Infinity;
@@ -295,7 +321,15 @@ export function nextJob(queue: SceneQueue, now: Date): QueuedGame | undefined {
     if (g.state === "waiting") return since >= HOUR / 2;
     return true;
   });
-  return ready.sort((a, b) => jobPriority(b) - jobPriority(a))[0];
+  // 10 Dec 2026: at the same priority a game that found nothing last time goes behind every game not yet looked at:
+  // 101 games retried every twelve hours in queue order kept Final Fantasy IX and the KOTOR Remake from ever a turn.
+  const retry = (g: QueuedGame) => (g.state === "no-source" ? 1 : 0);
+  // Then the games a video is waiting on, the newest request first (the owner's priority: footage that shows exactly
+  // what each line says); everything else keeps its queue order.
+  const asked = (g: QueuedGame) => (videoWaiting(g) ? Date.parse(g.askedAt ?? g.requestedAt) || 1 : 0);
+  return ready.sort(
+    (a, b) => jobPriority(b) - jobPriority(a) || retry(a) - retry(b) || Number(asked(b) > 0) - Number(asked(a) > 0) || asked(b) - asked(a),
+  )[0];
 }
 
 /** A finished index is checked for a better source once a week for this long after it was asked for. */
@@ -332,6 +366,13 @@ export function afterTurn(
    * download is what a removed or private upload fails), never for the vision model being down or the Mac busy.
    */
   pinWaitCounts = true,
+  /** heldUntilOf the turn's output: the guard held it back until then (an ordinary game only). */
+  heldUntil?: string,
+  /**
+   * The turn never really ran (the Mac's turn-taker gave none, exit 75) or ended with no outcome (a crash): a hold in
+   * progress keeps its first moment instead of starting again.
+   */
+  keepHold = false,
 ): SceneQueue {
   const slug = sceneSlug(game);
   const state: QueuedGame["state"] =
@@ -351,11 +392,20 @@ export function afterTurn(
         const tries = (g.tries ?? 0) + (pinWaitCounts ? 1 : 0);
         return { ...g, state: tries >= PIN_MAX_TRIES ? "no-source" : state, lastTry: now.toISOString(), tries };
       }
+      const { heldUntil: _was, heldSince, heldWarned, ...rest } = g;
+      const held = Boolean(heldUntil && state === "waiting");
+      const kept = !held && keepHold && state === "waiting" && heldSince;
       return {
-        ...g,
+        ...rest,
         state,
         lastTry: now.toISOString(),
         tries: state === "no-source" ? (g.tries ?? 0) + 1 : g.pin ? 0 : g.tries,
+        // Held turns in a row keep the first one's moment (HELD_ALERT_MS); a turn that went starts the count again.
+        ...(held
+          ? { heldUntil, heldSince: heldSince ?? now.toISOString(), ...(heldWarned ? { heldWarned } : {}) }
+          : kept
+            ? { heldSince, ...(heldWarned ? { heldWarned } : {}) }
+            : {}),
       };
     }),
   };
@@ -366,6 +416,141 @@ export function afterTurn(
  * hours) at a turn every half hour, and a day more.
  */
 export const PIN_MAX_TRIES = 150;
+
+/**
+ * How long the guard may hold a game (or every new source) back, turn after turn, before the owner is told once
+ * (10 Dec 2026 review: a hold has no try count, so nothing else would ever say). Nothing is given up for it.
+ */
+export const HELD_ALERT_MS = 3 * 24 * HOUR;
+
+/** True for a game held back HELD_ALERT_MS in a row that the owner has not been told about (pure). */
+export function heldTooLong(g: QueuedGame | undefined, now: Date): boolean {
+  return Boolean(g?.heldSince && !g.heldWarned && now.getTime() - Date.parse(g.heldSince) >= HELD_ALERT_MS);
+}
+
+/**
+ * The job-wide hold (sceneindex/held.json): since when games waiting for a new source have been held back by the
+ * guard, tick after tick, and whether the owner was told; and when the last per-game alert went (one a day at most).
+ */
+export interface HeldRecord {
+  since?: string;
+  warned?: boolean;
+  gameAlertAt?: string;
+}
+
+/** The download account's cookies missing or refused: the hold's cause then is not the budgets. */
+export type CookieTrouble = "missing" | "refused";
+
+/**
+ * The hold after a tick (pure): `held` true starts or keeps it, false (nothing held back) ends it; `alert` once a
+ * hold, after HELD_ALERT_MS, or after an hour when the cookies are the cause (only the owner can fix that).
+ */
+export function heldEpisode(
+  rec: HeldRecord,
+  held: boolean,
+  now: Date,
+  cookies?: CookieTrouble,
+): { rec: HeldRecord; alert: boolean } {
+  const keep = rec.gameAlertAt ? { gameAlertAt: rec.gameAlertAt } : {};
+  if (!held) return { rec: keep, alert: false };
+  const since = rec.since ?? now.toISOString();
+  const alert = !rec.warned && now.getTime() - Date.parse(since) >= (cookies ? HOUR : HELD_ALERT_MS);
+  return { rec: { since, ...(rec.warned || alert ? { warned: true } : {}), ...keep }, alert };
+}
+
+const heldFile = (dataDir: string) => path.join(dataDir, "sceneindex", "held.json");
+
+/** sceneindex/held.json, or an empty record when it is missing or not a record. */
+async function readHeld(dataDir: string): Promise<HeldRecord> {
+  const raw: unknown = await fsp
+    .readFile(heldFile(dataDir), "utf8")
+    .then((t) => JSON.parse(t) as unknown)
+    .catch(() => undefined);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const r = raw as Record<string, unknown>;
+  return {
+    ...(typeof r.since === "string" ? { since: r.since } : {}),
+    ...(r.warned === true ? { warned: true } : {}),
+    ...(typeof r.gameAlertAt === "string" ? { gameAlertAt: r.gameAlertAt } : {}),
+  };
+}
+
+async function writeHeld(dataDir: string, rec: HeldRecord): Promise<void> {
+  await fsp.mkdir(path.dirname(heldFile(dataDir)), { recursive: true });
+  await fsp.writeFile(heldFile(dataDir), JSON.stringify(rec));
+}
+
+type Say = (title: string, detail: string) => Promise<unknown>;
+
+const BUDGET_ADVICE =
+  "its searches (the Data API's background share) or the signed-in share were used up each time. Raising YT_API_SEARCHES_PER_DAY or the YT_SIGNED_* budgets on the Mac mini would let them through";
+const cookieAdvice = (c: CookieTrouble) =>
+  c === "missing"
+    ? "the download account's cookies file is missing on the Mac mini, so no signed-in call can be made. Run mac/ytcookies.sh there to export it again"
+    : "YouTube refused the download account's cookies, so no signed-in call can be made until a newer export or a day later. Sign the download account in again on the Mac mini and run mac/ytcookies.sh";
+
+/** Notes the job-wide hold in sceneindex/held.json and sends its one alert when due. Never throws. */
+async function noteHeldEpisode(dataDir: string, held: boolean, now: Date, say: Say, cookies?: CookieTrouble): Promise<void> {
+  try {
+    const had = await readHeld(dataDir);
+    const next = heldEpisode(had, held, now, cookies);
+    if (JSON.stringify(next.rec) !== JSON.stringify(had)) await writeHeld(dataDir, next.rec);
+    if (!next.alert) return;
+    log("warn", "scene index: new sources held back", { since: next.rec.since, cookies });
+    await say(
+      cookies ? "Scene index: new sources wait for the download account's cookies" : "Scene index: new sources held back by YouTube for 3 days",
+      `Since ${next.rec.since?.slice(0, 16).replace("T", " ")} UTC every game waiting for a new source has been held back: ${cookies ? cookieAdvice(cookies) : BUDGET_ADVICE}. Work on indexes already made goes on and nothing is given up.`,
+    ).catch(() => undefined);
+  } catch (err) {
+    log("warn", "scene index: could not note the hold", { error: errorMessage(err) });
+  }
+}
+
+/**
+ * After a turn: one alert listing every game the guard has held back HELD_ALERT_MS in a row that the owner has not
+ * been told about, at most one a day across all games (a shared cause is one message, not one a game). They keep
+ * their place. Never throws.
+ */
+async function warnHeldGames(dataDir: string, queue: SceneQueue, now: Date, say: Say): Promise<void> {
+  try {
+    const long = queue.games.filter((g) => heldTooLong(g, now));
+    if (!long.length) return;
+    const rec = await readHeld(dataDir);
+    if (rec.gameAlertAt && now.getTime() - Date.parse(rec.gameAlertAt) < 24 * HOUR) return;
+    await writeHeld(dataDir, { ...rec, gameAlertAt: now.toISOString() });
+    const slugs = new Set(long.map((g) => sceneSlug(g.game)));
+    await updateQueue(dataDir, (q) => ({
+      games: q.games.map((x) => (slugs.has(sceneSlug(x.game)) ? { ...x, heldWarned: true } : x)),
+    }));
+    const names = long.map((g) => `${g.game} (since ${g.heldSince?.slice(0, 10)})`);
+    log("warn", "scene index: games held back by YouTube for three days", { games: names });
+    await say(
+      `Scene index: ${long.length === 1 ? long[0]!.game : `${long.length} games`} held back by YouTube for 3 days`,
+      `Every turn for ${names.slice(0, 20).join(", ")}${names.length > 20 ? ` and ${names.length - 20} more` : ""} was held back by the YouTube guard: its searches, the signed-in share or the download account's cookies. They keep their place in the queue and are never given up for this. If the budgets are the cause, raising YT_API_SEARCHES_PER_DAY or the YT_SIGNED_* budgets on the Mac mini would let them through.`,
+    ).catch(() => undefined);
+  } catch (err) {
+    log("warn", "scene index: could not note held games", { error: errorMessage(err) });
+  }
+}
+
+/**
+ * When the YouTube guard said a turn's source search or details may go again (pure): the tool's "waiting youtube
+ * <reason> [until ms]" line or a build's `waiting {"youtube":..,"until":..}`; undefined for any other outcome. Kept
+ * between half an hour and a day; two hours when the guard gave no time. 10 Dec 2026: a held game rested only half
+ * an hour and, with no try counted, took a turn every half hour all day ahead of the full builds.
+ */
+export function heldUntilOf(stdout: string, now: Date): string | undefined {
+  const line = stdout
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .reverse()
+    .find((l) => /^waiting\b/.test(l) && /youtube/.test(l));
+  if (!line) return undefined;
+  const ms = Number(/"until":(\d+)/.exec(line)?.[1] ?? /^waiting youtube \S+ (\d+)/.exec(line)?.[1] ?? NaN);
+  const t = now.getTime();
+  const at = Number.isFinite(ms) ? ms : t + 2 * HOUR;
+  return new Date(Math.min(t + 24 * HOUR, Math.max(t + HOUR / 2, at))).toISOString();
+}
 
 /** The last outcome word in a build's output ("stretch", "described", "done", "waiting", "no-source"); "" when none. */
 export function turnOutcome(stdout: string): string {
@@ -411,7 +596,7 @@ type JobConfig = Pick<
   | "whisperPython"
   | "macMinFreeGb"
 > &
-  Partial<Pick<Config, "archiveProxy" | "archiveBacklog" | "archiveComments" | "ytdlpCookiesFile">>;
+  Partial<Pick<Config, "archiveProxy" | "archiveBacklog" | "archiveComments" | "ytdlpCookiesFile" | "discordWebhookUrl">>;
 
 const queueFile = (dataDir: string) =>
   path.join(dataDir, "sceneindex", "queue.json");
@@ -470,21 +655,24 @@ export async function requestSceneIndex(
   reason: string,
   recentRelease = false,
   now = new Date(),
-): Promise<void> {
-  if (!cfg.sceneIndex || !game.trim()) return;
+): Promise<"queued" | "asked" | undefined> {
+  if (!cfg.sceneIndex || !game.trim()) return undefined;
   try {
-    let added = false;
+    let did: "queued" | "asked" | undefined;
     await updateQueue(cfg.dataDir, (queue) => {
       const next = queueGame(queue, game, reason, now, recentRelease);
-      added = next !== queue;
+      // A video asking again for a game it is waiting on only moves it up (askedAt): not a new game.
+      did = next === queue ? undefined : next.games.length > queue.games.length ? "queued" : "asked";
       return next;
     });
-    if (added) log("info", "scene index: game queued", { game, reason });
+    if (did === "queued") log("info", "scene index: game queued", { game, reason });
+    return did;
   } catch (err) {
     log("warn", "scene index: could not queue", {
       game,
       error: errorMessage(err),
     });
+    return undefined;
   }
 }
 
@@ -556,17 +744,39 @@ export function pickTurn(
     lastHighValue?: boolean;
     /** On the PC: D:'s free space, GB; a proxy must leave PC_D_MIN_FREE_GB after it. */
     pcFreeGb?: number;
+    /** False while no background search can be answered (backgroundSearchOpen): no turn that must search goes. */
+    searchOpen?: boolean;
+    /** Whether a background signed-in call for this purpose could go (backgroundSignedOpen); open when not given. */
+    signedOpen?: (purpose: "movie" | "library") => boolean;
   },
-): { job?: QueuedGame; light?: boolean; blocked?: QueuedGame } {
+): { job?: QueuedGame; light?: boolean; blocked?: QueuedGame; held?: boolean; gated?: number } {
   // Every ready game, in the order nextJob would give them.
   let rest = queue;
-  const ready: QueuedGame[] = [];
+  let ready: QueuedGame[] = [];
   for (;;) {
     const g = nextJob(rest, now);
     if (!g) break;
     ready.push(g);
     rest = { games: rest.games.filter((x) => x !== g) };
   }
+  // 10 Dec 2026: while no search can be answered (the Data API's background share used, the anonymous lane retired) a
+  // turn that must search only filed its game "no-source"; only work on an index already made (or a planned upload,
+  // which never searches) goes. `held`: something was ready, all of it needing a search.
+  // The same while the signed-in ration would hold the details call that confirms a new source (light turns and
+  // ordinary builds count as "library", launch plans as "movie", as the tick hands YT_PURPOSE over).
+  const needsSearch = (g: QueuedGame) => !g.pin && (!o.hasIndex(g) || g.state === "done");
+  // The signed-in check reads the guard's state: once per purpose a tick, not once per game.
+  const signed = new Map<"movie" | "library", boolean>();
+  const signedOpen = (p: "movie" | "library") => {
+    if (!signed.has(p)) signed.set(p, o.signedOpen ? o.signedOpen(p) : true);
+    return signed.get(p)!;
+  };
+  const closed = (g: QueuedGame) => o.searchOpen === false || !signedOpen(g.fetch ? "movie" : "library");
+  const could = ready.length;
+  ready = ready.filter((g) => !(needsSearch(g) && closed(g)));
+  // `gated`: how many ready games wait for a new source this tick, whatever else goes (the job-wide hold's count).
+  const gate = could > ready.length ? { gated: could - ready.length } : {};
+  if (could && !ready.length) return { held: true, ...gate };
   const light = ready.filter((g) => isLightTurn(g, o.archiveBacklog, o.hasIndex(g)));
   const fits = (g: QueuedGame) => {
     const margin = o.hasProxy(g) ? 0 : proxyMarginGb(g);
@@ -576,18 +786,20 @@ export function pickTurn(
   // full movie or playthrough now goes first when the disk lets it, every other turn while light turns are waiting.
   const lightReady = light.length > 0 && o.freeGb >= o.floorGb;
   const first = ready.find((g) => !light.includes(g) && highValue(g) && fits(g));
-  if (first && !(o.lastHighValue && lightReady)) return { job: first, light: false };
-  if (lightReady) return { job: light[0], light: true };
+  if (first && !(o.lastHighValue && lightReady)) return { job: first, light: false, ...gate };
+  if (lightReady) return { job: light[0], light: true, ...gate };
   let blocked: QueuedGame | undefined;
   for (const g of ready) {
     if (light.includes(g)) continue;
-    if (fits(g)) return { job: g, light: false };
+    if (fits(g)) return { job: g, light: false, ...gate };
     blocked ??= g;
   }
-  return { blocked: blocked ?? light[0] };
+  return { blocked: blocked ?? light[0], ...gate };
 }
 
 let running = false;
+/** When the job last said searches wait for YouTube (once an hour at most). */
+let heldSaid = 0;
 /** Whether this process's last turn was a covered game's movie (pickTurn alternates it with light turns). */
 let lastHighValue = false;
 
@@ -637,6 +849,14 @@ export async function sceneIndexTick(
       args: string[],
       env: NodeJS.ProcessEnv,
     ) => Promise<{ stdout: string; code: number }>;
+    /** Whether a background search could be answered now (backgroundSearchOpen); tests give their own. */
+    searchOpen?: () => boolean;
+    /** Whether a background signed-in call for the purpose could go now (backgroundSignedOpen); tests give their own. */
+    signedOpen?: (purpose: "movie" | "library") => boolean;
+    /** The owner's alert (Discord) for a hold that has lasted HELD_ALERT_MS; tests give their own. */
+    alert?: Say;
+    /** The download account's cookies missing or refused now (cookieTroubleNow); tests give their own. */
+    cookieTrouble?: () => CookieTrouble | undefined;
   } = {},
 ): Promise<string | undefined> {
   if (!cfg.sceneIndex || running) return undefined;
@@ -678,7 +898,29 @@ export async function sceneIndexTick(
       archiveBacklog: Boolean(cfg.archiveBacklog),
       hasIndex: (g) => has(g, "index.json"),
       hasProxy: (g) => has(g, "proxy.mp4"),
+      searchOpen: (deps.searchOpen ?? (() => backgroundSearchOpen({ ...process.env, DATA_DIR: cfg.dataDir })))(),
+      // The turn's own cookies file: missing or refused cookies hold every signed-in call (backgroundSignedOpen).
+      signedOpen:
+        deps.signedOpen ??
+        ((p) => backgroundSignedOpen(p, { ...process.env, DATA_DIR: cfg.dataDir }, Date.now(), cfg.ytdlpCookiesFile ?? "")),
     });
+    const say: Say =
+      deps.alert ??
+      ((title, detail) => import("../approval/discord.ts").then((m) => m.alert(cfg.discordWebhookUrl ?? "", title, detail)));
+    // The job-wide hold: games waiting for a new source were held back this tick (whatever else went), or none were.
+    const trouble = picked.gated
+      ? (deps.cookieTrouble ?? (() => cookieTroubleNow(cfg.ytdlpCookiesFile ?? "", { ...process.env, DATA_DIR: cfg.dataDir })))()
+      : undefined;
+    if (picked.gated || picked.job) await noteHeldEpisode(cfg.dataDir, Boolean(picked.gated), now(), say, trouble);
+    if (picked.held && now().getTime() - heldSaid > HOUR) {
+      heldSaid = now().getTime();
+      log(
+        "info",
+        trouble
+          ? `scene index: new sources wait for the download account's cookies (${trouble}); work on made indexes goes on`
+          : "scene index: new sources wait for YouTube (the Data API's background searches or the signed-in share are used up for now); work on made indexes goes on",
+      );
+    }
     if (!picked.job) {
       if (picked.blocked)
         log("warn", "scene index: not enough free disk for a turn", {
@@ -707,7 +949,11 @@ export async function sceneIndexTick(
       ]);
       const lr = await (deps.run ?? runTool)(lc, la, { ...process.env, DATA_DIR: cfg.dataDir, YTDLP_PATH: cfg.ytdlpPath, MACRUN_WAIT_MIN: "20", YT_CLASS: "background", YT_PURPOSE: "library", YTDLP_COOKIES_FILE: cookies });
       const lightOut = lr.code === 75 ? "waiting" : turnOutcome(lr.stdout) || "waiting";
-      await updateQueue(cfg.dataDir, (q) => afterTurn(q, job.game, lightOut, now()));
+      const lightRan = lr.code !== 75 && Boolean(turnOutcome(lr.stdout));
+      const afterLight = await updateQueue(cfg.dataDir, (q) =>
+        afterTurn(q, job.game, lightOut, now(), true, heldUntilOf(lr.stdout, now()), !lightRan),
+      );
+      await warnHeldGames(cfg.dataDir, afterLight, now(), say);
       log("info", "scene index: light turn finished", { game: job.game, outcome: lightOut });
       return lightOut;
     }
@@ -753,7 +999,11 @@ export async function sceneIndexTick(
     const outcome =
       r.code === 75 ? "waiting" : turnOutcome(r.stdout) || "waiting";
     const pinWaitCounts = r.code !== 75 && !has(job, "proxy.mp4");
-    await updateQueue(cfg.dataDir, (q) => afterTurn(q, job.game, outcome, now(), pinWaitCounts));
+    const ran = r.code !== 75 && Boolean(turnOutcome(r.stdout));
+    const after = await updateQueue(cfg.dataDir, (q) =>
+      afterTurn(q, job.game, outcome, now(), pinWaitCounts, heldUntilOf(r.stdout, now()), !ran),
+    );
+    await warnHeldGames(cfg.dataDir, after, now(), say);
     log("info", "scene index: turn finished", {
       game: job.game,
       outcome,

@@ -20,6 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Config } from "../config.ts";
 import { errorMessage, log } from "../lib/util.ts";
+import { guardActive, ytGuard } from "../lib/ytguard.ts";
 import { canonicalGame } from "./gamefetch.ts";
 import {
   queueGame,
@@ -598,7 +599,7 @@ export function nextArchiveTurn(
   if (upgrade) return { kind: "full", rec: upgrade };
   const fresh = ranked.find(
     (g) =>
-      g.status === "waiting" ||
+      (g.status === "waiting" && since(g.lastTry) >= HOUR) ||
       (g.status === "failed" &&
         since(g.lastTry) >= 6 * HOUR &&
         (g.tries ?? 0) < 6) ||
@@ -639,6 +640,9 @@ export function afterLightTurn(
     ...book,
     games: book.games.map((g) => {
       if (g.slug !== slug) return g;
+      // The guard held the turn back (10 Dec 2026): nothing was learnt about the game, so no try is counted; the try's
+      // time is kept so the game rests an hour instead of taking every tick.
+      if (out.outcome === "waiting") return { ...g, lastTry: now.toISOString() };
       const base = {
         ...g,
         lastTry: now.toISOString(),
@@ -749,6 +753,8 @@ export function lightOutcome(stdout: string): {
 }
 
 let running = false;
+/** When the tick last said its turns wait for the anonymous lane (every six hours at most). */
+let anonClosedSaid = 0;
 const TOOL = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
   "..",
@@ -771,6 +777,8 @@ export async function archiveTick(
       args: string[],
       env: NodeJS.ProcessEnv,
     ) => Promise<{ stdout: string; code: number }>;
+    /** Whether the anonymous YouTube lane is open (the guard's); tests give their own. */
+    anonOpen?: () => boolean;
   } = {},
 ): Promise<string | undefined> {
   if (!cfg.archiveBacklog || running) return undefined;
@@ -843,6 +851,17 @@ export async function archiveTick(
         updatedAt: now.toISOString(),
       });
       return "full-queued";
+    }
+    // 10 Dec 2026: the archive's own turns are anonymous (it never hands over YTDLP_COOKIES_FILE), so while that lane is
+    // closed (YT_ANON_LANE=off retires it) each light or check turn spent searches from the Data API's background share
+    // that the scene index job needs, then ended "no-source" at the details call (47 of 47 turns, 8-10 Dec). They wait.
+    if (!(deps.anonOpen ?? (() => !guardActive() || ytGuard.anonOpen()))()) {
+      await writeArchive(cfg.dataDir, { ...book, updatedAt: now.toISOString() });
+      if (Date.now() - anonClosedSaid > 6 * HOUR) {
+        anonClosedSaid = Date.now();
+        log("info", "archive: light turns wait while the anonymous YouTube lane is closed (they are not signed in)");
+      }
+      return "waiting";
     }
     const free = await fsp
       .statfs(cfg.dataDir)

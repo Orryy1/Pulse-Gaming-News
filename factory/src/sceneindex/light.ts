@@ -968,7 +968,14 @@ export async function pickLightSource(
   };
   let first: SceneSource | undefined;
   for (let i = 0; i < 3; i++) {
-    const picked = await chooseSource(game, s, { recentRelease: o.recentRelease, complete: true, siblings: o.siblings }, { search });
+    let picked: SceneSource | undefined;
+    try {
+      picked = await chooseSource(game, s, { recentRelease: o.recentRelease, complete: true, siblings: o.siblings }, { search });
+    } catch (err) {
+      // The guard held the answer back (10 Dec 2026): the first pick stands; with none the turn waits (the tool says so).
+      if (first && isYtPaused(err)) break;
+      throw err;
+    }
     if (!picked) break;
     first ??= picked;
     const info = await uploadInfo(picked.videoId, s.ytdlp).catch(() => undefined);

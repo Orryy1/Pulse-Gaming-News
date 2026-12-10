@@ -838,11 +838,18 @@ export function pacificDay(now: number): string {
 export function takeApiSearch(root: GuardState, now: number, priority: YtPriority, s: GuardSettings): boolean {
   const day = pacificDay(now);
   if (!root.api || root.api.day !== day) root.api = { day, used: 0, background: 0 };
-  if (s.apiSearchesPerDay <= 0 || root.api.used >= s.apiSearchesPerDay) return false;
-  if (priority === "background" && root.api.background >= Math.floor(s.apiSearchesPerDay / 2)) return false;
+  if (!apiSearchLeft(root, now, priority, s)) return false;
   root.api.used++;
   if (priority === "background") root.api.background++;
   return true;
+}
+
+/** Whether one more Data API search at `priority` fits the day's allowance (pure; reads only): takeApiSearch's rule. */
+export function apiSearchLeft(root: Pick<GuardState, "api">, now: number, priority: YtPriority, s: GuardSettings): boolean {
+  if (s.apiSearchesPerDay <= 0) return false;
+  const api = root.api?.day === pacificDay(now) ? root.api : { used: 0, background: 0 };
+  if (api.used >= s.apiSearchesPerDay) return false;
+  return !(priority === "background" && api.background >= Math.floor(s.apiSearchesPerDay / 2));
 }
 
 /** The Data API said its quota is spent: no more API searches until the Pacific day turns (pure; in place). */
@@ -1449,6 +1456,34 @@ export function guardDir(env: NodeJS.ProcessEnv = process.env): string {
 export function guardActive(env: NodeJS.ProcessEnv = process.env): boolean {
   if (String(env.YT_GUARD ?? "").toLowerCase() === "false") return false;
   return !env.NODE_TEST_CONTEXT;
+}
+
+/**
+ * Whether a background search could be answered now (reads only): the anonymous lane is open, or the Data API (on,
+ * with a key) has a background search left this Pacific day. 10 Dec 2026: the scene index job starts no turn that must
+ * search while this is false; such a turn only filed its game "no-source". The guard's 12-hour search cache may still
+ * answer a repeat; that is not counted here.
+ */
+export function backgroundSearchOpen(env: NodeJS.ProcessEnv = process.env, now = Date.now()): boolean {
+  if (!guardActive(env)) return true;
+  const s = guardSettings(env);
+  const root = readState(path.join(guardDir(env), "state.json"));
+  if (anonOpenNow(root, now, s)) return true;
+  if (!s.apiSearch || !String(env.YOUTUBE_API_KEY ?? "").trim()) return false;
+  return apiSearchLeft(root, now, "background", s);
+}
+
+/**
+ * Whether a background signed-in call for `purpose` could go now (reads only: decideSigned's rules on a copy of the
+ * state). False while its share, the day's ceiling, the hourly budget, a Short's or long video's queue or a pause holds
+ * it; the spacing alone ("busy", minutes) counts as open. 10 Dec 2026: the scene index job starts no turn that must
+ * confirm a new source while this is false, so no searches are spent on a game whose details call would be held.
+ */
+export function backgroundSignedOpen(purpose: YtPurpose, env: NodeJS.ProcessEnv = process.env, now = Date.now()): boolean {
+  if (!guardActive(env)) return true;
+  const root = structuredClone(readState(path.join(guardDir(env), "state.json")));
+  const d = decide(root, now, "background", guardSettings(env), 0, "signed", purpose, "background");
+  return d.go || d.reason === "busy";
 }
 
 let alertSink: ((text: string) => unknown) | undefined;

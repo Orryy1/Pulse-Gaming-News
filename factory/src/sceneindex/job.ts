@@ -31,6 +31,8 @@ export interface QueuedGame {
   state?: "building" | "waiting" | "no-source" | "done";
   /** ISO: the YouTube guard held its last turn back until then (10 Dec 2026); no turn before it, no try counted. */
   heldUntil?: string;
+  /** ISO: the last time a video asked for it again while it was still waiting for its index (newest asked goes first). */
+  askedAt?: string;
   /** GAME_FETCH (src/sceneindex/gamefetch.ts): the launch fetcher's plan for a big release. */
   fetch?: FetchPlan;
   /**
@@ -172,7 +174,21 @@ export function parseQueue(raw: unknown): SceneQueue {
   };
 }
 
-/** The queue with a game added, once a game however it is spelt; an existing entry is left as it is. */
+/** The reason a game is queued for when a video being made is about it (src/pipeline.ts, src/sceneindex/footage.ts). */
+export const VIDEO_REASON = "a video about it";
+
+/**
+ * True for a game a video is waiting on (pure): asked for by a video and not yet looked at, or held back by the guard
+ * before its first look. 10 Dec 2026: these go first, newest request first, so exact shots reach the video being made.
+ */
+export function videoWaiting(g: QueuedGame): boolean {
+  return g.reason === VIDEO_REASON && (!g.state || g.state === "waiting") && !g.pin && !g.fetch;
+}
+
+/**
+ * The queue with a game added, once a game however it is spelt; an existing entry is left as it is, except that a
+ * video asking again for a game it is still waiting on marks when (askedAt), which moves it up its tier.
+ */
 export function queueGame(
   queue: SceneQueue,
   game: string,
@@ -181,8 +197,10 @@ export function queueGame(
   recentRelease = false,
 ): SceneQueue {
   const slug = sceneSlug(game);
-  if (!slug || queue.games.some((g) => sceneSlug(g.game) === slug))
-    return queue;
+  const had = slug ? queue.games.find((g) => sceneSlug(g.game) === slug) : undefined;
+  if (had && reason === VIDEO_REASON && videoWaiting(had) && Date.parse(had.askedAt ?? had.requestedAt) < now.getTime())
+    return { games: queue.games.map((g) => (g === had ? { ...g, askedAt: now.toISOString() } : g)) };
+  if (!slug || had) return queue;
   return {
     games: [
       ...queue.games,
@@ -302,7 +320,12 @@ export function nextJob(queue: SceneQueue, now: Date): QueuedGame | undefined {
   // 10 Dec 2026: at the same priority a game that found nothing last time goes behind every game not yet looked at:
   // 101 games retried every twelve hours in queue order kept Final Fantasy IX and the KOTOR Remake from ever a turn.
   const retry = (g: QueuedGame) => (g.state === "no-source" ? 1 : 0);
-  return ready.sort((a, b) => jobPriority(b) - jobPriority(a) || retry(a) - retry(b))[0];
+  // Then the games a video is waiting on, the newest request first (the owner's priority: footage that shows exactly
+  // what each line says); everything else keeps its queue order.
+  const asked = (g: QueuedGame) => (videoWaiting(g) ? Date.parse(g.askedAt ?? g.requestedAt) || 1 : 0);
+  return ready.sort(
+    (a, b) => jobPriority(b) - jobPriority(a) || retry(a) - retry(b) || Number(asked(b) > 0) - Number(asked(a) > 0) || asked(b) - asked(a),
+  )[0];
 }
 
 /** A finished index is checked for a better source once a week for this long after it was asked for. */

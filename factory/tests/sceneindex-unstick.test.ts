@@ -314,3 +314,32 @@ test("while the signed-in share would hold the details call, no turn that must c
   assert.equal(allShut.job, undefined);
   assert.equal(allShut.held, true);
 });
+
+test("the games a video is waiting on go first, newest request first; no-source retries stay behind", () => {
+  const old = game("Monster Hunter Tri", { requestedAt: "2026-12-01T06:19:11Z" });
+  const archive = game("Grand Theft Auto: Vice City Stories", { reason: "archive: full index", requestedAt: "2026-11-13T22:40:05Z" });
+  const fresh = game("Final Fantasy IX", { requestedAt: "2026-12-10T07:13:20Z" });
+  const retried = game("The Elder Scrolls V: Skyrim", { state: "no-source", tries: 3, lastTry: "2026-12-09T17:00:00Z" });
+  const q: SceneQueue = { games: [retried, archive, old, fresh] };
+  const order: string[] = [];
+  let rest = q;
+  for (let g = nextJob(rest, at); g; g = nextJob(rest, at)) {
+    order.push(g.game);
+    rest = { games: rest.games.filter((x) => x !== g) };
+  }
+  assert.deepEqual(order, [fresh.game, old.game, archive.game, retried.game]);
+});
+
+test("a video asking again for a game it still waits on moves it up; a built or failed game is left alone", () => {
+  const q0: SceneQueue = {
+    games: [
+      game("Monster Hunter Tri", { requestedAt: "2026-12-01T06:19:11Z" }),
+      game("Final Fantasy IX", { requestedAt: "2026-12-10T07:13:20Z" }),
+    ],
+  };
+  const q1 = queueGame(q0, "monster hunter tri", "a video about it", at);
+  assert.equal(q1.games[0]!.askedAt, at.toISOString());
+  assert.equal(nextJob(q1, at)?.game, "Monster Hunter Tri");
+  const failed: SceneQueue = { games: [game("Bully", { state: "no-source", tries: 1, lastTry: "2026-12-09T00:00:00Z" })] };
+  assert.equal(queueGame(failed, "Bully", "a video about it", at), failed);
+});

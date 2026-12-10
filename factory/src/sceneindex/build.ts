@@ -9,8 +9,9 @@
 // Steps 3 and 4 are separate on purpose: reading and listening need only this machine, looking needs the PC's GPU.
 
 import { execFile } from "node:child_process";
-import { guardActive, guardedYt, isYtPaused, ytGuard } from "../lib/ytguard.ts";
+import { YtOwnChannelError, YtPausedError, guardActive, guardedYt, isYtPaused, ytGuard } from "../lib/ytguard.ts";
 import { signedInArgs } from "../lib/ytsignin.ts";
+import { ownChannel, touchesOwnChannel } from "../lib/ytown.ts";
 import { noteVideoDuration, viaWholeVideo } from "../lib/ytwhole.ts";
 import { promisify } from "node:util";
 import fs from "node:fs/promises";
@@ -100,9 +101,14 @@ export async function fetcherRun(
 ) {
   // The call's own arguments go with it: Pulse's own channel and videos are never fetched signed in (src/lib/ytown.ts).
   const signed = s.cookiesFile ? await signedInArgs({ ytdlpCookiesFile: s.cookiesFile }, undefined, undefined, args) : [];
-  // A build with cookies never goes anonymous (26 Nov 2026): cookies it cannot use now mean no call at all.
-  if (s.cookiesFile && !signed.length)
-    throw new Error("scene index: the download account's cookies cannot be used now; nothing is fetched anonymously");
+  // A build with cookies never goes anonymous (26 Nov 2026): cookies it cannot use now mean no call at all. It is the
+  // signed-in lane held (10 Dec 2026), so the source picker waits instead of filing the game "no clean upload". Pulse's
+  // own channel or videos are never fetched signed in either, but that is no hold: the picker moves on to the next
+  // candidate (a hold there kept a game whose top candidate was Pulse's own stream archive waiting for good).
+  if (s.cookiesFile && !signed.length) {
+    if (touchesOwnChannel(args, ownChannel())) throw new YtOwnChannelError();
+    throw new YtPausedError("cookies", undefined, "signed");
+  }
   // YT_WHOLE_VIDEO: a section comes from a kept whole copy, or one request fetches the whole video (src/lib/ytwhole.ts).
   const go = (a: string[], timeout = o.timeout) => run(s.ytdlp, a, { ...o, timeout });
   return viaWholeVideo(s.ytdlp, [...signed, ...args], { section: (a) => go(a), whole: (a, timeoutMs) => go(a, timeoutMs) });

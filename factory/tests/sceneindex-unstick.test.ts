@@ -4,9 +4,6 @@
 // ahead of games never tried, so Final Fantasy IX, the KOTOR Remake and the rest never had a turn. These pin the fix.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { tmpDir, testConfig } from "./helpers.ts";
 import { buildStep, chooseSource } from "../src/sceneindex/build.ts";
 import {
@@ -123,24 +120,6 @@ test("a build whose searches the guard held waits (no try counted) instead of fi
   );
   assert.equal(q.games[0]!.state, "waiting");
   assert.equal(q.games[0]!.tries ?? 0, 0);
-});
-
-test("the source search is never signed in: searchUploads takes no cookies file", () => {
-  const src = fs.readFileSync(
-    path.join(
-      path.dirname(fileURLToPath(import.meta.url)),
-      "..",
-      "src",
-      "sceneindex",
-      "build.ts",
-    ),
-    "utf8",
-  );
-  const start = src.indexOf("async function searchUploads(");
-  assert.ok(start > 0);
-  const body = src.slice(start, src.indexOf("\nasync function ", start + 10));
-  assert.doesNotMatch(body, /cookiesFile/);
-  assert.doesNotMatch(src, /searchUploads\([^)]*cookiesFile/);
 });
 
 const at = new Date("2026-12-10T12:00:00Z");

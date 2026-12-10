@@ -377,7 +377,8 @@ export type HoldReason =
   | "daily"
   | "reserve"
   | "queue"
-  | "retired";
+  | "retired"
+  | "cookies";
 
 export type Decision =
   | { go: true; at: number; probe: boolean }
@@ -921,7 +922,9 @@ export class YtPausedError extends Error {
                     ? "a Short or long video is using the signed-in YouTube lane; background work waits"
                     : reason === "retired"
                       ? `anonymous YouTube fetching is retired${until ? ` until ${new Date(until).toISOString().slice(0, 10)}` : ""} (YT_ANON_LANE)`
-                      : "too many YouTube calls are queued ahead of this one";
+                      : reason === "cookies"
+                        ? "the download account's cookies cannot be used now (missing, or refused until a newer export or a day later); nothing is fetched anonymously"
+                        : "too many YouTube calls are queued ahead of this one";
     super(`YouTube fetch skipped: ${why}`);
     this.name = "YtPausedError";
   }
@@ -1478,12 +1481,46 @@ export function backgroundSearchOpen(env: NodeJS.ProcessEnv = process.env, now =
  * state). False while its share, the day's ceiling, the hourly budget, a Short's or long video's queue or a pause holds
  * it; the spacing alone ("busy", minutes) counts as open. 10 Dec 2026: the scene index job starts no turn that must
  * confirm a new source while this is false, so no searches are spent on a game whose details call would be held.
+ * Also false while the download account's cookies (the turn's cookies file, when it has one) are missing or refused
+ * (cookiesUsable): a signed-in call cannot be made at all then.
  */
-export function backgroundSignedOpen(purpose: YtPurpose, env: NodeJS.ProcessEnv = process.env, now = Date.now()): boolean {
+export function backgroundSignedOpen(
+  purpose: YtPurpose,
+  env: NodeJS.ProcessEnv = process.env,
+  now = Date.now(),
+  cookiesFile: string = String(env.YTDLP_COOKIES_FILE ?? ""),
+): boolean {
   if (!guardActive(env)) return true;
   const root = structuredClone(readState(path.join(guardDir(env), "state.json")));
+  if (cookiesTroubleIn(root, cookiesFile, now)) return false;
   const d = decide(root, now, "background", guardSettings(env), 0, "signed", purpose, "background");
   return d.go || d.reason === "busy";
+}
+
+/** Why a cookies file cannot be used now (pure but for the file's stat): missing, refused (cookiesUsable), or fine. */
+function cookiesTroubleIn(root: GuardState, cookiesFile: string, now: number): "missing" | "refused" | undefined {
+  const file = cookiesFile.trim();
+  if (!file) return undefined;
+  let mtimeMs: number;
+  try {
+    mtimeMs = fs.statSync(file).mtimeMs;
+  } catch {
+    return "missing";
+  }
+  return cookiesUsable(root, mtimeMs, now) ? undefined : "refused";
+}
+
+/**
+ * Whether the download account's cookies file is missing or refused now (reads only); undefined when it is usable, not
+ * set, or the guard is off. The scene index job words its hold alert by it (the budgets are not the cause then).
+ */
+export function cookieTroubleNow(
+  cookiesFile: string,
+  env: NodeJS.ProcessEnv = process.env,
+  now = Date.now(),
+): "missing" | "refused" | undefined {
+  if (!guardActive(env)) return undefined;
+  return cookiesTroubleIn(readState(path.join(guardDir(env), "state.json")), cookiesFile, now);
 }
 
 let alertSink: ((text: string) => unknown) | undefined;

@@ -581,22 +581,27 @@ export type ArchiveTurn =
  * The next piece of archive work (pure), or undefined: first a game whose upload was found gone (picked again),
  * then a full-index game whose light index is in (handed to the scene index job, asked again a week later if it is
  * still light), then the best-ranked game with no index yet (a no-source game rests a day between searches, three
- * tries a week), then the oldest upload due its weekly look.
+ * tries a week), then the oldest upload due its weekly look. With `lightOpen` false (the anonymous lane closed) only
+ * the full-index hand-over is given: the light and check turns are the archive's own, anonymous, and wait.
  */
 export function nextArchiveTurn(
   book: ArchiveBook,
   now: Date,
+  o: { lightOpen?: boolean } = {},
 ): ArchiveTurn | undefined {
   const t = now.getTime();
   const since = (iso?: string) => (iso ? t - Date.parse(iso) : Infinity);
   const ranked = [...book.games]
     .filter((g) => g.rank < 9999)
     .sort((a, b) => a.rank - b.rank);
-  const gone = ranked.find((g) => g.status === "gone");
+  // 10 Dec 2026 review: the lane gate once stood after this choice, so a gone record ahead kept every full index waiting.
+  const lightOpen = o.lightOpen !== false;
+  const gone = lightOpen ? ranked.find((g) => g.status === "gone") : undefined;
   if (gone) return { kind: "light", rec: gone };
   // Asking the scene index job for a full index costs this tick nothing: the job takes its own turns.
   const upgrade = ranked.find((g) => g.full && g.status === "light" && since(g.fullQueuedAt) >= 7 * 24 * HOUR);
   if (upgrade) return { kind: "full", rec: upgrade };
+  if (!lightOpen) return undefined;
   const fresh = ranked.find(
     (g) =>
       (g.status === "waiting" && since(g.lastTry) >= HOUR) ||
@@ -818,12 +823,24 @@ export async function archiveTick(
       if ((index.tier ?? "full") === "full" && g.status !== "gone")
         g.status = "full";
     }
-    const turn = nextArchiveTurn(book, now);
+    // 10 Dec 2026: the archive's own turns are anonymous (it never hands over YTDLP_COOKIES_FILE), so while that lane is
+    // closed (YT_ANON_LANE=off retires it) each light or check turn spent searches from the Data API's background share
+    // that the scene index job needs, then ended "no-source" at the details call (47 of 47 turns, 8-10 Dec). They wait;
+    // the full-index hand-over (the scene index job signs in) still goes.
+    const anonOpen = (deps.anonOpen ?? (() => !guardActive() || ytGuard.anonOpen()))();
+    const turn = nextArchiveTurn(book, now, { lightOpen: anonOpen });
     if (!turn) {
       await writeArchive(cfg.dataDir, {
         ...book,
         updatedAt: now.toISOString(),
       });
+      if (!anonOpen && nextArchiveTurn(book, now)) {
+        if (Date.now() - anonClosedSaid > 6 * HOUR) {
+          anonClosedSaid = Date.now();
+          log("info", "archive: light turns wait while the anonymous YouTube lane is closed (they are not signed in)");
+        }
+        return "waiting";
+      }
       return undefined;
     }
     if (turn.kind === "full") {
@@ -851,17 +868,6 @@ export async function archiveTick(
         updatedAt: now.toISOString(),
       });
       return "full-queued";
-    }
-    // 10 Dec 2026: the archive's own turns are anonymous (it never hands over YTDLP_COOKIES_FILE), so while that lane is
-    // closed (YT_ANON_LANE=off retires it) each light or check turn spent searches from the Data API's background share
-    // that the scene index job needs, then ended "no-source" at the details call (47 of 47 turns, 8-10 Dec). They wait.
-    if (!(deps.anonOpen ?? (() => !guardActive() || ytGuard.anonOpen()))()) {
-      await writeArchive(cfg.dataDir, { ...book, updatedAt: now.toISOString() });
-      if (Date.now() - anonClosedSaid > 6 * HOUR) {
-        anonClosedSaid = Date.now();
-        log("info", "archive: light turns wait while the anonymous YouTube lane is closed (they are not signed in)");
-      }
-      return "waiting";
     }
     const free = await fsp
       .statfs(cfg.dataDir)

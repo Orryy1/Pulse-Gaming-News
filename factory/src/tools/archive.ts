@@ -126,10 +126,11 @@ async function main(): Promise<void> {
           held = true;
           return undefined;
         });
-        if (held) console.log(`${g.rank}. ${g.game}: held back by the YouTube guard, ask again later`);
         g.seconds = Math.round((Date.now() - t0) / 1000);
         console.log(
-          `${g.rank}. ${g.game}: ${g.pick ? `${g.pick.videoId} ${g.pick.kind} ${Math.round(g.pick.duration / 60)} min ${g.pick.height}p "${g.pick.title}"` : "no clean upload"} (${g.clean} clean of ${g.candidates}, ${g.seconds} s)`,
+          held
+            ? `${g.rank}. ${g.game}: held back by the YouTube guard, ask again later (${g.candidates} found, ${g.seconds} s)`
+            : `${g.rank}. ${g.game}: ${g.pick ? `${g.pick.videoId} ${g.pick.kind} ${Math.round(g.pick.duration / 60)} min ${g.pick.height}p "${g.pick.title}"` : "no clean upload"} (${g.clean} clean of ${g.candidates}, ${g.seconds} s)`,
         );
       }
     };

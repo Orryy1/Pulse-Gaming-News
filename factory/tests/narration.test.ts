@@ -406,3 +406,16 @@ test("'2077V' heard for 'twenty seventy-seven V' is not a narration fault (Cyber
   // A different letter or figure is still a fault.
   assert.equal(checkNarration(say("as twenty seventy-seven V you"), say("as 2076V you")).ok, false);
 });
+
+test("'Final Fantasy 10' heard as 'Final Fantasy X' and 'Link two' as 'Linked to' are not faults (FF ranking, 10 Dec 2026)", () => {
+  assert.ok(checkNarration(say("the answer is Final Fantasy 10, with a new system"), say("the answer is Final Fantasy X, with a new system")).ok);
+  assert.ok(checkNarration(say("Link two in paired slots and you can build combos"), say("Linked to in paired slots and you can build combos")).ok);
+  // A changed figure or a dropped number is still a fault.
+  assert.ok(!checkNarration(say("the answer is Final Fantasy 10, with a new system"), say("the answer is Final Fantasy 9, with a new system")).ok);
+  assert.ok(!checkNarration(say("Link two in paired slots and you can build combos"), say("Link three in paired slots and you can build combos")).ok);
+  assert.ok(!checkNarration(say("you get two in paired slots and you can build combos"), say("you get in paired slots and you can build combos")).ok);
+  // A garbled name beside the pair is still judged on its own; a second misheard word beside "X" is forgiven as before.
+  assert.ok(!checkNarration(say("you race two Mario Kart tracks today"), say("you race to Marry Cart tracks today")).ok);
+  assert.ok(checkNarration(say("in Final Fantasy 10, Tidus leads the party"), say("in Final Fantasy X, Titus leads the party")).ok);
+  assert.ok(checkNarration(say("the Switch 2 is out"), say("the Switch to is out")).ok);
+});

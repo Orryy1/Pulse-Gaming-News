@@ -653,6 +653,16 @@ function benign(meant: string[], heard: string[]): boolean {
   if (a === b) return true; // compounds: "rockstar"/"rock star"
   // "four" and "for" are one sound: Whisper's homophone is no voice fault (usUk leaves number words alone).
   if (meant.length === 1 && heard.length === 1 && [a, b].every((x) => x === "four" || x === "for")) return true;
+  // One sound, written two ways, at the same place (14 Final Fantasy Games, Ranked, 10 Dec 2026: six false faults):
+  // Whisper writes the game's own numeral ("Final Fantasy ten" heard as "Final Fantasy X"; "X" stays a letter in tokens(),
+  // as it is a word too) and "two" as "to" ("Link two" heard as "Linked to"; tokens() already makes "too" "two").
+  // The pair is dropped, not swapped in, so the rest is judged as if it were not there: a garbled name beside it is
+  // still a fault, and so are a dropped or changed figure.
+  const sameSound = (m: string, h: string) => (m === "ten" && h === "x") || (m === "two" && h === "to");
+  if (meant.length === heard.length && meant.some((x, i) => sameSound(x, heard[i]!))) {
+    const keep = (_: string, i: number) => !sameSound(meant[i]!, heard[i]!);
+    return benign(meant.filter(keep), heard.filter(keep));
+  }
   // The same word in US and UK spelling ("rumored" heard as "rumoured", 15 Nov 2026) is no voice fault.
   if (usUk(a) === usUk(b)) return true;
   // The same number written as a figure or a word, split anywhere ("GTA six's" heard as "GT A6's", 15 Nov 2026).

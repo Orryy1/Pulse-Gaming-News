@@ -995,10 +995,26 @@ export function parseNintendoPage(
     const t = x?.["@type"];
     return t === "VideoGame" || (Array.isArray(t) && t.includes("VideoGame"));
   });
+  // The page's own product. The Apollo cache also holds the "related games" products shown on the page, and the first
+  // of them is not the page's: on 10 Dec 2026 Oblivion Remastered's Switch 2 page led with Indiana Jones and the Great
+  // Circle, whose two trailers went out as Oblivion's (ep_20261210_5a96322e). Matched by the linked data's sku, else
+  // the page's address; nothing matched means no gallery, never a stranger's.
   const apollo = pp.initialApolloState ?? {};
-  const product = Object.entries(apollo).find(([k]) =>
-    k.startsWith("Product:"),
-  )?.[1] as any;
+  // The sku is read from the cache key too: Apollo may leave a key field off the stored object.
+  const keySku = (k: string): string => {
+    try {
+      return String(JSON.parse(k.slice("Product:".length))?.sku ?? "");
+    } catch {
+      return "";
+    }
+  };
+  const products = Object.entries(apollo)
+    .filter(([k]) => k.startsWith("Product:"))
+    .map(([k, v]) => ({ ...(v as any), sku: (v as any)?.sku ?? keySku(k) }) as any);
+  const ldSku = ld?.sku ? String(ld.sku) : "";
+  const product =
+    (ldSku ? products.find((p) => String(p?.sku ?? "") === ldSku) : undefined) ??
+    products.find((p) => p?.urlKey && String(p.urlKey) === slug);
   const name = String(ld?.name ?? product?.name ?? "");
   if (!name) return undefined;
   const videos: StoreVideo[] = [];
@@ -1021,9 +1037,14 @@ export function parseNintendoPage(
           String(g.primary.assetPath),
           String(g.primary.assetPath).split("/").pop()!.replace(/[_-]+/g, " "),
         );
-  for (const [k, g] of ((product?.productGallery ?? []) as any[]).entries())
-    if (g?.resourceType === "video" && g.publicId)
-      add(String(g.publicId), `${name} video ${k + 1}`);
+  // A gallery asset filed under another product's software id is that product's, wherever it is listed.
+  const nsuid = product?.nsuid ? String(product.nsuid) : "";
+  for (const [k, g] of ((product?.productGallery ?? []) as any[]).entries()) {
+    if (g?.resourceType !== "video" || !g.publicId) continue;
+    const owner = String(g.publicId).match(/(?:^|\/)store\/software\/[^/]+\/(\d{8,})\//)?.[1];
+    if (owner && nsuid && owner !== nsuid) continue;
+    add(String(g.publicId), `${name} video ${k + 1}`);
+  }
   const release = product?.releaseDate ?? ld?.datePublished ?? ld?.releaseDate;
   const pub =
     ld?.publisher?.name ??

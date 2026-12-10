@@ -7,6 +7,75 @@
 import type { PlanClip, PlanImage, RenderPlan, Shot } from "./plan.ts";
 import type { Segment } from "./timeline.ts";
 
+/** A ranking Short (its entries' lines carry rank cards) and its number one's line: the last beat (pure). */
+function rankingOf(segments: Segment[]): { ranking: boolean; winner: number } {
+  const beats = segments.filter((s) => s.kind === "beat");
+  return { ranking: beats.some((s) => s.visual?.kind === "rank"), winner: beats.length - 1 };
+}
+
+/** How many of the Short's lines come before a segment (its own index when it is a line). */
+function beatsBefore(segments: Segment[], segment: number): number {
+  return segments.slice(0, segment).filter((s) => s.kind === "beat").length;
+}
+
+/** The entry a shot belongs to in a ranking (its line, or the number one under the verdict); undefined elsewhere. */
+function entryOf(segments: Segment[], segment: number): number | undefined {
+  const seg = segments[segment];
+  const { ranking, winner } = rankingOf(segments);
+  if (seg?.kind === "beat") return ranking ? beatsBefore(segments, segment) : undefined;
+  return ranking && seg?.kind === "take" ? winner : undefined;
+}
+
+/**
+ * Whether a clip may stand under a shot, by the planner's own rule (plan.ts takeFootage), so a pass over the finished
+ * plan never undoes it. ep_20261210_5a96322e (10 Dec 2026) failed final QA twice because this boost and the loop seam
+ * took "the clip with the most frames left" whatever it showed: Oblivion Remastered's footage under the 1994 Arena and
+ * Daggerfall cards. A moment located for one line plays only on that line. In a ranking an entry's line, and the
+ * verdict (the number one's), show that entry's own footage and nothing else; the hook and the loop line only footage
+ * tied to no entry. Elsewhere a line takes its own moment, footage tied to no line, or the rest of a moment whose line
+ * has already passed (pure).
+ */
+export function footageFitsShot(
+  clip: Pick<PlanClip, "beatIndex" | "forWords"> & { role?: string; cutsceneMatch?: { targetKey?: string } },
+  segments: Segment[],
+  segment: number,
+): boolean {
+  const seg = segments[segment];
+  if (!seg) return false;
+  const { ranking } = rankingOf(segments);
+  const beat = seg.kind === "beat" ? beatsBefore(segments, segment) : undefined;
+  const owner = entryOf(segments, segment) ?? beat;
+  const key = clip.cutsceneMatch?.targetKey;
+  if (key)
+    return owner !== undefined ? key === `beat:${owner}` || key.startsWith(`beat:${owner}#`) : key === seg.kind;
+  // A clip chosen for particular words (GAME_LIBRARY) waits for them; with no words to hand here, only its own line has
+  // a claim on it.
+  if (clip.forWords) return owner !== undefined && clip.beatIndex === owner;
+  if (ranking)
+    return owner !== undefined
+      ? clip.beatIndex === owner
+      : clip.beatIndex === undefined && (clip.role === undefined || clip.role === seg.kind);
+  if (clip.beatIndex !== undefined)
+    return clip.beatIndex === beat || clip.beatIndex < beatsBefore(segments, segment);
+  // Free footage, or the hook's own moment: the hook comes first, so its line has passed for every other shot.
+  return true;
+}
+
+/** Whether a still may stand under a shot: in a ranking only its own entry's art (none tied to an entry on the hook
+ * and loop); elsewhere art tied to no line or to this line, never an old version's picture out of its words (pure). */
+export function stillFitsShot(
+  image: Pick<PlanImage, "beatIndex"> & { then?: unknown },
+  segments: Segment[],
+  segment: number,
+): boolean {
+  const seg = segments[segment];
+  if (!seg || image.then) return false;
+  const owner = entryOf(segments, segment);
+  if (owner !== undefined) return image.beatIndex === owner;
+  if (rankingOf(segments).ranking) return image.beatIndex === undefined;
+  return image.beatIndex === undefined || (seg.kind === "beat" && image.beatIndex === beatsBefore(segments, segment));
+}
+
 /** Hard cap on a static still shot under retention boost (2.5 s at 30 fps). */
 export const RETENTION_STILL_MAX_FRAMES = 75;
 /** Hard cap on a static take-segment hold before switching to moving footage or a visual cut (3.0 s at 30 fps). */
@@ -144,13 +213,15 @@ export function applyRetentionBoost(
     return Math.max(0, total - (clipUsedFrames[idx] ?? 0));
   };
 
-  /** Picks the clip with the most unused frames remaining (>= minFrames). */
+  /** Picks the clip with the most unused frames remaining (>= minFrames) among those that may stand under the shot. */
   const pickClipRemainder = (
     minFrames: number,
+    segment: number,
   ): { index: number; trimFrom: number; available: number } | undefined => {
     let bestIdx = -1;
     let bestRem = 0;
     for (let i = 0; i < clips.length; i++) {
+      if (!footageFitsShot(clips[i]!, segments, segment)) continue;
       const rem = clipRemaining(i);
       if (rem >= minFrames && rem > bestRem) {
         bestRem = rem;
@@ -176,7 +247,7 @@ export function applyRetentionBoost(
     // Case 1: Static take shot longer than 3.0s — keep a sharp 2.5-3.0s opening hit,
     // then hand off to moving footage (or a contrasting still) to eliminate the 1.8x exit cliff.
     if (isStill && seg?.kind === "take" && dur > RETENTION_TAKE_MAX_FRAMES) {
-      const clip = pickClipRemainder(30);
+      const clip = pickClipRemainder(30, shot.segment);
       if (clip) {
         const takeFrames = Math.min(dur, clip.available);
         clipUsedFrames[clip.index] = clip.trimFrom + takeFrames;
@@ -196,7 +267,9 @@ export function applyRetentionBoost(
         continue;
       }
       // No clip left: split the take across two distinct stills so the visual resets at <=3s.
-      const altImg = images.findIndex((_, idx) => idx !== shot.media.index);
+      const altImg = images.findIndex(
+        (img, idx) => idx !== shot.media.index && stillFitsShot(img, segments, shot.segment),
+      );
       if (altImg >= 0 && dur >= RETENTION_TAKE_MAX_FRAMES + 30) {
         const splitAt = shot.start + RETENTION_TAKE_MAX_FRAMES;
         outShots.push({ ...shot, end: splitAt });
@@ -211,8 +284,9 @@ export function applyRetentionBoost(
     }
 
     // Case 2: Any static still longer than RETENTION_STILL_MAX_FRAMES — replace with an unused clip remainder if available.
-    if (isStill && dur > RETENTION_STILL_MAX_FRAMES) {
-      const clip = pickClipRemainder(Math.min(dur, 45));
+    // The old version's picture on the words about the old version (shot.then) stays: footage would be the new one.
+    if (isStill && !shot.then && dur > RETENTION_STILL_MAX_FRAMES) {
+      const clip = pickClipRemainder(Math.min(dur, 45), shot.segment);
       if (clip) {
         const takeFrames = Math.min(dur, clip.available);
         clipUsedFrames[clip.index] = clip.trimFrom + takeFrames;

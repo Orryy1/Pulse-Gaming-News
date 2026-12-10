@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { QUIET_KINDS, type RenderPlan, type Shot } from "./render/plan.ts";
 import type { Segment } from "./render/timeline.ts";
+import { footageFitsShot, stillFitsShot } from "./render/retentionBoost.ts";
 import type { Script } from "./editorial/schema.ts";
 import type { Word } from "./voice/elevenlabs.ts";
 import {
@@ -48,9 +49,13 @@ export interface DirectorClip {
   beatIndex?: number;
   role?: string;
   luma?: number;
+  cutsceneMatch?: { targetKey?: string };
+  forWords?: string;
 }
 
 export interface DirectorImage {
+  beatIndex?: number;
+  then?: unknown;
   kind?: string;
   luma?: number;
   aesthetic?: number;
@@ -318,6 +323,8 @@ export function directShort(
   if (fs0 && fs0.media.type !== "clip" && fs0.media.type !== "scene") {
     const len = fs0.end - fs0.start;
     const hook = work.clips.findIndex((c) => c.role === "hook");
+    // Only footage the planner would let stand under this line (a ranking entry's own, never another game's).
+    const fits = (c: { index: number }) => footageFitsShot(work.clips[c.index]!, work.segments, fs0.segment);
     const cands = [
       ...(hook >= 0
         ? freshFootage(work.plan, work.clips, len).filter(
@@ -325,7 +332,7 @@ export function directShort(
           )
         : []),
       ...freshFootage(work.plan, work.clips, len),
-    ];
+    ].filter(fits);
     for (const c of cands.slice(0, 3))
       if (
         tryFix(
@@ -346,7 +353,7 @@ export function directShort(
       )
         break;
     if (work.plan.shots[firstShot]!.media.type === "plate") {
-      const best = strongestImage(work.images);
+      const best = strongestImage(work.images, (k) => stillFitsShot(work.images[k]!, work.segments, fs0.segment));
       if (best !== undefined)
         tryFix(
           () =>
@@ -385,8 +392,12 @@ export function directShort(
       );
     for (const { s, i } of shotIdx) {
       if (s.media.type === "clip" || s.media.type === "scene") continue;
+      // The old version's picture on the words about the old version stays: fresh footage would be the new one.
+      if (s.then) continue;
       const beat = beatOf(work.segments, s.segment);
-      const cands = freshFootage(work.plan, work.clips, s.end - s.start, beat);
+      const cands = freshFootage(work.plan, work.clips, s.end - s.start, beat).filter((c) =>
+        footageFitsShot(work.clips[c.index]!, work.segments, s.segment),
+      );
       let done = false;
       for (const c of cands.slice(0, 3)) {
         done = tryFix(
@@ -497,10 +508,13 @@ function swapMedia(plan: RenderPlan, i: number, media: Shot["media"], framed: bo
 }
 
 /** The strongest still: the picture editor's hook pick, then the best aesthetic score, then the brightest clean art. */
-export function strongestImage(images: DirectorImage[]): number | undefined {
+export function strongestImage(
+  images: DirectorImage[],
+  allowed: (i: number) => boolean = () => true,
+): number | undefined {
   const ok = images
     .map((im, i) => ({ im, i }))
-    .filter(({ im }) => !im.wordy && !im.frame);
+    .filter(({ im, i }) => !im.wordy && !im.frame && allowed(i));
   if (!ok.length) return undefined;
   const hook = ok.find(({ im }) => im.role === "hook");
   if (hook) return hook.i;

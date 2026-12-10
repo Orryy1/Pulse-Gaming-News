@@ -30,6 +30,8 @@ import {
 import { LOCALVIDEO_PROVENANCE } from "./assets/localvideo.ts";
 import type { EpisodeAssets } from "./episodes.ts";
 import type { RenderPlan } from "./render/plan.ts";
+import { stillFitsShot } from "./render/retentionBoost.ts";
+import type { Segment } from "./render/timeline.ts";
 
 const run = promisify(execFile);
 
@@ -592,7 +594,8 @@ export async function checkFirstSeconds(
   episodeDir: string,
   plan: RenderPlan,
   assets: Pick<EpisodeAssets, "clips" | "images">,
-  o: { openingChecked?: string } = {},
+  /** segments: the Short's lines, so a swap keeps to pictures the line may show (a ranking entry's own art only). */
+  o: { openingChecked?: string; segments?: Segment[] } = {},
   deps: OpeningDeps = {},
 ): Promise<SecondsResult> {
   const look = deps.look ?? lookOpeningFrame;
@@ -656,7 +659,10 @@ export async function checkFirstSeconds(
     for (const k of images
       .map((_, k) => k)
       .filter(
-        (k) => !used.has(k) && !["capsule", "logo"].includes(images[k]!.kind),
+        (k) =>
+          !used.has(k) &&
+          !["capsule", "logo"].includes(images[k]!.kind) &&
+          (!o.segments || stillFitsShot(images[k]!, o.segments, shot.segment)),
       )) {
       if (!adSafeProblem(await lookImage(k))) {
         swap = k;

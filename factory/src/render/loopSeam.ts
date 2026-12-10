@@ -6,6 +6,8 @@
 
 import type { PlanClip, RenderPlan, Shot } from "./plan.ts";
 import type { Segment } from "./timeline.ts";
+import { footageFitsShot } from "./retentionBoost.ts";
+import { FREEZE_TOLERANCE, MIN_SHOT } from "./plan.ts";
 
 /** Clean 2-frame loop seam (0.067s at 30fps): no click, zero dead-air drop-off. */
 export const LOOP_SEAM_TAIL_SECONDS = 2 / 30;
@@ -148,10 +150,12 @@ export function applyLoopSeamAndOverlayTake(
         next.framed = false;
         overlayTakeShots++;
       } else if (next.media.type !== "clip" && clips.length > 0) {
-        // Find best unused clip remainder to put live gameplay behind the take overlay
+        // Find best unused clip remainder to put live gameplay behind the take overlay: only footage the planner would
+        // let stand there (a ranking's verdict shows its number one's footage, never another entry's).
         let bestIdx = -1;
         let bestRem = 0;
         for (let i = 0; i < clips.length; i++) {
+          if (!footageFitsShot(clips[i]!, segments, s.segment)) continue;
           const total = Math.floor((clips[i]?.durationSeconds ?? 0) * fps);
           const rem = Math.max(0, total - (usedFrames[i] ?? 0));
           if (rem >= 30 && rem > bestRem) {
@@ -159,13 +163,22 @@ export function applyLoopSeamAndOverlayTake(
             bestIdx = i;
           }
         }
-        if (bestIdx >= 0) {
-          const dur = next.end - next.start;
-          const take = Math.min(dur, bestRem);
+        const dur = next.end - next.start;
+        const take = Math.min(dur, bestRem);
+        // What the picture would keep after the clip: a hold of a few frames is the planner's freeze tolerance, a
+        // full shot hands back to the picture, anything between would flash, so the shot stays as it is.
+        const left = dur - take;
+        if (bestIdx >= 0 && (left <= FREEZE_TOLERANCE || left >= MIN_SHOT)) {
           const trimFrom = usedFrames[bestIdx] ?? 0;
           usedFrames[bestIdx] = trimFrom + take;
-          next.media = { type: "clip", index: bestIdx, trimFrom };
-          next.framed = false;
+          // A clip shorter than the shot plays its part and hands back to the picture, never freezing on its last frame.
+          if (left > FREEZE_TOLERANCE) {
+            shots.push({ ...next, end: next.start + take, media: { type: "clip", index: bestIdx, trimFrom }, framed: false });
+            next.start += take;
+          } else {
+            next.media = { type: "clip", index: bestIdx, trimFrom };
+            next.framed = false;
+          }
           overlayTakeShots++;
         }
       }

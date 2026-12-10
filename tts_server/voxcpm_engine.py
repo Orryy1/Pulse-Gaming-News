@@ -32,6 +32,17 @@ import torch
 log = logging.getLogger("voxcpm")
 
 
+def joinable_prompt(prompt_text: str) -> str:
+    """The prompt's words as VoxCPM continues from them: ending in one space.
+
+    10 Dec 2026 (the Zelda ranking, ep_20261210_1449428c): VoxCPM 2 reads prompt_text + text as one string, with nothing
+    between them, so every take began "...came after it.Density is". The tokenizer then gives the take's first word no
+    word start ("it", ".", "D", "ensity" where the word alone is "_D", "ensity"), and that first word is where Liam
+    slipped: "Number" left out, "Flagship" garbled to "Fjep Ship", a stray syllable before "Density" and "Turtle Rock".
+    """
+    return prompt_text.rstrip() + " "
+
+
 class VoxCPMEngine:
     SAMPLE_RATE = 16_000  # placeholder: load() sets the real output rate (48 kHz for VoxCPM 2)
 
@@ -118,7 +129,7 @@ class VoxCPMEngine:
             kwargs["reference_wav_path"] = str(self.ref_voice_path)
             if self.prompt_text:
                 kwargs["prompt_wav_path"] = str(self.ref_voice_path)
-                kwargs["prompt_text"] = self.prompt_text
+                kwargs["prompt_text"] = joinable_prompt(self.prompt_text)
             log.debug(f"Cloning from reference: {self.ref_voice_path}")
 
         audio = self._model.generate(**kwargs)

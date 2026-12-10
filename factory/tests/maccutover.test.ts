@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { lanRequestAllowed, macReservationsDoc } from "../src/pcschedule.ts";
-import { creditAlertDue, creditWarning } from "../src/voice/creditalert.ts";
+import { creditAlertBackup, creditAlertDue, creditWarning } from "../src/voice/creditalert.ts";
 import { audioFilterScriptArgs, ffmpegMajor } from "../src/lib/bin.ts";
 import { missingFilters } from "../src/doctor.ts";
 import {
@@ -115,6 +115,13 @@ test("the credit warning: early, on either test, and once a day", () => {
   // Plenty by the first test, but under five days of pace with the reset further off.
   const fast = { ...base, left: 210_000, pacePerDay: 60_000 };
   assert.match(creditWarning(fast, o)!, /about 3 days/);
+  // With the local voice as backup it says so, never that slots will fail (9 Dec 2026).
+  assert.match(creditWarning(fast, { ...o, backup: true })!, /Liam voice on the PC takes over while it is running/);
+  assert.match(creditWarning(fast, { ...o, backup: true })!, /Shorts can miss their slot/);
+  assert.equal(creditAlertBackup("elevenlabs-first"), true);
+  for (const p of ["auto", "local", "elevenlabs"]) assert.equal(creditAlertBackup(p), false, p);
+  assert.doesNotMatch(creditWarning(fast, { ...o, backup: true })!, /no backup voice/);
+  assert.match(creditWarning(fast, o)!, /no backup voice/);
   // The reset comes first: no need to worry.
   assert.equal(creditWarning({ ...fast, daysLeft: 2 }, o), undefined);
   assert.equal(

@@ -511,3 +511,82 @@ test("venue cut, second review: negated verbs, 'that' describing the venue and g
   );
   assert.match(quoted.fixes[0]?.to ?? "", /^Badowski said, "We were not ready/);
 });
+
+// 10 Dec 2026: "Hollow Knight at $7.49" (ep_20261210_220c4501) was lost over this blocker. The voice says "$2.99" as
+// "three dollars", and the problem offers the hedge without ever saying "rounding".
+const OFFERED =
+  "Fact-check: \"the lowest price CheapShark has ever tracked is three dollars.\" - The supplied historical low is $2.99 across stores. Say '$2.99' or 'about three dollars'; the exact historical price is not shown on screen.";
+
+test("the checker's own offered hedge ('about three dollars') mends the figure, as digits or in words", () => {
+  const digits = repairBlockers(
+    [HOOK, "Steam has it at $7.49. And the lowest price CheapShark has ever tracked is $2.99.", PAD],
+    [OFFERED],
+    speak,
+  );
+  assert.deepEqual(digits.unrepaired, []);
+  assert.equal(digits.repairs[0]!.kind, "rounding");
+  assert.equal(digits.fixes[0]!.to, "And the lowest price CheapShark has ever tracked is about $2.99.");
+  assert.equal(speak(digits.fixes[0]!.to), "And the lowest price CheapShark has ever tracked is about three dollars.");
+  const words = repairBlockers(
+    [HOOK, "Steam has it at $7.49. And the lowest price CheapShark has ever tracked is three dollars.", PAD],
+    [OFFERED],
+    speak,
+  );
+  assert.deepEqual(words.unrepaired, []);
+  assert.equal(words.fixes[0]!.to, "And the lowest price CheapShark has ever tracked is about three dollars.");
+});
+
+test("an offered hedge for another figure never hedges the quoted one", () => {
+  // The hook is never cut, so a blocker the hedge may not mend stays unrepaired.
+  const other = (said: string) =>
+    repairBlockers(
+      [`The lowest price ever tracked is ${said}. Buy, wait or skip?`, PAD],
+      [fc(`The lowest price ever tracked is ${said}.`, "The supplied low is $2.99. Say '$2.99' or 'about three dollars'.")],
+      speak,
+    );
+  for (const said of ["two dollars", "thirty-three dollars", "$1.99"]) {
+    const r = other(said);
+    assert.equal(r.fixes.length, 0, said);
+    assert.equal(r.unrepaired.length, 1, said);
+  }
+  // A hedge that is no single figure ("about the same") offers nothing.
+  const vague = repairBlockers(
+    ["The lowest price ever tracked is $2.99. Buy, wait or skip?", PAD],
+    [fc("The lowest price ever tracked is three dollars.", "Say 'about the same as last year'.")],
+    speak,
+  );
+  assert.equal(vague.fixes.length, 0);
+  // "not a rounding difference" still wins over an offered hedge.
+  const wrong = repairBlockers(
+    [HOOK, "Fine. And the lowest price ever tracked is $2.99.", PAD],
+    [fc("the lowest price ever tracked is three dollars.", "This is not a rounding difference. Say 'about three dollars'.")],
+    speak,
+  );
+  assert.equal(wrong.fixes.length, 0);
+});
+
+test("offers the hedge must really make: refused, 'under', and a raw figure the voice rounds the same (10 Dec review)", () => {
+  const hedged = (line: string, quote: string, problem: string) =>
+    repairBlockers([HOOK, `Fine so far. ${line}`, PAD], [fc(quote, problem)], speak).repairs.filter(
+      (r) => r.kind === "rounding",
+    ).length;
+  // Turned down, not offered.
+  assert.equal(hedged("The low was $2.99.", "The low was three dollars.", "Wrong: the low is $1.99. Do not say 'about three dollars'."), 0);
+  assert.equal(hedged("The low was $2.99.", "The low was three dollars.", "The low is $1.99; use '$1.99' instead of 'about three dollars'."), 0);
+  // "under fifty dollars" is true of $34.99; "about fifty dollars" is not.
+  assert.equal(hedged("It costs fifty dollars.", "It costs fifty dollars.", "The price is $34.99. Say 'under fifty dollars' instead."), 0);
+  // "$29.60" is spoken "thirty dollars" too, but the true price is $29.99: the screen would keep the wrong figure.
+  assert.equal(hedged("It is $29.60 now.", "It is thirty dollars now.", "The price is $29.99. Say 'about thirty dollars'."), 0);
+  // And the real offer still works on a line that is not the hook.
+  assert.equal(hedged("The low was $2.99.", "The low was three dollars.", "The low is $2.99. Say '$2.99' or 'about three dollars'."), 1);
+});
+
+test("an offered hedge for another figure is not taken on an ordinary line either", () => {
+  const r = repairBlockers(
+    [HOOK, "Steam has it at $7.49. And the lowest price ever tracked is two dollars.", PAD],
+    [fc("the lowest price ever tracked is two dollars.", "Two dollars is wrong; the low is $2.99. Say '$2.99' or 'about three dollars'.")],
+    speak,
+  );
+  assert.ok(!r.repairs.some((x) => x.kind === "rounding"));
+  assert.ok(!r.fixes.some((f) => /about/.test(f.to)));
+});

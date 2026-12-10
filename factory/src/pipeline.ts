@@ -15,7 +15,7 @@ import { strandThumbWords, strandTitleProblems } from "./strandframe.ts";
 import { runSecondChance } from "./packaging/secondchance.ts";
 import { packagingAtLeast } from "./packaging/settings.ts";
 import { openSession, growFromSteam, growFromResearch, growFromArticles } from "./factvault/session.ts";
-import { applyFixes as applyVaultFixes, type Fix as VaultFix } from "./factvault/check.ts";
+import { applyFixes as applyVaultFixes, standingFixed, type Fix as VaultFix } from "./factvault/check.ts";
 import { repairBlockers } from "./factrepair.ts";
 import { longWords, plainCardFixes, repairLongform } from "./longrepair.ts";
 import { MEND_ROUNDS, mendLongDraft } from "./longmend.ts";
@@ -8285,13 +8285,19 @@ async function adjudicateRanking(
   if (vault && blockers.length) {
     const settled = await vault.settle(script, blockers, ep.id, `ranking attempt ${attempt}`);
     const fixedOnes = settled.resolutions.filter((r) => r.status === "fixed");
+    const missed = new Set<VaultFix>();
     if (fixedOnes.length && fix) {
       for (const vf of settled.fixes) {
         const took = fix([vf]);
         if (typeof took !== "number" || took >= 1) vaultFixes.push(vf);
+        else missed.add(vf);
       }
     }
-    const unfixable = fix ? [] : fixedOnes.map((r) => `Fact-check: "${r.blocker.quote}" - ${r.blocker.problem}`);
+    // A fixed blocker passes only when its fixes landed on the caller's draft; one the draft did not take (or refused)
+    // stands, or the line the checker rejected would go out unchanged (10 Dec 2026 review).
+    const unfixable = standingFixed(fixedOnes, fix ? missed : undefined).map(
+      (r) => `Fact-check: "${r.blocker.quote}" - ${r.blocker.problem}`,
+    );
     const before = blockers.length;
     blockers = [...settled.remaining, ...unfixable];
     if (!blockers.length && before > 0) return [];
@@ -9023,8 +9029,8 @@ async function stepScriptEvergreen(s: Services, ep: Episode): Promise<void> {
   if (!topic) throw new FatalError("evergreen episode has no topic");
   // Buy, Wait or Skip has its own writer and the data's own verdict (src/verdictstep.ts).
   if ((topic.format as string) === "buy_wait_skip")
-    return stepScriptVerdict(s, ep, (script, attempt, data) =>
-      adjudicateRanking(s, ep, script, [], attempt, data),
+    return stepScriptVerdict(s, ep, (script, attempt, data, fix) =>
+      adjudicateRanking(s, ep, script, [], attempt, data, fix),
     );
   let facts: Array<{ title: string; facts: SteamFacts }> = [];
   let feedback: string[] = [];

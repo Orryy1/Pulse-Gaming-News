@@ -463,6 +463,19 @@ export function applyFixes<T>(
 
 export { aliasKeys };
 
+/**
+ * The vault's fixed blockers that must still stand: all of them when the caller can take no fixes (`missed`
+ * undefined), else each one with a fix its draft did not take (none landed, or the caller refused it).
+ */
+export function standingFixed(
+  fixed: readonly Resolution[],
+  missed: ReadonlySet<Fix> | undefined,
+): Resolution[] {
+  return fixed.filter(
+    (r) => !missed || !r.fixes.length || r.fixes.some((f) => missed.has(f)),
+  );
+}
+
 /** The vault game named last before a quote in a script's full text (the ranking entry the line belongs to). */
 export function nearestEntityBefore(fullText: string, quote: string, ctx: VaultContext): string {
   const at = fullText.indexOf(quote.slice(0, 60));

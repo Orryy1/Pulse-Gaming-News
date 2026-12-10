@@ -67,6 +67,29 @@ const ROUNDING_PROBLEM = /\bround(?:ing|ed|s)?\b/i;
 const NOT_ROUNDING =
   /\bnot\s+(?:a\s+|just\s+|simply\s+|merely\s+)?(?:a\s+)?round/i;
 
+/**
+ * The checker offering the hedged wording itself: "Say '$2.99' or 'about three dollars'" (10 Dec 2026: a Buy, Wait or
+ * Skip was lost over "$2.99", which the voice says as "three dollars", in a problem that never said "rounding").
+ */
+const OFFERED_HEDGE =
+  /["'“‘](?:about|around|roughly|approximately)\s+([^"'“”‘’]+?)\s*[.,;]?["'”’]/gi;
+/** "Do not say 'about three dollars'", "instead of 'about...'": an offer the checker turns down is no offer. */
+const OFFER_REFUSED = /\b(?:not|never|avoid|instead\s+of|rather\s+than)\b|n't\b/i;
+
+/**
+ * The figures the problem offers with "about" or its like ("three dollars", "$30"), each one figure and nothing else.
+ * "under fifty dollars" is no offer: "about fifty dollars" would not be true of $34.99.
+ */
+function offeredFigures(problem: string): string[] {
+  return [...problem.matchAll(OFFERED_HEDGE)]
+    .filter((m) => !OFFER_REFUSED.test(problem.slice(0, m.index).split(/[.;:!?]/).pop() ?? ""))
+    .map((m) => m[1]!.trim())
+    .filter((f) => {
+      const all = [...f.matchAll(FIGURE)];
+      return all.length === 1 && core(all[0]![0]) === core(f);
+    });
+}
+
 /** A line that announces a rank: cutting it would leave a hole in the countdown. */
 const ORDINAL =
   "first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|last|\\d+(?:st|nd|rd|th)";
@@ -200,11 +223,17 @@ export function locate(
   return new Set(hits.map((h) => h.sentence)).size === 1 ? hits[0] : undefined;
 }
 
-/** "about" before the rounded figure the quote says; undefined when the figure can't be pinned down. */
+/**
+ * "about" before the rounded figure the quote says; undefined when the figure can't be pinned down. With `offered`,
+ * only when that figure is one the checker itself offered hedged, so a wrong figure ("two dollars" for $2.99) is never
+ * just hedged: written the same as the offer ("three dollars"), or written as the problem gives the true value
+ * ("$2.99") and spoken as the offer. A raw "$29.60" the voice also says as "thirty dollars" stays unrepaired.
+ */
 function hedgeFigure(
   sentence: string,
   quote: string,
   speak: (t: string) => string,
+  offered?: { figures: readonly string[]; problem: string },
 ): string | undefined {
   const q = lower(core(quote));
   const figures = [...sentence.matchAll(FIGURE)];
@@ -215,6 +244,13 @@ function hedgeFigure(
   // Only the figure the checker quoted, never a neighbour that happens to be the sentence's only figure.
   const pick = quoted.length === 1 ? quoted[0] : undefined;
   if (!pick || pick.index === undefined) return undefined;
+  if (offered) {
+    const raw = (t: string) => lower(core(t));
+    const said = (t: string) => lower(speak(core(t))).replace(/\s+/g, " ");
+    const inProblem = [...offered.problem.matchAll(FIGURE)].some((m) => raw(m[0]) === raw(pick[0]));
+    const same = (o: string) => raw(o) === raw(pick[0]) || (inProblem && said(o) === said(pick[0]));
+    if (!offered.figures.some(same)) return undefined;
+  }
   let at = pick.index;
   // "US$30", "C$30": the currency prefix belongs to the figure.
   while (at > 0 && /[A-Za-z]/.test(sentence[at - 1]!)) at--;
@@ -332,6 +368,18 @@ export function repairBlockers(
         to,
       });
       continue;
+    }
+    // The checker offered the hedged figure itself ("Say 'about three dollars'"): "about" goes in, nothing is cut.
+    // Any other figure in the quote leaves this an ordinary blocker.
+    const offered = offeredFigures(parsed.problem);
+    if (offered.length) {
+      const to = hedgeFigure(at.sentence, parsed.quote, speak, { figures: offered, problem: parsed.problem });
+      if (to) {
+        touched.add(at.sentence);
+        out.fixes.push({ from: at.sentence, to });
+        out.repairs.push({ quote: parsed.quote, kind: "rounding", from: at.sentence, to });
+        continue;
+      }
     }
     // An absolute the checker objects to is softened in place (nothing is cut, so the hook and rank lines may take it).
     if (ABSOLUTE_PROBLEM.test(parsed.problem)) {

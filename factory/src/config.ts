@@ -1966,6 +1966,40 @@ export interface Config {
   longMovingMin: number;
   longMovingRounds: number;
   /**
+   * LONG_FOOTAGE_PRECHECK (11 Dec 2026, src/assets/footagecheck.ts): a long ranking's games are checked for moving
+   * footage that can be had now without a YouTube request (Steam and store trailers, whole local copies, the owner's
+   * recordings, archive.org longplays) as soon as its plan names them, and every long video is checked again before
+   * it waits for the narrator; a topic projected under LONG_MOVING_MIN, or with more than LONG_FOOTAGE_BARE_MAX of its
+   * entries bare, is dropped there (slot released, "long topic skipped: not enough footage") and left off the long
+   * pick for LONG_FOOTAGE_SKIP_DAYS. A single-game documentary is checked at its pick. Default on.
+   */
+  longFootagePrecheck: boolean;
+  longFootageBareMax: number;
+  longFootageSkipDays: number;
+  /**
+   * ARCHIVE_LONGPLAYS (11 Dec 2026, src/assets/archivelongplay.ts): a long video's game chapters take moving footage
+   * from the game's longplay on archive.org (World of Longplays and the like), matched strictly to the game and its
+   * original platform, cut over HTTP and cached (ARCHIVE_LONGPLAY_DIR; the Mac's external drive beside the YouTube
+   * library when writable, at most ARCHIVE_LONGPLAY_MAX_GB), through the same clip checks as licensed gameplay.
+   * ARCHIVE_LONGPLAY_WINDOWS windows of ARCHIVE_LONGPLAY_WINDOW_SECONDS per chapter. Default on.
+   */
+  archiveLongplays: boolean;
+  archiveLongplayDir: string;
+  archiveLongplayMaxGb: number;
+  archiveLongplayWindows: number;
+  archiveLongplayWindowSeconds: number;
+  /**
+   * ARCHIVE_LONGPLAY_LICENSED_ONLY: only longplays whose uploader gave a public domain, CC0, CC BY or CC BY-SA licence
+   * (default false: most World of Longplays items state none; the clips are muted and credited to their uploader).
+   */
+  archiveLongplayLicensedOnly: boolean;
+  /**
+   * LONG_FOOTAGE_PRECHECK_MIN: the projected moving share a long video must reach to be written and voiced (0-1).
+   * Empty: LONG_MOVING_MIN. Lower it to keep the render's moving gate strict while the precheck only stops the videos
+   * that would die on the empty slate.
+   */
+  longFootagePrecheckMin?: number;
+  /**
    * STEAM_EDITIONS: a ranking entry may take a later Steam edition of the same game (a Legendary, Deluxe or "(2010)
    * Edition", a remaster or a collection that contains it) where the year rule used to refuse any page more than a
    * year off: Mass Effect 1, 2, 3 and Andromeda all lost their Steam trailers and screenshots to it. Remakes and
@@ -3085,6 +3119,21 @@ export function loadConfig(): Config {
     longMovingFill: bool("LONG_MOVING_FILL", true),
     longMovingMin: Math.min(0.95, Math.max(0, Number(str("LONG_MOVING_MIN", "0.6")) || 0)),
     longMovingRounds: Math.min(4, Math.max(0, int("LONG_MOVING_ROUNDS", 2))),
+    longFootagePrecheck: bool("LONG_FOOTAGE_PRECHECK", true),
+    longFootageBareMax: Math.min(1, Math.max(0, Number(str("LONG_FOOTAGE_BARE_MAX", "0.25")) || 0)),
+    longFootageSkipDays: Math.min(90, Math.max(0, int("LONG_FOOTAGE_SKIP_DAYS", 14))),
+    archiveLongplays: bool("ARCHIVE_LONGPLAYS", true),
+    archiveLongplayDir: str("ARCHIVE_LONGPLAY_DIR", ""),
+    archiveLongplayMaxGb: Math.max(1, int("ARCHIVE_LONGPLAY_MAX_GB", 20)),
+    archiveLongplayWindows: Math.min(12, Math.max(1, int("ARCHIVE_LONGPLAY_WINDOWS", 4))),
+    archiveLongplayWindowSeconds: Math.min(600, Math.max(30, int("ARCHIVE_LONGPLAY_WINDOW_SECONDS", 150))),
+    archiveLongplayLicensedOnly: bool("ARCHIVE_LONGPLAY_LICENSED_ONLY", false),
+    ...(() => {
+      const v = Number(str("LONG_FOOTAGE_PRECHECK_MIN", ""));
+      return str("LONG_FOOTAGE_PRECHECK_MIN", "") !== "" && Number.isFinite(v)
+        ? { longFootagePrecheckMin: Math.min(1, Math.max(0, v)) }
+        : {};
+    })(),
     steamEditions: bool("STEAM_EDITIONS", true),
     longTopupSteam: bool("LONG_TOPUP_STEAM", false),
     steamLookupRetry: str("STEAM_LOOKUP_RETRY", "")

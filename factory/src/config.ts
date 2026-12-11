@@ -1456,6 +1456,8 @@ export interface Config {
   /** APPLE_SMART_CROP (Mac mini only, off until switched on): Apple Vision follows the subject so a wide clip's
    * upright crop keeps the action in frame, not the middle third (src/render/smartcrop.ts). */
   appleSmartCrop: boolean;
+  /** FACE_TOP_CROP (default on; false turns it off): a smart-cropped clip with a face sits so the head is a third down the frame, not the chest. */
+  faceTopCrop: boolean;
   /** APPLE_SUBJECT_LIFT (Mac mini only, off until switched on): Apple Vision's foreground mask cuts the subject out
    * for thumbnails and the Short's opening poster, ahead of the depth model (src/assets/applevision.ts). */
   appleSubjectLift: boolean;
@@ -2937,6 +2939,8 @@ export function loadConfig(): Config {
   shortPip: bool("SHORT_PIP", false),
   shortVivid: bool("SHORT_VIVID", false),
   appleSmartCrop: bool("APPLE_SMART_CROP", false),
+  /** FACE_TOP_CROP: a smart-cropped clip with a face in it sits so the head is a third down the frame, not the chest (default on; false turns it off). */
+  faceTopCrop: bool("FACE_TOP_CROP", true),
   appleSubjectLift: bool("APPLE_SUBJECT_LIFT", false),
   appleHwEncode: bool("APPLE_HW_ENCODE", false),
   fillFrame: bool("FILL_FRAME", false),

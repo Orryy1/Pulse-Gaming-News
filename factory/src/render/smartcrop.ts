@@ -30,6 +30,9 @@ export interface FrameBoxes {
 export interface ClipCrop {
   aspect: number;
   path: Array<[number, number]>;
+  /** FACE_TOP_CROP: where the picture sits up and down in the frame (object-position y, 0-100), set when
+   *  a face was found so the head stays in the upper part of the frame and not the chest. */
+  y?: number;
 }
 
 /** The zoom Background.tsx's Clip puts on full-bleed trailer clips to hide burned-in subtitles. */
@@ -184,10 +187,39 @@ export function cropPosition(aspect: number, x: number, y = "46%"): string {
   return `${(((c - cover / 2) / (1 - cover)) * 100).toFixed(2)}% ${y}`;
 }
 
+/** Where the head sits in the upright frame's window, from the top (a third down is the usual headroom). */
+export const FACE_FRAME_Y = 0.3;
+
+/**
+ * The up-and-down object-position (0-100) that puts the typical face of a clip a third of the way down the
+ * frame, or undefined when no face was seen in enough frames (the clip then keeps its centre height). The
+ * zoom leaves only 1/zoom of the picture's height showing, so the slack to move in is small but enough to
+ * stop a close-up from landing on the chest.
+ */
+export function faceCropY(
+  frames: Array<{ boxes?: FrameBoxes }>,
+  zoom = CLIP_ZOOM,
+): number | undefined {
+  const ys: number[] = [];
+  for (const f of frames) {
+    const face = (f.boxes?.faces ?? [])
+      .filter((b) => b.w > 0 && b.h > 0 && b.c >= 0.4)
+      .sort((p, q) => q.w * q.h - p.w * p.h)[0];
+    if (face) ys.push(face.y + face.h / 2);
+  }
+  if (ys.length < 2 || ys.length < frames.length / 4) return undefined;
+  ys.sort((a, b) => a - b);
+  const fy = ys[Math.floor(ys.length / 2)]!;
+  const vh = 1 / zoom;
+  const top = fy - FACE_FRAME_Y * vh;
+  return round(Math.min(100, Math.max(0, (top / (1 - vh)) * 100)), 1);
+}
+
 /** A clip's crop from Vision's finds in frames sampled at `times` (seconds); undefined to keep the centre. */
 export function clipCrop(
   aspect: number,
   frames: Array<{ t: number; boxes?: FrameBoxes }>,
+  faceTop = false,
 ): ClipCrop | undefined {
   const win = cropWindow(aspect);
   if (win.cover >= 1) return undefined;
@@ -198,5 +230,9 @@ export function clipCrop(
     })),
     { lo: win.lo, hi: win.hi },
   );
-  return path ? { aspect: round(aspect, 4), path } : undefined;
+  if (!path) return undefined;
+  const y = faceTop ? faceCropY(frames) : undefined;
+  return y === undefined
+    ? { aspect: round(aspect, 4), path }
+    : { aspect: round(aspect, 4), path, y };
 }

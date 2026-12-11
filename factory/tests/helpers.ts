@@ -144,6 +144,7 @@ export function testConfig(
     shortPip: false,
     mentionMaxPerShort: 5,
     appleSmartCrop: false,
+    faceTopCrop: true,
     appleSubjectLift: false,
     appleHwEncode: false,
     fillFrame: false,

@@ -295,6 +295,8 @@ const Clip: React.FC<{
         objectPosition: crop
           ? cropPosition(crop.aspect, cropAt(crop.path, (trimFrom + frame) / fps))
           : "center 46%",
+        // FACE_TOP_CROP: a wide clip has no spare height under cover, so the zoom's origin moves the window.
+        transformOrigin: crop?.y === undefined ? undefined : `50% ${crop.y}%`,
         filter: framed ? undefined : footageFilter,
         transform: `scale(${punch * SUBTITLE_CROP})`,
       }}

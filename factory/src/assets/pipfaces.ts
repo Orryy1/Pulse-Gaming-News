@@ -35,6 +35,8 @@ export interface FrameFit {
   aspect: number;
   cx: number;
   zoom: number;
+  /** The zoom's origin down the picture (0-1, default the middle): a face-top crop (FACE_TOP_CROP) zooms about it. */
+  oy?: number;
   panel?: { x: number; y: number; w: number; h: number };
 }
 
@@ -56,7 +58,7 @@ export function boxInFrame(b: Box, fit: FrameFit): Box | undefined {
   const vh = (a >= areaAspect ? 1 : a / areaAspect) / z;
   const cx = Math.min(1 - vw / 2, Math.max(vw / 2, fit.cx));
   const left = cx - vw / 2;
-  const top = 0.5 - vh / 2;
+  const top = (fit.oy ?? 0.5) * (1 - vh);
   const x0 = Math.max(0, (b.x - left) / vw);
   const y0 = Math.max(0, (b.y - top) / vh);
   const x1 = Math.min(1, (b.x + b.w - left) / vw);
@@ -121,7 +123,13 @@ export function sampleAt(
       frame,
       file: path.resolve(dir, c.file),
       at,
-      fit: { aspect: aspect ?? 16 / 9, cx, zoom: CLIP_ZOOM, ...panel },
+      fit: {
+        aspect: aspect ?? 16 / 9,
+        cx,
+        zoom: CLIP_ZOOM,
+        ...(c.crop?.y !== undefined && (!shot.framed || clean) ? { oy: c.crop.y / 100 } : {}),
+        ...panel,
+      },
       ...(aspect ? {} : { guessed: true }),
     };
   }

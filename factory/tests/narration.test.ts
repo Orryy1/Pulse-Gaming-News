@@ -487,15 +487,63 @@ test("'04' said as 'oh four' is the script's '04', however Whisper writes it (Ac
   assert.equal(checkNarration(say("is 05 at number two"), say("is 4 at number two")).ok, false);
 });
 
-test("a lone figure Whisper adds is kept for the record and fails nothing", () => {
-  const script = say("The series spent the next 20 years proving its stories were worth keeping");
-  const heard = [...script.slice(0, 4), { text: "0", start: 1.3, end: 1.35 }, ...script.slice(4)];
-  const check = checkNarration(script, heard);
-  assert.equal(check.ok, true);
-  assert.deepEqual(check.issues.map((x) => x.heard), ["0"]);
-  assert.equal(countsAgainst(check.issues[0]!), false);
+test("a lone figure Whisper adds fails nothing once a second listen does not hear it; a doubled figure still fails", async () => {
+  const script = say("The series spent the next 20 years proving its stories were worth keeping and a lot more after that");
+  const seconds = script.at(-1)!.end! + 10;
+  const clip = (words: typeof script) => async (from: number, to: number) =>
+    words.filter((w) => w.start >= from && w.start < to).map((w) => ({ ...w, start: w.start - from, end: w.end! - from }));
+  const breath = [...script.slice(0, 4), { text: "0", start: 1.3, end: 1.35 }, ...script.slice(4)];
+  const check = checkNarration(script, breath);
+  assert.equal(check.ok, false);
+  const clean = await relistenUnscripted(check, seconds, clip(script), undefined, script);
+  assert.equal(clean.ok, true);
+  assert.deepEqual(clean.issues.map((x) => [x.heard, x.unheard]), [["0", true]]);
+  assert.equal(countsAgainst(clean.issues[0]!), false);
+  // "the next 20 20 years", heard again: a fault (voiced again), never confirmed (a stop): a figure is Whisper's to repeat.
+  const doubled = [...script.slice(0, 6), { text: "20", start: 2.2, end: 2.3 }, ...script.slice(6)];
+  const twice = await relistenUnscripted(checkNarration(script, doubled), seconds, clip(doubled), undefined, script);
+  assert.equal(twice.ok, false);
+  assert.equal(twice.issues[0]!.confirmed, undefined);
+  assert.equal(twice.issues[0]!.unheard, undefined);
   // A word is still a fault.
   assert.equal(checkNarration(script, [...script.slice(0, 4), { text: "even", start: 1.3, end: 1.5 }, ...script.slice(4)]).ok, false);
+});
+
+test("a word or two heard again is confirmed only as heardAgain would confirm it", async () => {
+  const script = say("and here is how the whole long story of the series finally comes to an end tonight for all of us");
+  const clip = (words: typeof script) => async (from: number, to: number) =>
+    words.filter((w) => w.start >= from && w.start < to).map((w) => ({ ...w, start: w.start - from, end: w.end! - from }));
+  const end = script.at(-1)!.end!;
+  // The last seconds: Whisper writes "Thank you." over silence on the clip too. Still a fault, never a stop.
+  const thanks = [...script, ...say("Thank you.", end + 0.3)];
+  const tail = await relistenUnscripted(checkNarration(script, thanks), end + 1.5, clip(thanks), undefined, script);
+  assert.equal(tail.ok, false);
+  assert.equal(tail.issues[0]!.confirmed, undefined);
+  assert.deepEqual(wordFaults(tail.issues, []), []);
+  // A laugh the voice acted, mid-file, and a word under four letters: heard again, never confirmed.
+  for (const text of ["Haha.", "but"]) {
+    const added = [...script.slice(0, 5), { text, start: 1.6, end: 1.7 }, ...script.slice(5)];
+    const r = await relistenUnscripted(checkNarration(script, added), end + 30, clip(added), undefined, script);
+    assert.equal(r.ok, false, text);
+    assert.equal(r.issues[0]!.confirmed, undefined, text);
+  }
+  // A real word mid-file, heard again with the clip's clock 0.8 s off the script's: confirmed.
+  const added = [...script.slice(0, 5), { text: "tragic", start: 1.6, end: 1.7 }, ...script.slice(5)];
+  const late = added.map((w) => ({ ...w, start: w.start + 0.8, end: w.end! + 0.8 }));
+  const check = checkNarration(script, late);
+  const r = await relistenUnscripted(check, end + 30, clip(late), undefined, script);
+  assert.equal(r.issues.find((x) => x.heard === "tragic")?.confirmed, true);
+  // Said once, with the same 0.8 s offset: not heard again.
+  const once = script.map((w) => ({ ...w, start: w.start + 0.8, end: w.end! + 0.8 }));
+  const ghost = [...once.slice(0, 5), { text: "tragic", start: 2.4, end: 2.5 }, ...once.slice(5)];
+  const g = await relistenUnscripted(checkNarration(script, ghost), end + 30, clip(once), undefined, script);
+  assert.equal(g.issues.find((x) => x.heard === "tragic")?.unheard, true);
+  // At most SHORT_RELISTENS listens a check: the rest count as they are.
+  let listens = 0;
+  const many = script.flatMap((w, i) => (i < 12 ? [w, { text: "extra", start: w.start + 0.1, end: w.start + 0.2 }] : [w]));
+  const capped = await relistenUnscripted(checkNarration(script, many), end + 30, async (from, to) => (listens++, clip(script)(from, to)), undefined, script);
+  assert.equal(listens, 8);
+  assert.equal(capped.ok, false);
 });
 
 test("a word Whisper doubles or tacks onto a name is listened to again in its own seconds (Ace Combat ranking, 11 Dec 2026)", async () => {

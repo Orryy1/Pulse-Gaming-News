@@ -923,18 +923,20 @@ export const loneFigure = (x: Pick<NarrationIssue, "meant" | "heard">): boolean 
 const fewExtra = (x: Pick<NarrationIssue, "meant" | "heard">): boolean =>
   !x.meant.trim() && x.heard.split(/\s+/).flatMap(tokens).length < UNSCRIPTED_WORDS;
 /**
- * Does this issue fail the narration (11 Dec 2026)? Not a lone figure (loneFigure), and not a word or two the script never
- * had that a second listen to their own seconds did not hear again (relistenUnscripted): the Ace Combat ranking was voiced
- * again whole for "missions." heard twice where the voice said it once, and "Zero." heard in the last 60 ms of "Ustio."
- * Both stay in the issues for the record; they never cost a voicing, a take redone or a stop.
+ * Does this issue fail the narration (11 Dec 2026)? Not a word or two (a lone figure among them) the script never had that a
+ * second listen to their own seconds did not hear again (relistenUnscripted): the Ace Combat ranking was voiced again whole
+ * for "missions." heard twice where the voice said it once, "Zero." heard in the last 60 ms of "Ustio." and a "0" that was
+ * the voice's "oh four". They stay in the issues for the record; they never cost a voicing, a take redone or a stop.
  */
-export const countsAgainst = (x: NarrationIssue): boolean => !loneFigure(x) && !(x.unheard && fewExtra(x));
+export const countsAgainst = (x: NarrationIssue): boolean => !(x.unheard && fewExtra(x));
 /** Seconds either side of a word or two heard that the script never had, listened to again (relistenUnscripted). */
 export const SHORT_RELISTEN_S = 2.5;
 /** At most this many such words are listened to again in one check: each is a Whisper run of its own. */
 export const SHORT_RELISTENS = 8;
 /** Words Whisper writes where nobody spoke (its training's sign-offs), never evidence of the voice's own slip. */
 const INVENTED = new Set("thank thanks watching subscribe subtitles subtitle captions amara".split(" "));
+/** A word that may confirm a slip heard again: four letters or more, never one Whisper invents, a laugh or a hum. */
+const confirmable = (t: string): boolean => t.length >= 4 && !INVENTED.has(t) && !/^(h+a+)+h*$|^h+m+$|^u+[hm]+$/.test(t);
 
 /**
  * Faults heard again at the same place in the next take, marked confirmed (4 Dec 2026: the Iron Man disc Short went out
@@ -957,7 +959,7 @@ export function heardAgain(
     return x.heard
       .split(/\s+/)
       .flatMap(tokens)
-      .filter((t) => t.length >= 4 && !meant.has(t) && !INVENTED.has(t) && !/^(h+a+)+h*$|^h+m+$|^u+[hm]+$/.test(t));
+      .filter((t) => !meant.has(t) && confirmable(t));
   };
   return now.map((x) => {
     // A word a second listen to this very audio did not hear is not confirmed by an echo from the voicing before.
@@ -993,9 +995,11 @@ export async function relistenUnscripted(
     const said = issue.heard.split(/\s+/).flatMap(tokens);
     // A word or two the script never had (11 Dec 2026, the Ace Combat ranking: Whisper heard "missions." twice where the
     // voice said it once, the second over silence, and "Zero." in the last 60 ms of "Ustio."; a second listen to the same
-    // seconds heard neither): its own five seconds are heard again and checked against the script's words there. Heard
-    // again, it is confirmed; not heard, it is marked unheard and fails nothing (countsAgainst).
-    if (!issue.meant && said.length && said.length < UNSCRIPTED_WORDS && meant?.length && !loneFigure(issue) && shortListens < SHORT_RELISTENS) {
+    // seconds heard neither): its own five seconds are heard again and checked against the script's words there. Not heard
+    // again, it is marked unheard and fails nothing (countsAgainst). Heard again, it still fails the check, but is confirmed
+    // (a stop, not a retry: src/pipeline.ts) only as heardAgain would: never a lone figure, a word under four letters, one
+    // Whisper invents, a laugh, or anything in the last HEARD_AGAIN_TAIL seconds, where silence says the same words twice.
+    if (!issue.meant && said.length && said.length < UNSCRIPTED_WORDS && meant?.length && shortListens < SHORT_RELISTENS) {
       shortListens++;
       const from = Math.max(0, issue.at - SHORT_RELISTEN_S);
       const to = Math.min(seconds, issue.at + SHORT_RELISTEN_S);
@@ -1005,13 +1009,16 @@ export async function relistenUnscripted(
           issues.push(issue);
           continue;
         }
-        const slice = meant.filter((w) => w.start >= from && w.start < to);
+        // A second wider than the clip: the script's clock may sit a little off the audio's, and a script word too many
+        // only makes a miss, which never counts as heard again below.
+        const slice = meant.filter((w) => w.start >= from - 1 && w.start < to + 1);
         const mine = new Set(said);
         // The window's own edges cut words in half: only an added word near the issue's own place counts.
         const echoed = checkNarration(slice, again, Infinity).issues.some(
           (x) => Math.abs(x.at - issue.at) <= 1.5 && x.heard.split(/\s+/).flatMap(tokens).some((t) => mine.has(t) && !x.meant.split(/\s+/).flatMap(tokens).includes(t)),
         );
-        issues.push(echoed ? { ...issue, confirmed: true } : { ...issue, unheard: true });
+        const sure = !loneFigure(issue) && issue.at < seconds - HEARD_AGAIN_TAIL && said.some(confirmable);
+        issues.push(!echoed ? { ...issue, unheard: true } : sure ? { ...issue, confirmed: true } : issue);
       } catch {
         issues.push(issue);
       }

@@ -77,6 +77,34 @@ export const VALUE_TYPES: ReadonlySet<ExplainerType> = new Set([
 
 /** The words a label may run to; the layout then fits it on at most two lines (./layout.ts). */
 export const LABEL_WORDS = 5;
+
+/**
+ * Frames after an explainer's last item lands by which every connector, counter and label has finished (the versus
+ * counter runs to 26 frames after its item and its bar to 30). Read by the renderer (index.tsx) and by the Shorts
+ * graphics frame check (src/gfxauditstep.ts cardDrawnBy), so both agree on when a board is fully drawn.
+ */
+export const EXPLAINER_SETTLE_AFTER: Record<ExplainerType, number> = {
+  steps: 24,
+  versus: 32,
+  chain: 24,
+  timeline: 20,
+  howmuch: 30,
+  cycle: 34,
+  anatomy: 26,
+  object3d: 26,
+};
+
+/** The frame (from the explainer's first frame) by which it is fully drawn: its last item down plus its settle. */
+export function explainerSettleFrame(
+  e: Pick<Explainer, "type">,
+  at: number[],
+  len: number,
+): number {
+  return Math.max(
+    0,
+    Math.min(len - 10, (at.at(-1) ?? 0) + EXPLAINER_SETTLE_AFTER[e.type]),
+  );
+}
 export const LABEL_CHARS = 30;
 export const VALUE_CHARS = 16;
 export const TITLE_WORDS = 5;

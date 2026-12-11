@@ -24,6 +24,10 @@ import {
   type ShortGfxInput,
 } from "./qa/gfxaudit.ts";
 import { framesNamed } from "./qa/vision.ts";
+import { explainerAt, shortExplainer } from "./render/components/explainers/ground.ts";
+import { explainerSettleFrame } from "./render/components/explainers/types.ts";
+import { HOUSE } from "./render/shortcraft.ts";
+import { FRAMES } from "./render/motion.ts";
 
 /** What the Short's render goes on with: the audited segments, stamps, shelf and craft. */
 export interface ShortGateOut {
@@ -165,10 +169,59 @@ export async function graphicsGateLong(
   return mute;
 }
 
-/** The frames the after-render check looks at: each card's settled moment (a second in, or its middle). */
+/**
+ * The frame (from a card's first frame) by which everything on it has landed, or 0 when a second in is enough.
+ * The date card (cards/Timeline.tsx) brings its new date in 40 frames after it starts and its month pill at 58,
+ * each with a spring; an explainer (explainers/*) brings each item in on the word that names it, so a versus
+ * board's second side can land seconds in. Sampled a second in, the check saw "SEP 2003 / WAS" with no new date
+ * and a VS with one side, and failed six Shorts in a week as "half drawn" (3 to 10 Dec 2026).
+ */
+export const TIMELINE_DRAWN_FRAMES = FRAMES.ruleLead + 54 + 12;
+export function cardDrawnBy(
+  input: Pick<ShortGfxInput, "segments" | "words" | "plan">,
+  key: string,
+  from: number,
+  len: number,
+): number {
+  const m = /^card(\d+)$/.exec(key);
+  const seg = m ? input.segments[Number(m[1])] : undefined;
+  if (!seg) return 0;
+  const i = Number(m![1]);
+  const fps = input.plan.fps;
+  // The line's frames as the renderer reads them (src/render/Short.tsx segmentStarts / segmentEnds).
+  const line = {
+    start: i === 0 ? 0 : Math.round(seg.start * fps),
+    end:
+      i === input.segments.length - 1
+        ? input.plan.totalFrames
+        : Math.round(input.segments[i + 1]!.start * fps),
+  };
+  // An explainer is drawn only when its window is long enough to read (Short.tsx explainerShown); otherwise the card is.
+  if (seg.explainer?.items.length && shortExplainer(seg.explainer, input.words, line, fps)) {
+    // The same words, measured from the board's first frame, that the renderer gives it (src/render/Short.tsx).
+    const words = input.words
+      .filter((w) => w.start >= from / fps - 0.05 && w.start < (from + len) / fps)
+      .map((w) => ({ text: w.text, start: w.start - from / fps, end: w.end - from / fps }));
+    const at = explainerAt(seg.explainer, words, fps, len);
+    return at.length ? explainerSettleFrame(seg.explainer, at, len) : 0;
+  }
+  // The house date card only (cards/Timeline.tsx, drawn with both dates); a vertical look builds its own way.
+  const look = input.plan.craft?.cards.find((c) => c.segment === i)?.look;
+  if (look !== undefined && look !== HOUSE) return 0;
+  const v = seg.visual;
+  if (v?.kind === "timeline" && v.date_from && v.date_to) return TIMELINE_DRAWN_FRAMES;
+  return 0;
+}
+
+/**
+ * The frames the after-render check looks at: each card's settled moment (a second in, or its middle). With
+ * `settle` (CARD_CHECK_SETTLE), a card that builds later than that is looked at once it has landed
+ * (cardDrawnBy), never inside its exit fade.
+ */
 export function cardCheckTimes(
   input: ShortGfxInput,
   max = 6,
+  opts: { settle?: boolean } = {},
 ): Array<{ key: string; t: number }> {
   const fps = input.plan.fps;
   return shortElements(input)
@@ -177,10 +230,16 @@ export function cardCheckTimes(
         (e.kind === "card" || e.kind === "take" || e.kind === "entry") &&
         e.to - e.from >= 12,
     )
-    .map((e) => ({
-      key: e.key,
-      t: (e.from + Math.min(30, Math.floor((e.to - e.from) / 2))) / fps,
-    }))
+    .map((e) => {
+      const len = e.to - e.from;
+      let at = Math.min(30, Math.floor(len / 2));
+      if (opts.settle) {
+        const need = cardDrawnBy(input, e.key, e.from, len);
+        const latest = len - FRAMES.exit - 4;
+        if (need > at && latest > at) at = Math.min(need, latest);
+      }
+      return { key: e.key, t: (e.from + at) / fps };
+    })
     .slice(0, max);
 }
 

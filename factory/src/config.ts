@@ -1254,6 +1254,11 @@ export interface Config {
   graphicsAudit: GraphicsAuditMode;
   /** GRAPHICS_FRAME_CHECK: after a Short renders, each card's settled frame is checked for clipped or overlapping text. */
   graphicsFrameCheck: boolean;
+  /**
+   * CARD_CHECK_SETTLE (default on): the Shorts graphics frame check looks at a card once its last part has landed
+   * (the date card's new date, an explainer's last item), not a second in (src/gfxauditstep.ts cardDrawnBy).
+   */
+  cardCheckSettle: boolean;
   graphicsPrepassMax: number; // graphics checked as stills before the render, at most
   /** Full re-renders the post-render graphics check may ask for; past that it accepts the video with the faults muted. */
   graphicsRerenderPasses: number;
@@ -2768,6 +2773,7 @@ export function loadConfig(): Config {
     graphicsSecondLook: bool("GRAPHICS_SECOND_LOOK", false),
     graphicsAudit: graphicsAuditMode(process.env.GRAPHICS_AUDIT),
     graphicsFrameCheck: bool("GRAPHICS_FRAME_CHECK", false),
+    cardCheckSettle: bool("CARD_CHECK_SETTLE", true),
     graphicsPrepassMax: int("GRAPHICS_PREPASS_MAX", 200),
     graphicsRerenderPasses: int("GRAPHICS_RERENDER_PASSES", 1),
     graphicsPostcheckMax: int("GRAPHICS_POSTCHECK_MAX", 32),

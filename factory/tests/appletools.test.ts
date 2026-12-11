@@ -274,3 +274,36 @@ test("all three Apple settings are off unless switched on", () => {
     });
   }
 });
+
+// FACE_TOP_CROP (11 Dec 2026): six picture-check fails in 24 h were crops landing on a chest.
+test("faceCropY puts a face a third down the frame, only when faces were seen", async () => {
+  const { faceCropY, clipCrop, cropPosition, CLIP_ZOOM } = await import("../src/render/smartcrop.ts");
+  const face = (y: number) => ({
+    boxes: { salient: [], objects: [], humans: [], animals: [], faces: [{ x: 0.4, y, w: 0.1, h: 0.16, c: 0.9 }] },
+  });
+  // Face centre at 0.28 (a head high in the picture): the window moves down to put it a third in.
+  const mid = faceCropY([face(0.2), face(0.2), face(0.2)])!;
+  const vh = 1 / CLIP_ZOOM;
+  assert.ok(Math.abs(0.28 - (mid / 100) * (1 - vh) - 0.3 * vh) < 0.01, "face lands 30% down the window");
+  // A head near the top of the picture pins to the top edge; a low one pins to the bottom.
+  assert.equal(faceCropY([face(0.0), face(0.0)]), 0);
+  assert.equal(faceCropY([face(0.9), face(0.9)]), 100);
+  // No faces, one lone sighting, or faces in under a quarter of the frames: keep the centre height.
+  assert.equal(faceCropY([{}, {}, {}]), undefined);
+  assert.equal(faceCropY([face(0.4), {}, {}, {}, {}, {}, {}, {}]), undefined);
+  // Low-confidence faces are ignored.
+  const weak = { boxes: { ...face(0.4).boxes, faces: [{ x: 0.4, y: 0.4, w: 0.1, h: 0.1, c: 0.2 }] } };
+  assert.equal(faceCropY([weak, weak, weak]), undefined);
+  // clipCrop carries y only when asked, and the object-position takes it.
+  const frames = [0, 1, 2].map((t) => ({ t, ...face(0.2) }));
+  assert.equal(clipCrop(16 / 9, frames)!.y, undefined);
+  const crop = clipCrop(16 / 9, frames, true)!;
+  assert.equal(crop.y, mid);
+  // On screen the zoom's origin carries y: a face-top fit puts the face's frame position a third down.
+  const { boxInFrame } = await import("../src/assets/pipfaces.ts");
+  const fit = { aspect: crop.aspect, cx: 0.5, zoom: CLIP_ZOOM, oy: crop.y! / 100 };
+  const seen = boxInFrame({ x: 0.4, y: 0.2, w: 0.1, h: 0.16 }, fit)!;
+  assert.ok(Math.abs(seen.y + seen.h / 2 - 0.3) < 0.01, "face centre 30% down the frame");
+  const flat = boxInFrame({ x: 0.4, y: 0.2, w: 0.1, h: 0.16 }, { ...fit, oy: undefined })!;
+  assert.ok(flat.y + flat.h / 2 < 0.3, "centred zoom leaves the face higher up (cut near the top)");
+});

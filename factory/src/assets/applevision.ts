@@ -152,7 +152,10 @@ export async function readBoxes(
  * The smart crop of one clip file (absolute path): frames sampled at CROP_SAMPLE_FPS, Vision's finds in
  * each, smoothed into a path. Undefined off the Mac, on failure or when nothing was found.
  */
-export async function smartCrop(file: string): Promise<ClipCrop | undefined> {
+export async function smartCrop(
+  file: string,
+  faceTop = false,
+): Promise<ClipCrop | undefined> {
   if (!(await ready())) return undefined;
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "pulse-crop-"));
   try {
@@ -178,6 +181,7 @@ export async function smartCrop(file: string): Promise<ClipCrop | undefined> {
     return clipCrop(
       first.width / first.height,
       files.map((f, i) => ({ t: i / CROP_SAMPLE_FPS, boxes: boxes.get(f) })),
+      faceTop,
     );
   } catch (err) {
     log("warn", "smart crop not made; the clip keeps its centre crop", {

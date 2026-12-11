@@ -2,6 +2,10 @@
 
 Ranked list the weekly improvement task (Thursdays 11:00) works from. Top item first. Each entry says why, what to build and how we'll know it worked.
 
+## Candidate, 11 Dec (daily review): Short crops land on a chest, 6 picture-check fails in 24 h
+
+From 10 Dec 09:30 to 11 Dec 09:30 the final picture check failed six Shorts on "the crop is dominated by the character's chest, face cut off" (GTA VI Lucia, Cyberpunk Johnny Silverhand and others), each a re-render and some a Short. The vertical crop of 16:9 footage centres on the body, not the face. Build: when the crop's subject box is a person, keep the head in the top third (face box first, then the subject's upper edge), and add a still-render test on one of the failing clips. Measure: chest-crop fails per week back to 0 or 1.
+
 ## Next engine pick, 10 Dec 23:00: the comparison card caught "half drawn" in Shorts
 
 6 final-check fails in 7 days (3 Dec 19:32 to 10 Dec 19:50), each costing a re-render and some a Short: "the comparison card is half drawn: Switch 2 and VS visible, but the right-hand panel is missing", "Then and Now comparison is incomplete", "date comparison half drawn: crossed-out SEP 2003 and WAS, replacement date missing". InfoCards Versus brings its right side in 0.2 s after the left, inside the 1.2 s entrance guard, so it is probably not that card: find which graphic draws these (explainers/Versus.tsx, BoldIdeas, GtaKit, the date-change card), then check whether its second side waits for a spoken word beyond ENTRANCE_SECONDS (src/qa/graphicscheck.ts clearOfEntrances) or has an empty picture slot. Fix: the QA sampler waits for the whole reveal, or the card refuses to draw with one side empty. Judge by "half drawn" final-check fails (6 a week now). Data: D:/pulse-data/scratch/engine_qafail_20261210.txt.

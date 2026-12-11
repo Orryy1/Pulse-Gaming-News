@@ -97,3 +97,10 @@ Daily record of the 30-day growth sprint (21 Nov to 20 Dec 2026), written by the
 - Judge the fandom weighting: DONE, keep. Public Shorts (not LIVE), median views by week, GTA against the rest: w/c 16 Nov 111 v 285 (0/23 v 3/11 past 500 views); 23 Nov 33 v 631 (0/14 v 8/15); 30 Nov 125 v 229 (0/3 v 3/9); 7 Dec so far 1,006 v 885 (2/2 v 2/3). Non-GTA strong-fandom Shorts keep breaking out; weighting stays on (ANALYTICS_LOOP_SCORING=true).
 - Re-measure GTA saturation: DONE, no change. With GTA Shorts down to 2-3 a week, the last two (Samsung TV streaming, PC fans) both passed 890 views; saturation came from volume (20+ a week in mid-November). Cap stays at 2 a day; it is not the limit now. The limit is overall output: 5 Shorts public this week. Re-judge 17 Dec with the search Shorts verdict.
 - Fault work: watch fix sessions dead since 9 Dec (Claude signed out on the PC); guard built and live (see the fault ledger, 10 Dec). Owner step: inbox 45/45b.
+
+## Fri 11 Dec (daily review, about 09:40-11:00 UK)
+
+- vidIQ outlier pull for TikTok and Instagram: NOT DONE by the review. vidIQ calls belong to pulse-vidiq-weekly only (60-credit cap); its folder's newest file is 19 Nov, so the weekly task has not run since. Carried: the weekly task, then feed the outliers into the social cuts.
+- OWNER: Amazon US Associates account written to the inbox (50).
+- Carried from earlier days, not reached: Facebook step 1, the 14-day Facebook test, LIVE_CLIPS stream-moment Shorts, the GTA history compilation plan (due to publish Sat 12 Dec; not built).
+- Fault work: watch sessions still dead (the 10 Dec guard missed the API-key form); real-call check built and live. Card source notes now go back to the writer. See the fault ledger, 11 Dec.

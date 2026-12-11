@@ -682,3 +682,21 @@ test("log mode leaves the skip lists and the slot cap alone", async () => {
   assert.equal(await maybeSelectLongform(d.s), undefined);
   await d.db.close();
 });
+
+test("a precheck that cannot run never stops the video: it goes on to the narrator (final review, 11 Dec)", async () => {
+  const { db, s, voiced } = await rigVoice(async () => undefined);
+  const query = db.query.bind(db);
+  (s as { db: unknown }).db = new Proxy(db, {
+    get: (t, k) =>
+      k === "query"
+        ? (sql: string, params?: unknown[]) => {
+            if (/kind = 'long_footage_check'/.test(sql)) throw new Error("database went away");
+            return query(sql, params as never);
+          }
+        : Reflect.get(t, k),
+  });
+  await advance(s, (await getEpisode(db, "ep_long"))!);
+  assert.equal(voiced(), 1, "the narrator was asked");
+  assert.notEqual((await getEpisode(db, "ep_long"))!.status, "rejected");
+  await db.close();
+});

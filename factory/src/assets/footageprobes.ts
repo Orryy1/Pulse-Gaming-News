@@ -29,18 +29,45 @@ const OWN_VOD_SECONDS = 600;
 const STORE_PER_STORE = 3;
 const STORE_MAX = 4;
 
-let archiveDirMemo: { key: string; dir: string } | undefined;
+let archiveDirMemo: { key: string; dir: string; until?: number } | undefined;
+/** How long the DATA_DIR fallback is kept before the drive is asked again (the other drive checks keep theirs as long). */
+export const ARCHIVE_DRIVE_RECHECK_MS = 10 * 60_000;
 
-/** Where archive.org longplay windows and answers are kept (the external drive's answer asked once per process). */
-export function archiveDir(cfg: Pick<Config, "archiveLongplayDir" | "dataDir">): string {
+/**
+ * Where archive.org longplay windows and answers are kept. The external drive, once found writable, is remembered; the
+ * DATA_DIR fallback only for ARCHIVE_DRIVE_RECHECK_MS, so a drive that was asleep or unmounted is asked again (final
+ * review, 11 Dec), and the fallback is kept small (archiveCacheCapBytes).
+ */
+export function archiveDir(
+  cfg: Pick<Config, "archiveLongplayDir" | "dataDir">,
+  canWrite: (dir: string) => boolean = writableDir,
+  now: number = Date.now(),
+): string {
   const yt = wholeSettings().dir;
   const key = `${cfg.archiveLongplayDir}|${cfg.dataDir}|${yt}`;
-  if (archiveDirMemo?.key !== key)
-    archiveDirMemo = {
-      key,
-      dir: archiveCacheDir({ dir: cfg.archiveLongplayDir, dataDir: cfg.dataDir, ytWholeDir: yt, canWrite: writableDir }),
-    };
-  return archiveDirMemo.dir;
+  if (archiveDirMemo?.key === key && (archiveDirMemo.until === undefined || now < archiveDirMemo.until)) return archiveDirMemo.dir;
+  // The drive check is a child process that can block for seconds on a sleeping volume: a fallback is kept 10 minutes
+  // (with no drive set there is nothing to ask, so it is kept).
+  const dir = archiveCacheDir({ dir: cfg.archiveLongplayDir, dataDir: cfg.dataDir, ytWholeDir: yt, canWrite });
+  archiveDirMemo = isArchiveFallback(cfg, dir) && yt ? { key, dir, until: now + ARCHIVE_DRIVE_RECHECK_MS } : { key, dir };
+  return dir;
+}
+
+/** The DATA_DIR fallback's own cap: the main disk is not the place for a big cache. */
+export const ARCHIVE_FALLBACK_MAX_GB = 2;
+
+/** True when `dir` is the DATA_DIR fallback, not a set ARCHIVE_LONGPLAY_DIR or the external drive (pure). */
+export function isArchiveFallback(cfg: Pick<Config, "archiveLongplayDir" | "dataDir">, dir: string): boolean {
+  return !cfg.archiveLongplayDir && path.resolve(dir) === path.resolve(cfg.dataDir, "archivelongplay");
+}
+
+/** The cache's size cap in bytes: ARCHIVE_LONGPLAY_MAX_GB, at most ARCHIVE_FALLBACK_MAX_GB on the fallback (pure). */
+export function archiveCacheCapBytes(
+  cfg: Pick<Config, "archiveLongplayDir" | "dataDir" | "archiveLongplayMaxGb">,
+  dir: string,
+): number {
+  const gb = isArchiveFallback(cfg, dir) ? Math.min(cfg.archiveLongplayMaxGb, ARCHIVE_FALLBACK_MAX_GB) : cfg.archiveLongplayMaxGb;
+  return gb * 1024 ** 3;
 }
 
 /** Seconds of whole local copies of a game's playthroughs and game movies: an unreleased proxy, or a library copy. */

@@ -34,6 +34,8 @@ export const DEFAULT_ENTRY_SECONDS = 100;
 export interface EntrySupply {
   /** The entry's game (chapters of one game share its footage). */
   game: string;
+  /** Its release year: a remake of the same name is another pool of footage. */
+  year?: number;
   /** Narrated seconds the entry needs pictures for. */
   seconds: number;
   /** Trailers on the matched Steam page (undefined: no page for this game). */
@@ -100,8 +102,9 @@ export interface Projection {
 export function projectFootage(entries: EntrySupply[], o: ProjectOptions): Projection {
   const windowCap = (o.archiveWindows ?? 4) * (o.archiveWindowSeconds ?? 150) * ARCHIVE_WINDOW_YIELD;
   const pools = new Map<string, { trailers: number; scene: number; own: number; archive: number }>();
+  const poolKey = (e: EntrySupply) => `${canonicalGame(e.game) || e.game.toLowerCase()}|${e.year ?? ""}`;
   for (const e of entries) {
-    const k = canonicalGame(e.game) || e.game.toLowerCase();
+    const k = poolKey(e);
     if (pools.has(k)) continue;
     const movies = e.steamMovies ?? e.storeVideos ?? 0;
     pools.set(k, {
@@ -114,7 +117,7 @@ export function projectFootage(entries: EntrySupply[], o: ProjectOptions): Proje
   }
   const out: EntryProjection[] = [];
   for (const e of entries) {
-    const pool = pools.get(canonicalGame(e.game) || e.game.toLowerCase())!;
+    const pool = pools.get(poolKey(e))!;
     let left = Math.max(0, e.seconds);
     const take = (have: number, cap = Infinity) => {
       const got = Math.max(0, Math.min(left, have, cap));
@@ -198,32 +201,41 @@ export interface SupplyDeps {
 /**
  * Every entry's supply, one lookup failure never failing the rest: it counts as nothing and is named in `unknown`, so
  * the projection can tell "none there" from "could not ask". The stores' answers are left out of that (a store that
- * refuses, as Xbox's does, would make every check inconclusive); they count as nothing when they fail.
+ * refuses, as Xbox's does, would make every check inconclusive); they count as nothing when they fail. Every lookup is
+ * made once per game and year (a documentary's nine chapters of one game ask Steam, the stores and archive.org once).
  */
 export async function probeSupply(entries: SupplyEntry[], d: SupplyDeps): Promise<EntrySupply[]> {
   const out: EntrySupply[] = [];
-  const perGame = new Map<string, Promise<{ scene: number; own: number; unknown: string[] }>>();
+  type GameSupply = {
+    steam?: { movies: number; capSeconds: number };
+    store?: number;
+    scene: number;
+    own: number;
+    archive: number;
+    unknown: string[];
+  };
+  const perGame = new Map<string, Promise<GameSupply>>();
   for (const e of entries) {
-    const unknown: string[] = [];
-    const failed = (what: string) => () => (unknown.push(what), undefined);
-    const steam = await d.steam(e).catch(failed("steam"));
-    const store = steam ? undefined : await (d.store?.(e) ?? Promise.resolve(0)).catch(() => 0);
-    const k = canonicalGame(e.game_title);
+    // Per game and release: a remake of the same name (Resident Evil 2 of 1998 and of 2019) is asked about on its own.
+    const k = `${canonicalGame(e.game_title) || e.game_title.toLowerCase()}|${e.year ?? ""}|${(e.steam_search_term ?? "").toLowerCase()}`;
     if (!perGame.has(k))
       perGame.set(
         k,
         (async () => {
-          const bad: string[] = [];
-          const scene = await (d.scene?.(e.game_title) ?? Promise.resolve(0)).catch(() => (bad.push("scene"), 0));
-          const own = await (d.own?.(e.game_title) ?? Promise.resolve(0)).catch(() => (bad.push("own"), 0));
-          return { scene, own, unknown: bad };
+          const unknown: string[] = [];
+          const failed = (what: string) => () => (unknown.push(what), undefined);
+          const steam = await d.steam(e).catch(failed("steam"));
+          const store = steam ? undefined : await (d.store?.(e) ?? Promise.resolve(0)).catch(() => 0);
+          const scene = await (d.scene?.(e.game_title) ?? Promise.resolve(0)).catch(() => (unknown.push("scene"), 0));
+          const own = await (d.own?.(e.game_title) ?? Promise.resolve(0)).catch(() => (unknown.push("own"), 0));
+          const archive = (await (d.archive?.(e) ?? Promise.resolve(0)).catch(failed("archive"))) ?? 0;
+          return { ...(steam ? { steam } : {}), ...(store ? { store } : {}), scene, own, archive, unknown };
         })(),
       );
-    const { scene, own, unknown: gameUnknown } = await perGame.get(k)!;
-    unknown.push(...gameUnknown);
-    const archive = (await (d.archive?.(e) ?? Promise.resolve(0)).catch(failed("archive"))) ?? 0;
+    const { steam, store, scene, own, archive, unknown } = await perGame.get(k)!;
     out.push({
       game: e.game_title,
+      ...(e.year ? { year: e.year } : {}),
       seconds: e.seconds && e.seconds > 0 ? e.seconds : DEFAULT_ENTRY_SECONDS,
       ...(steam ? { steamMovies: steam.movies } : {}),
       ...(store ? { storeVideos: store } : {}),
@@ -231,7 +243,7 @@ export async function probeSupply(entries: SupplyEntry[], d: SupplyDeps): Promis
       sceneSeconds: scene,
       ownSeconds: own,
       archiveSeconds: archive,
-      ...(unknown.length ? { unknown } : {}),
+      ...(unknown.length ? { unknown: [...unknown] } : {}),
     });
   }
   return out;

@@ -8,6 +8,7 @@ import {
   archiveCredit,
   archiveSearchUrl,
   findLongplays,
+  itemYearOf,
   longplayTitleReason,
   parseLength,
   platformsNamed,
@@ -28,12 +29,15 @@ test("archive longplay: the right game on its own platform is taken (real World 
     ["SNES Longplay [315] The Legend of Zelda A Link to the Past a", "The Legend of Zelda: A Link to the Past", 1991],
     ["NES Longplay - The Legend Of Zelda (US)", "The Legend of Zelda", 1986],
     ["Game Boy Color Longplay [027] The Legend of Zelda: Oracle of Ages", "The Legend of Zelda: Oracle of Ages", 2001],
-    ["Nintendo 3DS Longplay [012] The Legend of Zelda: A Link Between Worlds", "The Legend of Zelda: A Link Between Worlds", 2013],
+
     ["NES Longplay [224] Final Fantasy 1", "Final Fantasy", 1987],
     ["SNES_Longplay-053-Final_Fantasy_IV", "Final Fantasy IV", 1991],
     ["PSX Longplay [006] Final Fantasy VIII", "Final Fantasy VIII", 1999],
-    ["PS3 Longplay [012] Final Fantasy XIII", "Final Fantasy XIII", 2009],
-    ["Longplay 0003 Final Fantasy 13 Xbox360", "Final Fantasy XIII", 2009],
+    ["Xbox Longplay [004] Ninja Gaiden", "Ninja Gaiden", 2004],
+    ["Longplay 0003 Final Fantasy XII PS2", "Final Fantasy XII", 2006],
+    ["PSX Longplay [123] Resident Evil 2", "Resident Evil 2", 1998],
+    // A year that is the game's own name says nothing about the release.
+    ["PS2 Longplay FIFA Football 2003", "FIFA Football 2003", 2002],
   ];
   for (const [title, game, year] of ok) assert.equal(longplayTitleReason(title, game, year), undefined, title);
 });
@@ -53,7 +57,7 @@ test("archive longplay: other games, later versions and not-plain play are refus
     // Another entry of the series, a sequel's numbering, a review and a music upload.
     ["Game Boy Color Longplay [026] The Legend of Zelda: Oracle of Seasons", "The Legend of Zelda: Oracle of Ages", 2001, /not this game/],
     ["NES Longplay [100] Zelda II - The Adventure of Link", "The Legend of Zelda", 1986, /not this game/],
-    ["Xbox 360 Longplay 070 Final Fantasy XIII-2", "Final Fantasy XIII", 2009, /not this game/],
+    ["PS2 Longplay 070 Final Fantasy X-2", "Final Fantasy X", 2001, /not this game/],
     ["The Legend of Zelda: The Minish Cap review", "The Legend of Zelda: The Minish Cap", 2004, /not a longplay/],
     ["Minish Cap Longplay soundtrack", "The Legend of Zelda: The Minish Cap", 2004, /another version/],
   ];
@@ -73,7 +77,8 @@ test("archive longplay: the writer's platforms decide the version (review, 11 De
     ["SNES Longplay [123] Final Fantasy III", "Final Fantasy III", 1990, "NES", /another platform/],
     ["PC Longplay [500] Final Fantasy VI", "Final Fantasy VI", 1994, "SNES", /another platform/],
     // A remake's entry never takes the original's play.
-    ["Game Boy Longplay [090] The Legend of Zelda: Link's Awakening", "The Legend of Zelda: Link's Awakening", 2019, "Nintendo Switch", /another platform/],
+    ["Game Boy Longplay [090] The Legend of Zelda: Link's Awakening", "The Legend of Zelda: Link's Awakening", 2019, "Nintendo Switch", /released in 2019/],
+    ["Game Boy Advance Longplay - Final Fantasy Adventure", "Final Fantasy Adventure", 2003, "Game Boy", /another platform/],
     ["Android Longplay - Final Fantasy", "Final Fantasy", 1987, "NES", /later platform|another platform/],
   ];
   for (const [title, game, year, platforms, why] of no)
@@ -83,6 +88,37 @@ test("archive longplay: the writer's platforms decide the version (review, 11 De
   assert.deepEqual([...platformsNamed("SNES, Wii Virtual Console")], ["Super Nintendo", "Wii"]);
   assert.deepEqual([...platformsNamed("Nintendo Entertainment System")], ["NES"]);
   assert.deepEqual([...platformsNamed("")], []);
+});
+
+test("archive longplay: a newer game's name on an older game is refused (review, 11 Dec)", () => {
+  // Longplays are only for games before 2008: the 2023 Resident Evil 4 and the 2013 Tomb Raider share older names.
+  assert.match(longplayTitleReason("PS4 Longplay Resident Evil 4", "Resident Evil 4", 2023, "PlayStation 5, PC") ?? "", /released in 2023/);
+  assert.match(longplayTitleReason("PC Longplay Tomb Raider (1996)", "Tomb Raider", 2013, "PC") ?? "", /released in 2013/);
+  assert.match(longplayTitleReason("PSX Longplay [123] Resident Evil 2", "Resident Evil 2", 2019, "PS4") ?? "", /released in 2019/);
+  assert.match(longplayTitleReason("PSX Longplay [123] Resident Evil 2", "Resident Evil 2") ?? "", /no release year/);
+  // The 1998 Resident Evil 2 never takes the 2019 remake's play, on a later platform or a yearless one.
+  assert.match(longplayTitleReason("PS4 Longplay Resident Evil 2 (2019)", "Resident Evil 2", 1998) ?? "", /later platform/);
+  assert.match(longplayTitleReason("PC Longplay Resident Evil 2 (2019)", "Resident Evil 2", 1998) ?? "", /later release \(2019\)/);
+  // A 2005 Resident Evil 4 never takes a PS4 longplay of the same name.
+  assert.match(longplayTitleReason("PS4 Longplay Resident Evil 4", "Resident Evil 4", 2005) ?? "", /later platform/);
+  // A year in the title before the entry's is an older game of the name; a platform far older than the game too.
+  assert.match(longplayTitleReason("Arcade Longplay [300] Ninja Gaiden (1988)", "Ninja Gaiden", 2004) ?? "", /earlier release \(1988\)/);
+  assert.match(longplayTitleReason("NES Longplay [050] Ninja Gaiden", "Ninja Gaiden", 2004) ?? "", /too old/);
+  assert.equal(longplayTitleReason("NES Longplay [050] Ninja Gaiden", "Ninja Gaiden", 1988), undefined);
+  // A yearless platform (PC, arcade, Amiga, MSX) needs its year, from the title or the item's own date.
+  assert.match(longplayTitleReason("PC Longplay [108] Tomb Raider", "Tomb Raider", 1996) ?? "", /no year to tell/);
+  assert.equal(longplayTitleReason("PC Longplay [108] Tomb Raider (1996)", "Tomb Raider", 1996), undefined);
+  assert.equal(longplayTitleReason("PC Longplay [108] Tomb Raider", "Tomb Raider", 1996, undefined, 1997), undefined);
+  assert.match(longplayTitleReason("PC Longplay [108] Tomb Raider", "Tomb Raider", 1996, undefined, 2013) ?? "", /no year to tell/);
+  // A late game on an old platform is still its own release (the NES launched in 1983).
+  assert.equal(longplayTitleReason("NES Longplay [500] Kirby's Adventure", "Kirby's Adventure", 1993, "NES"), undefined);
+  assert.equal(longplayTitleReason("PSX Longplay [700] Final Fantasy XI", "Final Fantasy XI", 2006), undefined);
+  // A catalogue number is never read as a year.
+  assert.match(longplayTitleReason("PC Longplay [1996] Tomb Raider", "Tomb Raider", 1996) ?? "", /no year to tell/);
+  assert.equal(longplayTitleReason("Arcade Longplay [2001] Ninja Gaiden (1988)", "Ninja Gaiden", 1988), undefined);
+  assert.equal(itemYearOf({ date: "2011-04-02" }), 2011);
+  assert.equal(itemYearOf({ year: ["1999"] }), 1999);
+  assert.equal(itemYearOf({}), undefined);
 });
 
 test("archive longplay: only licences a commercial channel may use count as licensed", () => {
@@ -200,8 +236,12 @@ test("archive longplay: found, matched and its answers kept on disk (no network)
   const down = async () => {
     throw new Error("down");
   };
-  assert.deepEqual(await findLongplays("Spirit Tracks", 2009, "", { cacheDir: dir, fetchJson: down }), []);
-  await assert.rejects(findLongplays("Spirit Tracks", 2009, "", { cacheDir: dir, fetchJson: down, strict: true }), /down/);
+  assert.deepEqual(await findLongplays("Spirit Tracks", 2006, "", { cacheDir: dir, fetchJson: down }), []);
+  await assert.rejects(findLongplays("Spirit Tracks", 2006, "", { cacheDir: dir, fetchJson: down, strict: true }), /down/);
+  // A newer game is never asked about: no request at all.
+  let newer = 0;
+  assert.deepEqual(await findLongplays("Spirit Tracks", 2009, "", { cacheDir: dir, fetchJson: async () => (newer++, {}), strict: true }), []);
+  assert.equal(newer, 0);
   // An error body is not kept: the next look asks again.
   let errorAsked = 0;
   const flaky = async () => (errorAsked++, { error: "busy" });
@@ -229,4 +269,39 @@ test("archive longplay: the description credits each item once, with its page", 
     { provenance: 'Gameplay "x" by y, Creative Commons Attribution licence (CC BY) (https://youtu.be/x), 4s' },
   ]);
   assert.deepEqual([...credits], [["https://archive.org/details/GBA_Minish", "Tsunao"]]);
+});
+
+test("archive longplay: one call's cuts stop when its time is spent (review, 11 Dec)", async () => {
+  const { archiveClips, archiveCutTimeout } = await import("../src/assets/gameplay.ts");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "archive-lp-"));
+  const fetchJson = async (url: string) =>
+    url.includes("advancedsearch")
+      ? { response: { docs: [{ identifier: "GBA_Minish", title: "Game Boy Advance Longplay [033] The Legend of Zelda: The Minish Cap", creator: "Tsunao" }] } }
+      : {
+          metadata: { title: "Game Boy Advance Longplay [033] The Legend of Zelda: The Minish Cap", creator: "Tsunao" },
+          files: [{ name: "GBALongplay033.mp4", format: "h.264", length: "26493.41" }],
+        };
+  const got = await archiveClips({
+    game: "The Legend of Zelda: The Minish Cap",
+    franchise: "The Legend of Zelda",
+    year: 2004,
+    platforms: "Game Boy Advance",
+    episodeDir: dir,
+    targets: [],
+    harvest: { only: true } as never,
+    maxClips: 4,
+    archive: { cacheDir: dir, fetchJson },
+    // An ffmpeg that would be called for a cut: none may start on a spent budget.
+    ffmpeg: process.execPath,
+    encode: [],
+    budgetMs: 1,
+    windows: 3,
+    windowSeconds: 60,
+  });
+  assert.deepEqual(got, []);
+  // A cut that started would have made its window folder in the cache.
+  await assert.rejects(fs.stat(path.join(dir, "windows")), "no cut was begun");
+  assert.equal(archiveCutTimeout(400_000, 150), 400_000);
+  assert.equal(archiveCutTimeout(299_000, 150), undefined, "a 150 s window is never started on less than 300 s");
+  assert.equal(archiveCutTimeout(59_000, 10), undefined);
 });

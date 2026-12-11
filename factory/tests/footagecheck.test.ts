@@ -210,3 +210,31 @@ test("footage precheck: a documentary's chapter is its beats from one chapter ca
   };
   assert.deepEqual(scriptSupplyEntries(doc).map((e) => Math.round(e.seconds!)), [200, 100]);
 });
+
+test("every lookup is made once per game and year; a remake of the same name is asked about on its own", async () => {
+  const asked: Record<string, string[]> = { steam: [], store: [], archive: [], scene: [], own: [] };
+  const supply = await probeSupply(
+    [
+      ...Array.from({ length: 4 }, () => ({ game_title: "Cyberpunk 2077", year: 2020, steam_search_term: "Cyberpunk 2077", seconds: 180 })),
+      { game_title: "Resident Evil 2", year: 1998, steam_search_term: "Resident Evil 2" },
+      { game_title: "Resident Evil 2", year: 2019, steam_search_term: "Resident Evil 2" },
+    ],
+    {
+      steam: async (e) => (asked.steam!.push(`${e.game_title} ${e.year}`), e.year === 2019 || e.year === 2020 ? { movies: 8, capSeconds: 45 } : undefined),
+      store: async (e) => (asked.store!.push(`${e.game_title} ${e.year}`), 0),
+      archive: async (e) => (asked.archive!.push(`${e.game_title} ${e.year}`), e.year === 1998 ? 20_000 : 0),
+      scene: async (g) => (asked.scene!.push(g), 0),
+      own: async (g) => (asked.own!.push(g), 0),
+      defaultCapSeconds: 30,
+    },
+  );
+  assert.deepEqual(asked.steam, ["Cyberpunk 2077 2020", "Resident Evil 2 1998", "Resident Evil 2 2019"]);
+  assert.deepEqual(asked.archive, ["Cyberpunk 2077 2020", "Resident Evil 2 1998", "Resident Evil 2 2019"]);
+  assert.deepEqual(asked.store, ["Resident Evil 2 1998"], "the stores only without a Steam page");
+  const re = supply.filter((x) => x.game === "Resident Evil 2");
+  assert.deepEqual(re.map((x) => [x.year, x.steamMovies, x.archiveSeconds]), [[1998, undefined, 20_000], [2019, 8, 0]]);
+  // And the projection keeps their footage apart: the remake gets its own trailers (45 s a chapter), never the
+  // original's longplay, which would picture all of it if the two shared one pool.
+  const p = projectFootage(re.map((x) => ({ ...x, seconds: 100 })), { min: 0.5, bareMax: 0.25 });
+  assert.deepEqual(p.entries.map((x) => x.moving), [100, 45]);
+});

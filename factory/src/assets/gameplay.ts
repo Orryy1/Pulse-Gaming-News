@@ -31,7 +31,7 @@ import { normTitle } from "./igdb.ts";
 import { junkTitleReason, notOutYet } from "./junk.ts";
 import { fetchWithTimeout, errorMessage, log } from "../lib/util.ts";
 import { intermediateVideoArgs } from "../lib/videoenc.ts";
-import { archiveCredit, findLongplays, itemUrl, longplayWindow, windowStarts, type ArchiveOptions } from "./archivelongplay.ts";
+import { archiveCredit, findLongplays, itemUrl, longplayWindow, windowFile, windowStarts, type ArchiveOptions } from "./archivelongplay.ts";
 import type { Harvest } from "./clipscore.ts";
 
 // Every child (yt-dlp, ffmpeg) runs under the download cap and is killed on overrun (src/lib/child.ts).
@@ -1051,6 +1051,27 @@ export interface ArchiveClipOpts {
   encode?: string[];
   /** Read each harvested clip with the local OCR, as the trailers' harvest is (SHORT_CLIP_TEXT_CHECK). */
   textCheck?: boolean;
+  /** The longest the whole call may take (default ARCHIVE_CALL_MS); its search and cuts get ARCHIVE_CUT_SHARE of it. */
+  budgetMs?: number;
+}
+
+/**
+ * One archiveClips call's time when the caller gives none: the gather before the render (review, 11 Dec 2026: one call
+ * took 19 minutes on the PC). The render's moving-share gate passes a tighter budget of its own (src/pipeline.ts
+ * moreChapterFootage, ARCHIVE_GATE_CALL_MS).
+ */
+export const ARCHIVE_CALL_MS = 20 * 60_000;
+/** The share of the call's time its search and cuts may use; the rest is for matching and screening what was cut. */
+export const ARCHIVE_CUT_SHARE = 0.6;
+
+/**
+ * The timeout for cutting a window of `seconds` with `leftMs` of the call's cutting time left, or undefined when it could
+ * not finish: a cut is given at least twice its own length in wall time (it streams over HTTP and encodes), never
+ * started on less (pure).
+ */
+export function archiveCutTimeout(leftMs: number, seconds: number): number | undefined {
+  const needs = Math.max(60_000, seconds * 2000);
+  return leftMs >= needs ? leftMs : undefined;
 }
 
 /**
@@ -1064,6 +1085,9 @@ export async function archiveClips(
 ): Promise<Array<VisualAsset & { credit: string }>> {
   if ((!o.targets.length && !o.harvest?.only) || o.maxClips <= 0) return [];
   if (notOutYet(o.year, undefined, o.game)) return [];
+  // The call's clock starts before the search: its answers count against the cutting time too.
+  const budget = o.budgetMs ?? ARCHIVE_CALL_MS;
+  const cutsEnd = Date.now() + budget * ARCHIVE_CUT_SHARE;
   const plays = await findLongplays(o.game, o.year, o.platforms, o.archive, 2);
   const lp = plays[0];
   if (!lp) {
@@ -1084,7 +1108,13 @@ export async function archiveClips(
   const ffmpeg = o.ffmpeg ?? FFMPEG;
   const fetchSlice = async (src: GameplaySource, dest: string): Promise<number> => {
     const w = byUrl.get(src.url)!;
-    const kept = await longplayWindow(ffmpeg, o.archive.cacheDir, lp.identifier, w.file, w.from, w.seconds, o.encode);
+    // A window already in the cache is always used; no cut is begun that could not finish in the call's time.
+    const cached = await fs
+      .stat(windowFile(o.archive.cacheDir, lp.identifier, w.file, w.from, w.seconds))
+      .then((st) => st.size > 0, () => false);
+    const timeout = cached ? undefined : archiveCutTimeout(cutsEnd - Date.now(), w.seconds);
+    if (!cached && timeout === undefined) throw new Error("the archive.org call's time is spent");
+    const kept = await longplayWindow(ffmpeg, o.archive.cacheDir, lp.identifier, w.file, w.from, w.seconds, o.encode, undefined, timeout);
     await fs.mkdir(path.dirname(dest), { recursive: true });
     await fs.copyFile(kept.file, dest);
     return kept.seconds;

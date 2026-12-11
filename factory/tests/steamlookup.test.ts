@@ -86,3 +86,13 @@ test("a page asked for by id that names another game is refused", async () => {
   const s = steam([{ items: [] }, { 380: { data: { name: "Half-Life 2" } } }]);
   assert.equal(await findSteamApp("Half-Life 2: Episode One", { retrySeconds: [1], fetch: s.fetch, now: clock() }), undefined);
 });
+
+// LONG_FOOTAGE_PRECHECK (review, 11 Dec 2026): the precheck's strict lookup tells "Steam refused" from "no page".
+test("strict: a refused search or page throws; a real 'no such game' is still no game", async () => {
+  await assert.rejects(findSteamApp("Half-Life 2", { fetch: steam([429]).fetch, strict: true, now: clock() }), /HTTP 429/);
+  await assert.rejects(findSteamApp("Half-Life 2", { fetch: steam([HL2, 503]).fetch, strict: true, now: clock() }), /HTTP 503/);
+  await assert.rejects(findSteamApp("Half-Life 2", { fetch: steam(["down"]).fetch, strict: true, now: clock() }), /hang up/);
+  assert.equal(await findSteamApp("No Such Game", { fetch: steam([{ items: [] }]).fetch, strict: true, now: clock() }), undefined);
+  // Without strict the same refusal is "no page", as before.
+  assert.equal(await findSteamApp("Half-Life 2", { fetch: steam([429]).fetch, now: clock() }), undefined);
+});

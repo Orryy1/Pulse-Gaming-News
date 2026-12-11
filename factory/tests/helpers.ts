@@ -888,6 +888,7 @@ export function testConfig(
     // Off in tests, like the moving gate: a test switches them on where it means to.
     longFootagePrecheck: false,
     longFootageBareMax: 0.25,
+    longFootagePrecheckMin: 0.5,
     longFootageSkipDays: 14,
     archiveLongplays: false,
     archiveLongplayDir: "",

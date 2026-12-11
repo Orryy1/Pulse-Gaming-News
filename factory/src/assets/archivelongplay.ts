@@ -25,7 +25,6 @@
 // The YouTube-free stock search (src/assets/stock.ts) also reads archive.org and deliberately refuses "longplay": that
 // filter stays. This is a separate source of game footage, asked only for a game's own chapter.
 
-import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -144,6 +143,20 @@ function coreTitle(title: string): string {
 const TRAILING_PLATFORM = new RegExp(`\\s(?:${PLATFORMS.map((p) => p.re.source).join("|")})\\s*$`, "i");
 
 /**
+ * Longplays are for games released before this year: older games, which have no store trailers. A newer game's name
+ * is often an older game's too (Resident Evil 4 of 2023 and of 2005, Tomb Raider of 2013 and of 1996).
+ */
+export const ARCHIVE_BEFORE_YEAR = 2008;
+/**
+ * A platform launched this many years or more before the game is too old to be its release (review, 11 Dec). Generous on
+ * purpose: late games came out long after a launch (Kirby's Adventure on the 1983 NES in 1993, PlayStation games in 2006).
+ */
+export const PLATFORM_MAX_AGE = 13;
+
+/** The years a text names (1970-2039), as numbers (pure). */
+const yearsIn = (s: string): number[] => [...s.matchAll(/\b(19[7-9]\d|20[0-3]\d)\b/g)].map((m) => Number(m[1]));
+
+/**
  * Why a longplay item is not footage of this game, or undefined when it is (pure). Strict on purpose: a wrong game on
  * screen under a line about another is worse than a still.
  */
@@ -153,7 +166,11 @@ export function longplayTitleReason(
   year?: number,
   /** The platforms the writer named for the entry: a longplay on another platform is another version. */
   platforms?: string,
+  /** The item's own year (its metadata's year or date), which tells a release on a yearless platform (PC) apart. */
+  itemYear?: number,
 ): string | undefined {
+  if (!year) return "no release year to tell the version by";
+  if (year >= ARCHIVE_BEFORE_YEAR) return `released in ${year}: longplays are only for games before ${ARCHIVE_BEFORE_YEAR}`;
   const t = title.replace(/_/g, " ").replace(/\bno[\s-]+commentary\b/gi, " ");
   if (!/\blongpl?a?y\b/i.test(t) && !/longplay/i.test(title)) return "not a longplay";
   const own = NOT_THIS_VERSION.exec(game);
@@ -166,13 +183,25 @@ export function longplayTitleReason(
   const same = core === want || core === `${want} 1` || `${core} 1` === want;
   if (!same) return `names "${coreTitle(title)}", not this game`;
   const p = platformOf(t);
-  if (p?.year && year && p.year > year + 1) return `a later platform's version (${p.name}, ${p.year})`;
+  if (p?.year && p.year > year + 1) return `a later platform's version (${p.name}, ${p.year})`;
+  if (p?.year && year - p.year >= PLATFORM_MAX_AGE) return `a platform from ${p.year}, too old for a game of ${year} (${p.name})`;
   // The US "Final Fantasy III" on the Super Nintendo is Final Fantasy VI; a PC port is not the SNES game.
   const wanted = platformsNamed(platforms);
   if (p && wanted.size && !wanted.has(p.name)) return `another platform's version (${p.name}, the entry is on ${[...wanted].join(", ")})`;
-  // A year in the title after the game's own ("Link's Awakening (2019)") is a later release.
-  const later = year ? [...t.matchAll(/\b(19[7-9]\d|20[0-3]\d)\b/g)].map((m) => Number(m[1])).find((y) => y > year + 1) : undefined;
+  // A year in the title other than the game's ("Link's Awakening (2019)", "Tomb Raider (1996)") is another release;
+  // a year that is part of the game's own name ("FIFA 2002") says nothing.
+  const own2 = new Set(yearsIn(game));
+  // A catalogue number after "Longplay" ("PC Longplay [1996]", "Longplay 0003") is not a year.
+  const titled = yearsIn(t.replace(/longpl?a?y[\s_-]*(?:\[\s*#?\d{1,4}\s*\]|#?\d{1,4}\b)/gi, "longplay")).filter((y) => !own2.has(y));
+  const later = titled.find((y) => y > year + 1);
   if (later) return `a later release (${later})`;
+  const earlier = titled.find((y) => y < year - 1);
+  if (earlier) return `an earlier release (${earlier})`;
+  // A platform with no launch year (PC, arcade, Amiga, MSX) hosts every release of a name: its year must be stated.
+  if (p && !p.year) {
+    const near = (y?: number) => y !== undefined && Math.abs(y - year) <= 1;
+    if (!titled.some(near) && !near(itemYear)) return `no year to tell which ${p.name} release it is`;
+  }
   return undefined;
 }
 
@@ -181,6 +210,8 @@ export interface ArchiveItem {
   title: string;
   creator?: string;
   collection?: string[];
+  /** The item's year (its year, else its date's), when it states one. */
+  year?: number;
 }
 
 /** A licence a commercial channel may use with a credit: public domain, CC0, CC BY or CC BY-SA (never NC or ND). */
@@ -196,7 +227,7 @@ export function archiveSearchUrl(game: string): string {
     .slice(0, 5);
   const q = `title:(longplay) AND mediatype:(movies)${words.length ? ` AND title:(${words.join(" AND ")})` : ""}`;
   const p = new URLSearchParams({ q, rows: "200", output: "json" });
-  for (const f of ["identifier", "title", "creator", "collection"]) p.append("fl[]", f);
+  for (const f of ["identifier", "title", "creator", "collection", "year", "date"]) p.append("fl[]", f);
   return `https://archive.org/advancedsearch.php?${p.toString()}`;
 }
 
@@ -211,8 +242,26 @@ export function parseSearch(json: unknown): ArchiveItem[] {
     if (!/^[\w.-]+$/.test(id) || !title) return [];
     const creator = Array.isArray(x.creator) ? String(x.creator[0] ?? "") : x.creator ? String(x.creator) : undefined;
     const collection = Array.isArray(x.collection) ? x.collection.map(String) : x.collection ? [String(x.collection)] : undefined;
-    return [{ identifier: id, title, ...(creator && creator !== "undefined" ? { creator } : {}), ...(collection ? { collection } : {}) }];
+    const year = itemYearOf(x);
+    return [
+      {
+        identifier: id,
+        title,
+        ...(creator && creator !== "undefined" ? { creator } : {}),
+        ...(collection ? { collection } : {}),
+        ...(year ? { year } : {}),
+      },
+    ];
   });
+}
+
+/** An item's own year from its "year" or "date" field (pure). */
+export function itemYearOf(x: Record<string, unknown>): number | undefined {
+  for (const v of [x.year, x.date]) {
+    const y = yearsIn(String(Array.isArray(v) ? v[0] : (v ?? "")))[0];
+    if (y) return y;
+  }
+  return undefined;
 }
 
 /** Seconds from an archive.org "length" ("26493.41" or "7:21:33"), or 0 (pure). */
@@ -402,6 +451,8 @@ export async function findLongplays(
   o: ArchiveOptions,
   max = 3,
 ): Promise<Longplay[]> {
+  // Not asked at all for a newer game (ARCHIVE_BEFORE_YEAR): its name is too often an older game's too.
+  if (!year || year >= ARCHIVE_BEFORE_YEAR) return [];
   try {
     const answer = await cached(o, "search", canonicalGame(game), archiveSearchUrl(game), (j) =>
       Array.isArray((j as { response?: { docs?: unknown } })?.response?.docs),
@@ -409,7 +460,7 @@ export async function findLongplays(
     if (!Array.isArray((answer as { response?: { docs?: unknown } })?.response?.docs))
       throw new Error("archive.org search gave no answer");
     const items = parseSearch(answer);
-    const matched = items.filter((i) => !longplayTitleReason(i.title, game, year, platforms));
+    const matched = items.filter((i) => !longplayTitleReason(i.title, game, year, platforms, i.year));
     const out: Longplay[] = [];
     for (const it of rankLongplays(matched, platforms)) {
       if (out.length >= max) break;
@@ -427,7 +478,7 @@ export async function findLongplays(
       const creator = String(Array.isArray(m.creator) ? m.creator[0] : (m.creator ?? it.creator ?? "")).trim();
       // The item's own title again, from its metadata: the search's copy can be stale.
       const title = String(Array.isArray(m.title) ? m.title[0] : (m.title ?? it.title));
-      if (longplayTitleReason(title, game, year, platforms)) continue;
+      if (longplayTitleReason(title, game, year, platforms, itemYearOf(m) ?? it.year)) continue;
       out.push({
         identifier: it.identifier,
         title,
@@ -489,6 +540,8 @@ export async function longplayWindow(
   seconds: number,
   encode: string[] = ["-c:v", "libx264", "-crf", "20", "-preset", "veryfast"],
   ffprobe: string = FFPROBE,
+  /** The longest the cut may take (the caller's own time budget); default three times its seconds, 3 minutes at least. */
+  timeoutMs?: number,
 ): Promise<{ file: string; seconds: number }> {
   const dest = windowFile(cacheDir, id, file, from, seconds);
   const length = async (f: string) => {
@@ -536,7 +589,7 @@ export async function longplayWindow(
         "+faststart",
         tmp,
       ],
-      { timeout: Math.max(180_000, seconds * 3000), maxBuffer: 8 * 1024 * 1024 },
+      { timeout: timeoutMs ?? Math.max(180_000, seconds * 3000), maxBuffer: 8 * 1024 * 1024 },
     ).catch((err) => {
       if (/\b(429|503)\b/.test(errorMessage(err))) archiveBackoff();
       throw err;
@@ -558,7 +611,8 @@ export async function pruneArchiveCache(cacheDir: string, maxBytes: number): Pro
     for (const f of await fsp.readdir(path.join(root, id)).catch(() => [] as string[])) {
       if (!/\.mp4$/.test(f)) continue;
       const file = path.join(root, id, f);
-      const st = fs.statSync(file, { throwIfNoEntry: false });
+      // Never a synchronous look at the external drive (a removable-volume prompt once hung the factory, 20 Nov).
+      const st = await fsp.stat(file).catch(() => undefined);
       // A cut left half-written by a process that died is cleared after an hour.
       if (/\.part\.mp4$/.test(f)) {
         if (st && Date.now() - st.mtimeMs > 3_600_000) await fsp.rm(file, { force: true }).catch(() => undefined);

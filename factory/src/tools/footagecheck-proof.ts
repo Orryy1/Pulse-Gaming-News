@@ -94,7 +94,7 @@ async function project(): Promise<void> {
     ["cyberpunk", CYBERPUNK],
   ];
   console.log(
-    `LONG_MOVING_MIN ${cfg.longMovingMin}, LONG_FOOTAGE_PRECHECK_MIN ${cfg.longFootagePrecheckMin ?? "(LONG_MOVING_MIN)"}, LONG_FOOTAGE_BARE_MAX ${cfg.longFootageBareMax}, ARCHIVE_LONGPLAYS ${cfg.archiveLongplays}, archive cache ${archiveDir(cfg)}`,
+    `LONG_MOVING_MIN ${cfg.longMovingMin}, LONG_FOOTAGE_PRECHECK_MIN ${cfg.longFootagePrecheckMin}, LONG_FOOTAGE_BARE_MAX ${cfg.longFootageBareMax}, ARCHIVE_LONGPLAYS ${cfg.archiveLongplays}, archive cache ${archiveDir(cfg)}`,
   );
   for (const [name, entries] of sets) {
     if (which !== "all" && which !== name) continue;

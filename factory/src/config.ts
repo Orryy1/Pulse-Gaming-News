@@ -1991,14 +1991,15 @@ export interface Config {
   /**
    * ARCHIVE_LONGPLAY_LICENSED_ONLY: only longplays whose uploader gave a public domain, CC0, CC BY or CC BY-SA licence
    * (default false: most World of Longplays items state none; the clips are muted and credited to their uploader).
+   * Kept false on purpose: the owner's standing rule is to dial footage back only once a claim actually appears.
    */
   archiveLongplayLicensedOnly: boolean;
   /**
-   * LONG_FOOTAGE_PRECHECK_MIN: the projected moving share a long video must reach to be written and voiced (0-1).
-   * Empty: LONG_MOVING_MIN. Lower it to keep the render's moving gate strict while the precheck only stops the videos
-   * that would die on the empty slate.
+   * LONG_FOOTAGE_PRECHECK_MIN: the projected moving share a long video must reach to be written and voiced (0-1,
+   * default 0.5). Apart from the render's LONG_MOVING_MIN on purpose (review, 11 Dec 2026): the precheck only stops the
+   * videos that would die on the empty slate, while the render's moving gate stays as strict as it is set.
    */
-  longFootagePrecheckMin?: number;
+  longFootagePrecheckMin: number;
   /**
    * STEAM_EDITIONS: a ranking entry may take a later Steam edition of the same game (a Legendary, Deluxe or "(2010)
    * Edition", a remaster or a collection that contains it) where the year rule used to refuse any page more than a
@@ -3128,11 +3129,9 @@ export function loadConfig(): Config {
     archiveLongplayWindows: Math.min(12, Math.max(1, int("ARCHIVE_LONGPLAY_WINDOWS", 4))),
     archiveLongplayWindowSeconds: Math.min(600, Math.max(30, int("ARCHIVE_LONGPLAY_WINDOW_SECONDS", 150))),
     archiveLongplayLicensedOnly: bool("ARCHIVE_LONGPLAY_LICENSED_ONLY", false),
-    ...(() => {
-      const v = Number(str("LONG_FOOTAGE_PRECHECK_MIN", ""));
-      return str("LONG_FOOTAGE_PRECHECK_MIN", "") !== "" && Number.isFinite(v)
-        ? { longFootagePrecheckMin: Math.min(1, Math.max(0, v)) }
-        : {};
+    longFootagePrecheckMin: (() => {
+      const v = Number(str("LONG_FOOTAGE_PRECHECK_MIN", "0.5"));
+      return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.5;
     })(),
     steamEditions: bool("STEAM_EDITIONS", true),
     longTopupSteam: bool("LONG_TOPUP_STEAM", false),

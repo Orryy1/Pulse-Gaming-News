@@ -342,7 +342,7 @@ import { normTitle } from "./assets/igdb.ts";
 import type { RenderInput } from "./render/render.ts";
 import type { TechQa } from "./qa/media.ts";
 import type { FactCheck, VisionQa } from "./editorial/schema.ts";
-import { heardAgain, loneFigure, narrationSummary, wordFaults, type NarrationCheck } from "./qa/narration.ts";
+import { countsAgainst, heardAgain, loneFigure, narrationSummary, wordFaults, type NarrationCheck } from "./qa/narration.ts";
 import { clearTakes, keepTakes, TAKE_REDO_ROUNDS, takesToRedo } from "./voice/local.ts";
 import type { YouTubeClient } from "./youtube/upload.ts";
 import type { DiscordMessage } from "./approval/discord.ts";
@@ -11341,7 +11341,8 @@ async function stepVoice(s: Services, ep: Episode): Promise<void> {
     // new slips elsewhere. Only the takes a fault falls in are voiced again, the rest kept as they were, and the whole
     // narration is checked again; these checks are logged as take_redo, so the step's own check below counts once.
     for (let round = 1; round <= TAKE_REDO_ROUNDS && respeak && check && !check.ok; round++) {
-      const redo = takesToRedo(narration.takes, narration.words, check);
+      // Only faults that count: a lone figure or a word a second listen did not hear is no reason to voice a take again.
+      const redo = takesToRedo(narration.takes, narration.words, { ...check, issues: check.issues.filter(countsAgainst) });
       if (!redo) break;
       const takes = narration.takes!;
       await logEvent(s.db, ep.id, "take_redo", {

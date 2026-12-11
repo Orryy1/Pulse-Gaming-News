@@ -973,7 +973,7 @@ export function createServices(db: Db, cfg: Config): Services {
       if (check.ok) return check;
       const seconds = await audioSeconds(file).catch(() => 0);
       if (!seconds) return check;
-      return relistenUnscripted(check, seconds, (from, to) => hearPart(file, from, to, speechWords));
+      return relistenUnscripted(check, seconds, (from, to) => hearPart(file, from, to, speechWords), undefined, words);
     },
     youtube: (account = "") =>
       new YouTubeClient(() => accessToken(db, oauthConfig(cfg), account)),

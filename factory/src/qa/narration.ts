@@ -37,6 +37,8 @@ export interface NarrationIssue {
   heard: string;
   /** Words the script never had, heard a second time in their own few seconds: the voice did say them. */
   confirmed?: boolean;
+  /** Words the script never had that a second listen to their own seconds did not hear again (relistenUnscripted). */
+  unheard?: boolean;
 }
 
 export interface NarrationCheck {
@@ -647,10 +649,14 @@ export function soundKey(words: string[]): string {
     .replace(/c(?=[aoulr]|$)/g, "k");
 }
 
-function benign(meant: string[], heard: string[]): boolean {
+function benign(meant: string[], heard: string[], possessive = false): boolean {
   const a = meant.join(""),
     b = heard.join("");
   if (a === b) return true; // compounds: "rockstar"/"rock star"
+  // A figure's possessive written as the bare figure: "Ace Combat seven's Stonehenge" heard as "Ace Combat 7 Stonehenge"
+  // (the Ace Combat ranking, 11 Dec 2026, in every take). Only where one side was written with 's, and the figure
+  // itself must still match.
+  if (possessive && bareFigures(meant).join(" ") === bareFigures(heard).join(" ")) return true;
   // "four" and "for" are one sound: Whisper's homophone is no voice fault (usUk leaves number words alone).
   if (meant.length === 1 && heard.length === 1 && [a, b].every((x) => x === "four" || x === "for")) return true;
   // One sound, written two ways, at the same place (14 Final Fantasy Games, Ranked, 10 Dec 2026: six false faults):
@@ -685,6 +691,11 @@ function benign(meant: string[], heard: string[]): boolean {
   // One ordinary word heard as another ("Lee" as "Li", "seed" as "seat") is Whisper mishearing, not a
   // voice fault: a garbled voice loses or mangles more than one word ("San Andreas" as "Sayus").
   return meant.length === 1 && heard.length === 1;
+}
+
+/** Number words with a possessive s ("sevens" from "seven's" or "7's") as the bare number word. */
+function bareFigures(xs: string[]): string[] {
+  return xs.map((x) => (x !== "ones" && x.endsWith("s") && NUMBERISH.has(x.slice(0, -1)) ? x.slice(0, -1) : x));
 }
 
 /**
@@ -779,6 +790,7 @@ export function checkNarration(
       !benign(
         miss.map((x) => x.t),
         extra.map((x) => x.t),
+        [...miss, ...extra].some((x) => /['’]s\b/.test(x.w)),
       )
     ) {
       const words = (xs: Array<{ w: string }>) =>
@@ -892,6 +904,10 @@ export function dropShuffles(issues: NarrationIssue[]): NarrationIssue[] {
 export const UNSCRIPTED_WORDS = 3;
 /** heardAgain leaves the narration's last seconds alone: silence makes Whisper invent the same words every take. */
 export const HEARD_AGAIN_TAIL = 4;
+/** A lone figure in digits ("7.", "8."): Whisper's way of writing a breath or a cut-off syllable, not a word the voice added. */
+const LONE_FIGURE = /^\d{1,2}[.,;:!?]*$/;
+/** Words heard that the script never had, of a lone figure only (LONE_FIGURE). */
+export const loneFigure = (x: Pick<NarrationIssue, "meant" | "heard">): boolean => !x.meant.trim() && LONE_FIGURE.test(x.heard.trim());
 /** Words Whisper writes where nobody spoke (its training's sign-offs), never evidence of the voice's own slip. */
 const INVENTED = new Set("thank thanks watching subscribe subtitles subtitle captions amara".split(" "));
 
@@ -919,7 +935,7 @@ export function heardAgain(
       .filter((t) => t.length >= 4 && !meant.has(t) && !INVENTED.has(t) && !/^(h+a+)+h*$|^h+m+$|^u+[hm]+$/.test(t));
   };
   return now.map((x) => {
-    if (x.confirmed || x.meant.trim() || x.at >= seconds - HEARD_AGAIN_TAIL) return x;
+    if (x.confirmed || x.meant.trim() || LONE_FIGURE.test(x.heard.trim()) || x.at >= seconds - HEARD_AGAIN_TAIL) return x;
     const mine = extra(x);
     const again = mine.length > 0 && before.some((b) => Math.abs(b.at - x.at) <= windowS && extra(b).some((t) => mine.includes(t)));
     return again ? { ...x, confirmed: true } : x;
@@ -973,13 +989,43 @@ export async function relistenUnscripted(
       }
       const repeated = same >= said.length * 0.6;
       const tail = issue.at + said.length * 0.5 + 1 >= seconds;
-      if (!tail) issues.push(repeated ? { ...issue, confirmed: true } : issue);
+      if (!tail) issues.push(repeated ? { ...issue, confirmed: true } : { ...issue, unheard: true });
       else if (repeated) issues.push(issue);
     } catch {
       issues.push(issue);
     }
   }
   return { ...check, issues, ok: !issues.length && check.drift <= maxDrift };
+}
+
+/**
+ * The faults a long video must not go out with, once every mend is spent (pure): words the voice lost, in the same place
+ * in this check and the one before (`before`, src/narratorwait.ts earlierFaults), and words it added that were heard
+ * again (confirmed). Whisper hears a name the same wrong way every time, so a word heard as other words, as many or
+ * more, is a note, not a stop; fewer words heard than meant ("21 missions." as nothing, "YF-22. Famitsu," as
+ * "F -A -Mitsu,": the Ace Combat ranking, 11 Dec 2026, every take) is the voice's. Never counted: added words a second
+ * listen did not hear again (unheard), and a lone figure heard where the script had nothing ("7.", "8."), which is
+ * Whisper writing a breath or a cut-off syllable as a digit.
+ */
+export function wordFaults(
+  issues: readonly NarrationIssue[],
+  before: ReadonlyArray<Pick<NarrationIssue, "at" | "meant">>,
+  windowS = 2.5,
+): NarrationIssue[] {
+  const toks = (s: string) => s.split(/\s+/).filter(Boolean).flatMap(tokens);
+  // A whole re-voice shifts every take after the first by its own small differences: the window grows down the file.
+  const near = (a: number, b: number) => Math.abs(a - b) <= Math.max(windowS, 0.03 * Math.max(a, b));
+  return issues.filter((x) => {
+    if (!x.meant.trim()) return Boolean(x.confirmed) && !LONE_FIGURE.test(x.heard.trim());
+    const meant = toks(x.meant);
+    if (toks(x.heard).length >= meant.length) return false;
+    // The same words lost, or one loss inside the other ("YF-22." then "YF-22. Famitsu,"); words like "the" never match alone.
+    const inside = (a: string[], b: string[]) => a.some((t) => !FILLER.has(t)) && a.every((t) => b.includes(t));
+    return before.some((b) => {
+      const was = toks(b.meant);
+      return near(b.at, x.at) && (inside(was, meant) || inside(meant, was));
+    });
+  });
 }
 
 /** One line for logs and Discord. */

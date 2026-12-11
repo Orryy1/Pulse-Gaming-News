@@ -153,7 +153,7 @@ import {
 } from "./youtube/branding.ts";
 import { channelPage, SERIES_BANNER_FILE } from "./channelpage.ts";
 import { getEpisode, listEpisodes, logEvent, transition, takenSlots } from "./episodes.ts";
-import { REWRITE_CLEARED_COLUMNS, rewriteRetry, revoiceRetry, scriptEdit } from "./adminretry.ts";
+import { REVOICE_CLEARED_COLUMNS, REWRITE_CLEARED_COLUMNS, rejectedRevoice, rewriteRetry, revoiceRetry, scriptEdit } from "./adminretry.ts";
 import { nextSameHour, recutAssets } from "./qa/recut.ts";
 import { clearDocCheckpoint } from "./editorial/doccheckpoint.ts";
 import { outputAudit } from "./outputaudit.ts";
@@ -1476,8 +1476,46 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
       // door after a fix to the writer) is written again from its stored story (20 Nov 2026: the weekly explainer).
       // A rejected one too, voiced or not, unless it reached YouTube: its voice and assets go with the script
       // (25 Nov 2026: the Cyberpunk 2077 documentary, rejected for disputed lines, src/adminretry.ts).
-      if (url.searchParams.get("rewrite") === "1" && url.searchParams.get("recut") === "1") {
-        res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ ok: false, error: "rewrite or recut, not both" }));
+      if (["rewrite", "recut", "revoice"].filter((k) => url.searchParams.get(k) === "1").length > 1) {
+        res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ ok: false, error: "one of rewrite, recut or revoice" }));
+        return;
+      }
+      if (ep && url.searchParams.get("revoice") === "1" && ep.status !== "rejected" && !revoiceRetry(ep)) {
+        res.writeHead(400, { "content-type": "application/json" }).end(
+          JSON.stringify({ ok: false, error: "revoice=1 is for a rejected long video, or a failed one waiting to be voiced from its script" }),
+        );
+        return;
+      }
+      // revoice=1: a rejected long video whose narration came out wrong is voiced again from its script; its voice and
+      // all made from it go (src/adminretry.ts rejectedRevoice). A failed one that never kept a voice needs no flag (below).
+      if (ep && url.searchParams.get("revoice") === "1" && ep.status === "rejected") {
+        const refuse = (code: number, error: string) =>
+          res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify({ ok: false, error }));
+        const can = rejectedRevoice(ep);
+        if (!can.ok) return refuse(400, can.why);
+        // A step may still be at work on it (rejecting mid-render is allowed): nothing logged for 45 minutes means nothing is.
+        const [last] = await db.query<{ at: string | null }>(`SELECT max(created_at) AS at FROM events WHERE episode_id = $1`, [ep.id]);
+        if (last?.at && Date.now() - new Date(last.at).getTime() < 45 * 60_000)
+          return refuse(409, "something was logged on it in the last 45 minutes (the reject click counts too); try again once it has been quiet that long");
+        // A slot still ahead may have gone to another video since it was rejected: never take it back. A passed one is LONG_RESLOT's.
+        if (ep.slot_at && new Date(ep.slot_at).getTime() > Date.now()) {
+          const [holder] = await db.query<{ id: string }>(
+            `SELECT id FROM episodes WHERE slot_at = $1 AND id <> $2 AND status NOT IN ('failed','rejected') LIMIT 1`,
+            [ep.slot_at, ep.id],
+          );
+          if (holder) return refuse(409, `its slot now belongs to ${holder.id}`);
+        }
+        // The 'retried' event starts its narration checks and narrator wait afresh (src/narratorwait.ts), so it comes first.
+        await logEvent(db, ep.id, "retried", { after: ep.last_error ?? "", revoice: true, from: "rejected", cleared: [...REVOICE_CLEARED_COLUMNS] });
+        const [moved] = await db.query<{ id: string }>(
+          `UPDATE episodes SET status = 'scripted', attempts = 0, next_attempt_at = NULL, last_error = NULL, ${REVOICE_CLEARED_COLUMNS.map((c) => `${c} = NULL`).join(", ")}, updated_at = now()
+            WHERE id = $1 AND status = 'rejected' AND youtube_video_id IS NULL RETURNING id`,
+          [ep.id],
+        );
+        if (!moved) return refuse(409, "it is no longer rejected");
+        res
+          .writeHead(200, { "content-type": "application/json" })
+          .end(JSON.stringify({ ok: true, id: ep.id, revoice: true, from: "rejected", slot_at: ep.slot_at }));
         return;
       }
       const rewrite = ep && url.searchParams.get("rewrite") === "1" ? rewriteRetry(ep) : undefined;

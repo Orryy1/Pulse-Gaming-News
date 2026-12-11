@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkNarration, joinFigures, relistenUnscripted, tokens } from "../src/qa/narration.ts";
+import { checkNarration, heardAgain, joinFigures, relistenUnscripted, tokens, wordFaults } from "../src/qa/narration.ts";
 
 const say = (text: string, from = 0, step = 0.35) =>
   text.split(" ").map((t, i) => ({
@@ -418,4 +418,55 @@ test("'Final Fantasy 10' heard as 'Final Fantasy X' and 'Link two' as 'Linked to
   assert.ok(!checkNarration(say("you race two Mario Kart tracks today"), say("you race to Marry Cart tracks today")).ok);
   assert.ok(checkNarration(say("in Final Fantasy 10, Tidus leads the party"), say("in Final Fantasy X, Titus leads the party")).ok);
   assert.ok(checkNarration(say("the Switch 2 is out"), say("the Switch to is out")).ok);
+});
+
+// 11 Dec 2026: the Ace Combat ranking, every take.
+test("a figure's possessive heard as the bare figure is how Whisper writes it, not a slip", () => {
+  assert.ok(checkNarration(say("Does Ace Combat seven's Stonehenge return"), say("Does Ace Combat 7 Stonehenge return")).ok);
+  assert.ok(checkNarration(say("Does Ace Combat seven's Stonehenge return"), say("Does Ace Combat 7's Stonehenge return")).ok);
+  // The figure still has to match, and a plural with no 's in the script is not a possessive.
+  assert.equal(checkNarration(say("Does Ace Combat seven's Stonehenge return"), say("Does Ace Combat 8 Stonehenge return")).ok, false);
+  assert.equal(checkNarration(say("it sold in the tens of thousands"), say("it sold in the ten of thousands")).ok, false);
+});
+
+test("what a long video may not go out with: words lost in the same place twice, or added and heard again", () => {
+  const at = 10;
+  const before = [
+    { at: at - 1, meant: "21 missions." },
+    { at: at + 1, meant: "YF-22." },
+    { at, meant: "Masanori Kato" },
+  ];
+  const faults = wordFaults(
+    [
+      { at, meant: "21 missions.", heard: "" },
+      { at, meant: "YF-22. Famitsu,", heard: "F -A -Mitsu," },
+      { at, meant: "Masanori Kato", heard: "Masa Nori Cato" },
+      { at: 40, meant: "argue", heard: "" },
+      { at, meant: "", heard: "In Ace Combat", confirmed: true },
+      { at, meant: "", heard: "really quite" },
+      { at, meant: "", heard: "In Ace Combat", unheard: true },
+      { at, meant: "", heard: "7." },
+      { at, meant: "", heard: "8", confirmed: true },
+    ],
+    before,
+  );
+  assert.deepEqual(faults.map((x) => x.heard || x.meant), ["21 missions.", "F -A -Mitsu,", "In Ace Combat"]);
+  // Ten minutes in, a whole re-voice has moved it by seconds: still the same place. A different loss there is not.
+  assert.equal(wordFaults([{ at: 600, meant: "21 missions.", heard: "" }], [{ at: 608, meant: "21 missions." }]).length, 1);
+  assert.equal(wordFaults([{ at: 600, meant: "21 missions.", heard: "" }], [{ at: 600, meant: "the missions." }]).length, 0);
+  // Lost once only, with nothing there the check before: a note, not a stop.
+  assert.deepEqual(wordFaults([{ at, meant: "21 missions.", heard: "" }], []), []);
+  // A lone figure heard twice in the same place is still Whisper's, not the same slip come back.
+  assert.equal(heardAgain([{ at, meant: "", heard: "8." }], [{ at, meant: "", heard: "8." }], 100)[0]!.confirmed, undefined);
+});
+
+test("words a second listen does not hear again are marked so", async () => {
+  const long = say("one clear sign of where the time ran out on PS3 and here is a lot more of the script to come after it");
+  const inserted = checkNarration(long, [...long.slice(0, 5), ...say("every player I knew left", 1.75, 0.02), ...long.slice(5)]);
+  const kept = await relistenUnscripted(inserted, 20, async () => say("sign of where the time"));
+  assert.equal(kept.issues[0]!.unheard, true);
+  assert.deepEqual(wordFaults(kept.issues, []), []);
+  const mid = await relistenUnscripted(inserted, 20, async () => say("sign of every player I knew left where"));
+  assert.equal(mid.issues[0]!.unheard, undefined);
+  assert.equal(wordFaults(mid.issues, []).length, 1);
 });

@@ -18353,7 +18353,12 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
   const frameProblems: string[] = [];
   if (tech.ok && s.cfg.visionQa && s.cfg.graphicsFrameCheck) {
     // SHORT_* upgrades: never a card sampled under the map or the 3D podium (src/render/shortupgrades.ts).
-    const checked = checksClearOfUpgrades(cardCheckTimes(gfxIn()), upgraded?.upgrades, plan.fps);
+    const checked = checksClearOfUpgrades(
+      // CARD_CHECK_SETTLE: a card is looked at once its last part has landed, not caught half drawn.
+      cardCheckTimes(gfxIn(), 6, { settle: s.cfg.cardCheckSettle }),
+      upgraded?.upgrades,
+      plan.fps,
+    );
     if (checked.length) {
       const gfxFrames = await s.extractFrames(final, path.join(dir, "qa", "gfx"), checked.map((c) => c.t));
       const look = await s.visionQa(gfxFrames, {

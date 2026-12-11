@@ -11,7 +11,9 @@ import { HowMuch } from "./HowMuch.tsx";
 import { Object3D } from "./Object3D.tsx";
 import { Playhead } from "./Playhead.tsx";
 import {
+  EXPLAINER_SETTLE_AFTER,
   EXPLAINER_SOUND,
+  explainerSettleFrame,
   EXPLAINER_WORDS,
   type Explainer,
   type ExplainerProps,
@@ -32,49 +34,49 @@ export const EXPLAINERS: Record<ExplainerType, ExplainerEntry> = {
     component: StepFlow,
     label: EXPLAINER_WORDS.steps,
     sound: EXPLAINER_SOUND.steps,
-    settleAfter: 24,
+    settleAfter: EXPLAINER_SETTLE_AFTER.steps,
   },
   versus: {
     component: Versus,
     label: EXPLAINER_WORDS.versus,
     sound: EXPLAINER_SOUND.versus,
-    settleAfter: 32,
+    settleAfter: EXPLAINER_SETTLE_AFTER.versus,
   },
   chain: {
     component: CauseChain,
     label: EXPLAINER_WORDS.chain,
     sound: EXPLAINER_SOUND.chain,
-    settleAfter: 24,
+    settleAfter: EXPLAINER_SETTLE_AFTER.chain,
   },
   timeline: {
     component: Playhead,
     label: EXPLAINER_WORDS.timeline,
     sound: EXPLAINER_SOUND.timeline,
-    settleAfter: 20,
+    settleAfter: EXPLAINER_SETTLE_AFTER.timeline,
   },
   howmuch: {
     component: HowMuch,
     label: EXPLAINER_WORDS.howmuch,
     sound: EXPLAINER_SOUND.howmuch,
-    settleAfter: 30,
+    settleAfter: EXPLAINER_SETTLE_AFTER.howmuch,
   },
   cycle: {
     component: Cycle,
     label: EXPLAINER_WORDS.cycle,
     sound: EXPLAINER_SOUND.cycle,
-    settleAfter: 34,
+    settleAfter: EXPLAINER_SETTLE_AFTER.cycle,
   },
   anatomy: {
     component: Anatomy,
     label: EXPLAINER_WORDS.anatomy,
     sound: EXPLAINER_SOUND.anatomy,
-    settleAfter: 26,
+    settleAfter: EXPLAINER_SETTLE_AFTER.anatomy,
   },
   object3d: {
     component: Object3D,
     label: EXPLAINER_WORDS.object3d,
     sound: EXPLAINER_SOUND.object3d,
-    settleAfter: 26,
+    settleAfter: EXPLAINER_SETTLE_AFTER.object3d,
   },
 };
 
@@ -84,10 +86,7 @@ export function explainerSettle(
   at: number[],
   len: number,
 ): number {
-  return Math.max(
-    0,
-    Math.min(len - 10, (at.at(-1) ?? 0) + EXPLAINERS[e.type].settleAfter),
-  );
+  return explainerSettleFrame(e, at, len);
 }
 
 /**

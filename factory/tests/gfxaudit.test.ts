@@ -17,12 +17,15 @@ import {
   graphicsDigestLine,
   gfxSummary,
   readNeed,
+  shortElements,
   spokenNumbers,
   type ShortGfxInput,
 } from "../src/qa/gfxaudit.ts";
 import { graphicsAuditMode } from "../src/config.ts";
 import {
   cardCheckTimes,
+  cardDrawnBy,
+  TIMELINE_DRAWN_FRAMES,
   faultedCards,
   graphicsGateShort,
 } from "../src/gfxauditstep.ts";
@@ -568,4 +571,98 @@ test("a range or a pair never counts up through false figures", () => {
   assert.equal(countUp("1,000 players", 0.5), "500 players");
   assert.equal(countUp("$80", 0.5), "$40");
   assert.equal(countUp("2026", 0.5), "2026");
+});
+
+// CARD_CHECK_SETTLE: six Shorts failed in a week (3 to 10 Dec 2026) as "half drawn" because the frame check looked a
+// second in, before the date card's new date and a versus board's second side had landed.
+test("the frame check waits for a date card's new date and a versus board's second side (CARD_CHECK_SETTLE)", () => {
+  const inputs: SegmentInput[] = [
+    HOOK,
+    {
+      kind: "beat",
+      text: "The release slipped from September 2003 to November 2004 after a long and difficult year of work.",
+      visual: {
+        kind: "timeline",
+        primary: "Release date",
+        secondary: "",
+        date_from: "2003-09",
+        date_to: "2004-11",
+        items: [],
+      },
+    },
+    {
+      kind: "beat",
+      text: "On Switch 2 it runs at thirty frames while the PlayStation 5 version holds a steady sixty frames all the way.",
+      explainer: {
+        type: "versus",
+        title: "Frame rate",
+        items: [
+          { label: "Switch 2", value: "30 FPS", cue: "Switch 2" },
+          { label: "PS5", value: "60 FPS", cue: "PlayStation 5", lead: true },
+        ],
+      },
+    },
+    LOOP,
+  ];
+  const input = shortOf(inputs);
+  const fps = input.plan.fps;
+  const before = cardCheckTimes(input);
+  const after = cardCheckTimes(input, 6, { settle: true });
+  assert.deepEqual(after.map((c) => c.key), before.map((c) => c.key));
+  assert.ok(after.some((c) => c.key === "card1") && after.some((c) => c.key === "card2"));
+  // The date card: looked at once its new date and month pill have landed, not at frame 30 (new date starts at 40).
+  const dateBefore = before.find((c) => c.key === "card1")!;
+  const dateAfter = after.find((c) => c.key === "card1")!;
+  assert.ok(dateAfter.t - dateBefore.t >= (TIMELINE_DRAWN_FRAMES - 30 - 1) / fps, "the date card is looked at later");
+  // The versus board: its second side lands on "PlayStation 5", well after a second in; looked at after it.
+  const vsBefore = before.find((c) => c.key === "card2")!;
+  const vsAfter = after.find((c) => c.key === "card2")!;
+  const ps5 = input.words.find((w) => w.text === "PlayStation")!.start;
+  assert.ok(vsBefore.t < ps5, "a second in, the second side had not been said yet");
+  assert.ok(vsAfter.t > ps5, "now looked at after the second side is named");
+  // And after its figure has counted up and its bar filled (26 and 30 frames after the side lands).
+  assert.ok(vsAfter.t >= ps5 + 26 / fps, "the PS5 figure has finished counting");
+});
+
+test("CARD_CHECK_SETTLE never samples inside a card's exit fade and leaves ordinary cards alone", () => {
+  const seg = { kind: "beat", start: 0, end: 5, visual: { kind: "timeline", primary: "x", secondary: "", date_from: "2003-09", date_to: "2004-11" } } as never;
+  const input = { segments: [seg], words: [], plan: { fps: 30, totalFrames: 150 } } as never;
+  assert.equal(cardDrawnBy(input, "card0", 0, 150), TIMELINE_DRAWN_FRAMES);
+  // Without both dates it is not the date card; in a vertical look it builds its own way.
+  const undated = { kind: "beat", start: 0, end: 5, visual: { kind: "timeline", primary: "x", secondary: "" } } as never;
+  assert.equal(cardDrawnBy({ ...(input as object), segments: [undated] } as never, "card0", 0, 150), 0);
+  const vlook = { ...(input as object), plan: { fps: 30, totalFrames: 150, craft: { cards: [{ segment: 0, look: "flap" }] } } } as never;
+  assert.equal(cardDrawnBy(vlook, "card0", 0, 150), 0);
+  assert.equal(cardDrawnBy(input, "stamp0", 0, 150), 0);
+  assert.equal(cardDrawnBy({ ...(input as object), segments: [{ kind: "beat", visual: { kind: "price", primary: "$5", secondary: "" } }] } as never, "card0", 0, 150), 0);
+  // A short card (50 frames): the latest look is 50 - 8 (exit) - 4 = 38, never the 70 the date card wants.
+  const inputs: SegmentInput[] = [
+    HOOK,
+    {
+      kind: "beat",
+      text: "Price is fifty dollars today.",
+      visual: { kind: "price", primary: "$49.99", secondary: "Base game", items: [] },
+    },
+    LOOP,
+  ];
+  const plain = shortOf(inputs);
+  assert.deepEqual(cardCheckTimes(plain, 6, { settle: true }), cardCheckTimes(plain));
+  // A dated card held only 50 frames: looked at 50 - 8 (exit) - 4 = 38 frames in, inside the card, not at 70.
+  const dated: SegmentInput[] = [
+    HOOK,
+    {
+      kind: "beat",
+      text: "Slipped to November.",
+      visual: { kind: "timeline", primary: "Release", secondary: "", date_from: "2003-09", date_to: "2004-11", items: [] },
+    },
+    LOOP,
+  ];
+  const short = shortOf(dated);
+  const el = shortElements(short).elements.find((e) => e.key === "card1")!;
+  const c = cardCheckTimes(
+    { ...short, segments: short.segments.map((s, i) => (i === 1 ? { ...s, visual: { ...s.visual!, span: [el.from / 30, (el.from + 50) / 30] as [number, number] } } : s)) } as ShortGfxInput,
+    6,
+    { settle: true },
+  ).find((x) => x.key === "card1")!;
+  assert.equal(Math.round(c.t * 30) - el.from, 50 - 8 - 4);
 });

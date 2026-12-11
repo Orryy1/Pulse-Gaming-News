@@ -501,7 +501,8 @@ export function shortElements(input: ShortGfxInput): {
   const els: GfxElement[] = [];
   for (const sp of spans) {
     let text = "";
-    let kind: GfxKind = sp.kind === "card" ? "card" : (sp.kind as GfxKind);
+    // LOGO_ON_WORD: a company's mark riding beside the headline is read as the inset it stands for.
+    let kind: GfxKind = sp.kind === "card" ? "card" : sp.kind === "companion" ? "mention" : (sp.kind as GfxKind);
     let segment: number | undefined;
     // A lower-third opening shows its one line, not the headline card (src/render/untemplate.ts lowerLine).
     if (sp.kind === "hook")
@@ -523,7 +524,7 @@ export function shortElements(input: ShortGfxInput): {
     } else if (sp.kind === "people") {
       // The names are read; the licence credit under each is a legal line, not counted.
       text = (groups.find((g) => g.key === sp.key)?.members ?? []).map((m) => m.name).join(" ");
-    } else if (sp.kind === "mention") {
+    } else if (sp.kind === "mention" || sp.kind === "companion") {
       // The inset's names (a receipt's outlet and date); a photo credit is a legal line, not counted.
       const m = input.mentions?.find((x) => x.key === sp.key)?.m;
       text = m ? mentionText(m) : "";
@@ -554,7 +555,7 @@ export function shortElements(input: ShortGfxInput): {
       need:
         sp.kind === "tracklist" && input.tracklist
           ? tracklistSeconds(input.tracklist.tracks, input.tracklist.perPage)
-          : sp.kind === "mention"
+          : sp.kind === "mention" || sp.kind === "companion"
             ? (() => {
                 const m = input.mentions?.find((x) => x.key === sp.key)?.m;
                 return m ? mentionNeedFrames(m, fps) / fps : readNeed(n);

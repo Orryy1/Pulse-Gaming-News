@@ -34,7 +34,11 @@ export type OverlayKind =
   | "shelf"
   | "people"
   | "mention"
-  | "tracklist";
+  | "tracklist"
+  // LOGO_ON_WORD: a company's mark riding beside the hook's headline or a word moment, as a chip in the top corner
+  // (src/render/companion.ts); it takes no frames from the overlays and gives way to every one but its host (arbitrate).
+  // The Short upgrades (a map, a wipe, a podium: full frame) do plan round it, as round any kept overlay.
+  | "companion";
 
 /** Higher wins. A ranked Short's rank card (src/render/rankcard.ts) stays up for its whole entry: the rest gives way. */
 export const PRIORITY: Record<OverlayKind, number> = {
@@ -54,6 +58,8 @@ export const PRIORITY: Record<OverlayKind, number> = {
   card: 3,
   sting: 2,
   shelf: 1,
+  // Never arbitrated: it sits in its own corner, beside the overlay that holds its word (arbitrate passes it through).
+  companion: 0,
 };
 
 /** The shortest stretch a cut-down overlay keeps; shorter and it is dropped. */
@@ -69,6 +75,7 @@ export const MIN_KEEP: Record<OverlayKind, number> = {
   people: 45,
   mention: 36,
   tracklist: 45,
+  companion: 36,
 };
 
 /** Frames the opening honesty label (flair and source line) stays up: 3 s. */
@@ -82,6 +89,8 @@ export interface Span {
   to: number;
   /** SHORT_PIP: a card cut short for a picture-in-picture group (settleMentions); the full chrome draws it so too. */
   cut?: boolean;
+  /** LOGO_ON_WORD: the frames a chip needs to be read (mentionNeedFrames); arbitrate drops one cut below it. */
+  need?: number;
 }
 
 /** The shortest stretch a card cut short for a picture-in-picture group keeps (1.2 s); shorter and the group replaces it. */
@@ -121,8 +130,10 @@ export const MENTION_LATE_FRAMES = 12;
 export const MENTION_LATE: Partial<Record<MentionKind, number>> = { receipt: 30 };
 
 export function arbitrate(input: Span[]): Span[] {
+  // LOGO_ON_WORD: a chip beside the headline or a word moment is placed after the rest (below), clear of both.
+  const riders = input.filter((s) => s.kind === "companion" && s.to > s.from);
   // A word moment never covers the thumbnail: one that would land in the first frames waits for them to pass.
-  const spans = input.map((s) =>
+  const spans = input.filter((s) => s.kind !== "companion").map((s) =>
     s.kind === "stamp" && s.from < THUMB_FRAMES ? { ...s, from: THUMB_FRAMES, to: s.to + (THUMB_FRAMES - s.from) } : s,
   );
   const order = [...spans].sort(
@@ -151,7 +162,20 @@ export function arbitrate(input: Span[]): Span[] {
     if (!best || best[1] - best[0] < MIN_KEEP[s.kind]) continue;
     kept.push({ ...s, from: best[0], to: best[1] });
   }
-  return kept.sort((a, b) => a.from - b.from);
+  // A chip may share its frames with the headline or a word moment it rides beside, and nothing else: past its host,
+  // any overlay kept there (the collage card, a shelf device, the tracklist card) ends it; under MIN_KEEP it goes.
+  const chips: Span[] = [];
+  for (const r of riders) {
+    let to = r.to;
+    let ok = true;
+    for (const k of kept) {
+      if (ridesOver(k)) continue;
+      if (k.from <= r.from && k.to > r.from) ok = false;
+      else if (k.from > r.from && k.from < to) to = k.from;
+    }
+    if (ok && to - r.from >= Math.max(MIN_KEEP.companion, r.need ?? 0)) chips.push({ ...r, to });
+  }
+  return [...kept, ...chips].sort((a, b) => a.from - b.from);
 }
 
 /** The kept span for a key, if any. */
@@ -346,7 +370,12 @@ export function overlaySpans(input: {
     const w = cardWindow(segments, words, i, fps, plan.totalFrames);
     out.push({ key: `card${i}`, kind: isEntryCard(s) ? "entry" : "card", from: w.from, to: w.from + w.len });
   });
-  for (const m of settled.slots) out.push({ key: m.key, kind: "mention", from: m.from, to: m.to });
+  for (const m of settled.slots)
+    out.push(
+      m.companion
+        ? { key: m.key, kind: "companion", from: m.from, to: m.to, need: mentionNeedFrames(m.m, input.plan.fps) }
+        : { key: m.key, kind: "mention", from: m.from, to: m.to },
+    );
   if (typeof input.sting === "object") out.push({ key: "sting", kind: "sting", from: input.sting.from, to: input.sting.from + input.sting.frames });
   else if (input.sting) out.push({ key: "sting", kind: "sting", from: layout.hookEnd, to: layout.hookEnd + STING_FRAMES });
   plan.shelf.forEach((it, i) => {
@@ -359,6 +388,15 @@ export function overlaySpans(input: {
     out.push({ key: "tracklist", kind: "tracklist", from: input.tracklist.from, to: input.tracklist.from + input.tracklist.frames });
   return out;
 }
+
+/**
+ * LOGO_ON_WORD: what a company's mark may ride beside as a chip when it holds the mark's word: the hook's headline (never
+ * the loop's return to frame 0, which must match the thumbnail) and a word moment. A card, a freeze, a filler or a
+ * people row keeps its word to itself.
+ */
+export const ridesOver = (b: Pick<Span, "kind" | "key">): boolean =>
+  // The headline's pieces round a word moment are "hook#1", ...; the loop's are "loop", "loop#1".
+  (b.kind === "hook" && (b.key === "hook" || b.key.startsWith("hook#"))) || b.kind === "stamp";
 
 /**
  * An inset never adds a layer (the top-creator study, 18 Nov 2026: breakout Shorts carry about 0.9 overlays per 10 s and
@@ -387,25 +425,51 @@ export function settleMentions(input: {
   });
   const replaced = new Set<number>();
   const slots: MentionSlot[] = [];
-  for (const slot of input.mentions) {
+  // LOGO_ON_WORD (owner, 9 Dec 2026: "surely should be showing Samsung TVs, Samsung logos and stuff when it's
+  // mentioned"): a rider whose word the hook's headline or a word moment holds stays on its word as a chip in the top
+  // corner (src/render/companion.ts) instead of being left out; the headline and the moment stay as they are. Anything
+  // else that arrives while it is up, a card included, ends it; one that holds its word keeps it out.
+  const ridden = (slot: MentionSlot): MentionSlot | undefined => {
+    const at = slot.from;
+    if (!slot.rides || !blockers.some((b) => b.from <= at && b.to > at && ridesOver(b))) return undefined;
+    let to = slot.to;
+    for (const b of [...blockers.filter((x) => !ridesOver(x)), ...cards]) {
+      if (b.from <= at && b.to > at) return undefined;
+      if (b.from > at && b.from < to) to = b.from;
+    }
+    if (to - at < Math.max(MIN_KEEP.companion, mentionNeedFrames(slot.m, plan.fps))) return undefined;
+    return { ...slot, to, companion: true };
+  };
+  // The inset as it always was: on its word or a beat after it, standing in for its beat's card. Undefined: left out.
+  const placed = (slot: MentionSlot): { m: MentionSlot; over: typeof cards } | undefined => {
     // Past an overlay that holds its word, by no more than the kind allows (a receipt's attribution runs a few words:
     // "Bloomberg's Jason Schreier reports"); cut short where the next one starts; never under its reading time.
     let from = slot.from;
     for (const b of blockers) if (b.from <= from && b.to > from) from = b.to;
-    if (from - slot.from > (MENTION_LATE[slot.m.kind] ?? MENTION_LATE_FRAMES)) continue;
+    if (from - slot.from > (MENTION_LATE[slot.m.kind] ?? MENTION_LATE_FRAMES)) return undefined;
     // Pushed past an overlay, it still gets its reading time, up to where the next inset arrives.
     const next = input.mentions.find((x) => x.from > slot.from);
     let to = Math.min(Math.max(slot.to, from + mentionNeedFrames(slot.m, plan.fps)), next?.from ?? Infinity, plan.totalFrames);
     for (const b of blockers) if (b.from > from && b.from < to) to = b.from;
-    if (to - from < Math.max(MIN_KEEP.mention, mentionNeedFrames(slot.m, plan.fps))) continue;
+    if (to - from < Math.max(MIN_KEEP.mention, mentionNeedFrames(slot.m, plan.fps))) return undefined;
     const m = { ...slot, from, to };
     const over = cards.filter((c) => c.from < m.to && c.to > m.from);
-    if (over.some((c) => c.entry) || (over.length && YIELDS_TO_CARD.has(m.m.kind))) continue;
+    if (over.some((c) => c.entry) || (over.length && YIELDS_TO_CARD.has(m.m.kind))) return undefined;
+    return { m, over };
+  };
+  for (const slot of input.mentions) {
+    const got = placed(slot);
+    if (!got) {
+      // Left out as an inset: a rider held by the headline or a word moment still shows, as its chip.
+      const rider = ridden(slot);
+      if (rider) slots.push(rider);
+      continue;
+    }
     // SHORT_PIP: a picture-in-picture group never removes a card with time of its own (a Short's card says something
     // of its own, the "What you need" specs beside "Samsung TVs"): the card is cut to its longest stretch the groups
     // leave free, below; only a card left too short goes, as for any other inset.
-    if (m.m.kind !== "hardware") for (const c of over) replaced.add(c.i);
-    slots.push(m);
+    if (got.m.m.kind !== "hardware") for (const c of got.over) replaced.add(c.i);
+    slots.push(got.m);
   }
   const cut = new Map<number, { from: number; to: number }>();
   for (const c of cards) {
@@ -434,7 +498,8 @@ export function settleMentions(input: {
  * slide and shadow spill past an inset's box, and a game inset over the game card says the same thing twice.
  */
 export function yieldingSpans(spans: Span[], kinds: OverlayKind[]): Span[] {
-  const taken: Span[] = spans.filter((s) => !kinds.includes(s.kind) && s.kind !== "shelf");
+  // A rider's chip (LOGO_ON_WORD) sits in its own corner: nothing gives way to it.
+  const taken: Span[] = spans.filter((s) => !kinds.includes(s.kind) && s.kind !== "shelf" && s.kind !== "companion");
   const out: Span[] = [];
   const mine = spans
     .filter((s) => kinds.includes(s.kind))

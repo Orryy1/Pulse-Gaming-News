@@ -63,7 +63,7 @@ import { arbitrate, keptSpan, OPENING_LABEL_FRAMES, overlaySpans, shelfStepsBack
 import { lowerLineSize, silenceDipAt } from "./untemplate.ts";
 import { peopleGroups } from "./people.ts";
 import { PeopleRow, TracklistCard } from "./components/PeopleInsets.tsx";
-import { MentionInsetView } from "./components/MentionInsets.tsx";
+import { MentionCompanionView, MentionInsetView } from "./components/MentionInsets.tsx";
 import { ENTRY_CARD_TOP, ENTRY_CARD_TOP_CHROME, isEntryCard } from "./rankcard.ts";
 import { motifsFor } from "./components/motifs/index.ts";
 import { CodeSceneView } from "./components/codescene/CodeScenes.tsx";
@@ -1120,6 +1120,18 @@ export const Short: React.FC<ShortProps> = (props) => {
         labelOpacity={labelOpacity}
       />
       {props.ownWork && !props.mascot ? <LiveProofBadge format="short" /> : null}
+      {/* LOGO_ON_WORD (src/render/companion.ts): a company's mark beside the headline or a word moment that holds its
+          word, in the top corner opposite the logo (cleanframe.ts settleMentions and arbitrate placed it; it gives way to all but its host). */}
+      {(kept ?? allSpans)
+        .filter((k) => k.kind === "companion")
+        .map((k) => {
+          const mention = props.mentions?.find((x) => x.key === k.key);
+          return mention ? (
+            <Sequence key={`ride-${k.key}`} from={k.from} durationInFrames={k.to - k.from} layout="none">
+              <MentionCompanionView m={mention.m} len={k.to - k.from} accent={accent} />
+            </Sequence>
+          ) : null;
+        })}
       {/* Pip the mascot test (props.mascot): in the brand band beside the logo row, clear of the Shorts header
           above, the hero picture, the captions and the right-hand rail. Only at his two or three moments
           (src/render/mascot.ts): the reveal, the joke or twist and the verdict; he never talks. */}

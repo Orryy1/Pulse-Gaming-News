@@ -687,7 +687,8 @@ import { mediaRichNotice, shortMediaRichness } from "./qa/mediarich.ts";
 import { craftForShort, shortsCleanStep } from "./shortcraftstep.ts";
 import { cardCheckTimes, faultedCards, graphicsGateLong, graphicsGateShort } from "./gfxauditstep.ts";
 import { gfxInputOf, longMoments } from "./qa/gfxgate.ts";
-import { arbitrate, overlaySpans, shortLayout } from "./render/cleanframe.ts";
+import { arbitrate, OPENING_LABEL_FRAMES, overlaySpans, shortLayout, THUMB_FRAMES } from "./render/cleanframe.ts";
+import { companionCornerFree, labelClearsCompanion } from "./render/companion.ts";
 import { kitTexts } from "./render/gtakit.ts";
 import { longGtaKitProp, shortBlenderStep, shortUpgradesFor, type ShortBlenderState } from "./shortupgradestep.ts";
 import { checksClearOfUpgrades } from "./render/shortupgrades.ts";
@@ -994,7 +995,7 @@ import {
   releaseDateProblems,
 } from "./launchprep.ts";
 import { VISION_SKIPPED } from "./qa/vision.ts";
-import { stampColour } from "./render/brand.ts";
+import { stampColour, themeFor } from "./render/brand.ts";
 import { chooseWordLook, motifIdFor, wordSoundCue } from "./render/wordlook.ts";
 import {
   translateScript,
@@ -1093,7 +1094,7 @@ import {
   remakeVerdict,
   restoredAssets,
 } from "./premakerefresh.ts";
-import { mentionCap, mentionSlots, type MentionKind, type MentionLayout, type MentionInset, type MentionSlot } from "./render/mentions.ts";
+import { mentionCap, mentionSlots, RIDE_KINDS, type MentionKind, type MentionLayout, type MentionInset, type MentionSlot } from "./render/mentions.ts";
 import { pipCreditLine } from "./assets/pip.ts";
 import { comparedGames, hardwareStory, isHardwareAsset } from "./assets/linevisuals.ts";
 import { libraryRoot, recordUsage } from "./assets/gamelib.ts";
@@ -12810,12 +12811,50 @@ export function mentionPlacement(
   layout: MentionLayout,
   /** Frames something else always holds (a Short's hook headline): never entered. */
   taken: Array<{ from: number; to: number }> = [],
+  /** A Short's cards and its riders (LOGO_ON_WORD): see mentionSlots `cards` and `ride`. */
+  extra: Pick<Parameters<typeof mentionSlots>[1], "cards" | "ride"> = {},
 ): { insets: MentionInset[]; slots: MentionSlot[]; max: number } {
   const kinds = new Set(mentionKinds(cfg, layout));
   const max = mentionCap(layout, cfg.mentionMaxPerShort, plan.totalFrames / plan.fps);
   if (!kinds.size || !max) return { insets: [], slots: [], max };
   const insets = mentionsOnWords(found?.items ?? [], words, { kinds });
-  return { insets, slots: mentionSlots(insets, { fps: plan.fps, totalFrames: plan.totalFrames, max, layout, taken }), max };
+  return { insets, slots: mentionSlots(insets, { fps: plan.fps, totalFrames: plan.totalFrames, max, layout, taken, ...extra }), max };
+}
+
+/**
+ * LOGO_ON_WORD: what a Short's mention schedule needs beyond the hook (pure): its cards (a logo goes to a saying no card
+ * holds) and, on a clean Short whose top corner is free, the riders (a company's mark beside the headline or a word
+ * moment, from the end of the thumbnail frames; kept out of the label's 3 s and the loop's close when the label is wide).
+ */
+export function shortMentionExtra(o: {
+  clean: boolean;
+  /** SHORT_LAYOUTS: an opening on the full-frame footage has no headline to ride beside (and no hook span at all). */
+  open?: "card" | "footage" | "lower";
+  mascot: boolean;
+  ownWork: boolean;
+  label: { chip: string; isRumour: boolean; attribution: string };
+  cards: Array<{ from: number; to: number }>;
+  loopFrom: number;
+  totalFrames: number;
+}): Pick<Parameters<typeof mentionSlots>[1], "cards" | "ride"> {
+  const rides = o.clean && o.open !== "footage" && companionCornerFree({ mascot: o.mascot, ownWork: o.ownWork });
+  return {
+    cards: o.cards,
+    ...(rides
+      ? {
+          ride: {
+            kinds: RIDE_KINDS,
+            from: THUMB_FRAMES,
+            barred: labelClearsCompanion(o.label)
+              ? []
+              : [
+                  { from: 0, to: OPENING_LABEL_FRAMES },
+                  { from: o.loopFrom, to: o.totalFrames },
+                ],
+          },
+        }
+      : {}),
+  };
 }
 
 /**
@@ -17919,13 +17958,40 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
   // MENTION_*: the mention insets on their words, scheduled once here so the audit and the render agree.
   // SHORT_PIP: a picture-in-picture group never covers a face Apple Vision finds under it: it moves to the other side
   // of the frame or is left out (src/assets/pipfaces.ts). Off the Mac no face is read and the group keeps its place.
+  // LOGO_ON_WORD: a logo goes to a saying no card holds, and a company's mark may ride beside the headline or a word
+  // moment as a chip in the top corner (src/render/companion.ts), with the label as the Short draws it.
+  const mentionLayout = shortLayout(segments, plan.fps, plan.totalFrames, plan.tailFrames);
+  const ownWorkLabel = s.cfg.shortLabelsClean && !!script.evergreen_format;
+  const mentionExtra = shortMentionExtra({
+    clean: shortClean,
+    open: shape?.open,
+    mascot: !!assets.mascot,
+    ownWork: ownWorkLabel,
+    label: {
+      chip: ownWorkLabel ? "" : themeFor(script.is_rumour ? "rumour" : script.story_type, !!script.is_rumour).chip,
+      isRumour: !!script.is_rumour,
+      attribution: s.cfg.shortLabelsClean && ownWorkShort(script) ? "" : script.attribution,
+    },
+    cards: overlaySpans({
+      segments,
+      words,
+      plan,
+      layout: mentionLayout,
+      stamps: shownStamps,
+      sting: false,
+      shape,
+      people: people.map((p) => ({ name: p.name, src: p.file, credit: p.credit, at: p.at })),
+      tracklist,
+    }).filter((x) => x.kind === "card" || x.kind === "entry"),
+    loopFrom: mentionLayout.loopFrom,
+    totalFrames: plan.totalFrames,
+  });
   const mentions = await faceSafeMentions(
     s,
     ep.id,
     dir,
-    mentionPlacement(s.cfg, assets.mentions, words, plan, "short", [
-      { from: 0, to: shortLayout(segments, plan.fps, plan.totalFrames, plan.tailFrames).hookEnd },
-    ]).slots,
+    mentionPlacement(s.cfg, assets.mentions, words, plan, "short", [{ from: 0, to: mentionLayout.hookEnd }], mentionExtra)
+      .slots,
     plan,
     assets,
     shortClean,

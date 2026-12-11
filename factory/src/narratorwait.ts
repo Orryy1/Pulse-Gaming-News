@@ -86,7 +86,8 @@ export async function earlierFaults(db: Db, id: string): Promise<Array<{ at: num
   );
   const issues = rows[1]?.issues;
   return Array.isArray(issues)
-    ? issues.filter((x) => typeof x?.at === "number" && typeof x?.heard === "string").map((x) => ({ at: x.at, meant: String(x.meant ?? ""), heard: x.heard }))
+    ? // A line a second listen heard as written (found) was never lost: it does not make a loss there now a second one.
+      issues.filter((x) => typeof x?.at === "number" && typeof x?.heard === "string" && !x?.found).map((x) => ({ at: x.at, meant: String(x.meant ?? ""), heard: x.heard }))
     : [];
 }
 

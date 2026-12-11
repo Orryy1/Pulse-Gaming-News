@@ -342,7 +342,7 @@ import { normTitle } from "./assets/igdb.ts";
 import type { RenderInput } from "./render/render.ts";
 import type { TechQa } from "./qa/media.ts";
 import type { FactCheck, VisionQa } from "./editorial/schema.ts";
-import { countsAgainst, heardAgain, loneFigure, narrationSummary, wordFaults, type NarrationCheck } from "./qa/narration.ts";
+import { countsAgainst, faultsFirst, heardAgain, loneFigure, narrationSummary, wordFaults, type NarrationCheck } from "./qa/narration.ts";
 import { clearTakes, keepTakes, TAKE_REDO_ROUNDS, takesToRedo } from "./voice/local.ts";
 import type { YouTubeClient } from "./youtube/upload.ts";
 import type { DiscordMessage } from "./approval/discord.ts";
@@ -11350,7 +11350,7 @@ async function stepVoice(s: Services, ep: Episode): Promise<void> {
         takes: redo.map((i) => i + 1),
         of: takes.length,
         drift: check.drift,
-        issues: check.issues.slice(0, 10),
+        issues: faultsFirst(check.issues).slice(0, 10),
       });
       log("warn", "narration check: voicing only the takes with a slip again", {
         episode: ep.id,
@@ -11448,7 +11448,7 @@ async function stepVoice(s: Services, ep: Episode): Promise<void> {
       ok: check.ok,
       drift: check.drift,
       matched: Math.round(check.matched * 1000) / 1000,
-      issues: check.issues.slice(0, 10),
+      issues: faultsFirst(check.issues).slice(0, 10),
       pauses: check.pauses.slice(0, 10),
     });
     if (check.pauses.length)

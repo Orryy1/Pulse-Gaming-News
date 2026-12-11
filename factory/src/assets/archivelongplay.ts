@@ -52,13 +52,14 @@ export const PLATFORMS: Array<{ re: RegExp; name: string; year?: number }> = [
   { re: /\bwii\s*u\b/i, name: "Wii U", year: 2012 },
   { re: /\b(nintendo\s+)?wii\b/i, name: "Wii", year: 2006 },
   { re: /\b(nintendo\s+)?3ds\b/i, name: "3DS", year: 2011 },
-  { re: /\b(nintendo\s+)?ds\b|\bnds\b/i, name: "DS", year: 2004 },
+  { re: /\b(nintendo\s+)?dsi?\b|\bnds\b/i, name: "DS", year: 2004 },
   { re: /\bgame\s*boy\s*advance\b|\bgba\b/i, name: "Game Boy Advance", year: 2001 },
   { re: /\bgame\s*boy\s*colou?r\b|\bgbc\b/i, name: "Game Boy Color", year: 1998 },
   { re: /\bgame\s*boy\b|\bgb\b/i, name: "Game Boy", year: 1989 },
   { re: /\bgame\s*cube\b|\bgcn?\b/i, name: "GameCube", year: 2001 },
-  { re: /\bn64\b|\bnintendo\s*64\b/i, name: "Nintendo 64", year: 1996 },
-  { re: /\bsnes\b|\bsuper\s+(nintendo|famicom)\b|\bsfc\b/i, name: "Super Nintendo", year: 1990 },
+  { re: /\bn64\b|\bnintendo[\s-]*64\b|\b64\s*dd\b/i, name: "Nintendo 64", year: 1996 },
+  // Before the NES: "Super NES" is the Super Nintendo (final review, 11 Dec).
+  { re: /\bsnes\b|\bsuper\s+(nintendo|famicom|nes)\b|\bsfc\b/i, name: "Super Nintendo", year: 1990 },
   { re: /\bfds\b|\bfamicom\s+disk\b/i, name: "Famicom Disk System", year: 1986 },
   { re: /\bnes\b|\bfamicom\b|\bnintendo\s+entertainment\s+system\b/i, name: "NES", year: 1983 },
   { re: /\bvirtual\s*boy\b/i, name: "Virtual Boy", year: 1995 },
@@ -66,7 +67,7 @@ export const PLATFORMS: Array<{ re: RegExp; name: string; year?: number }> = [
   { re: /\bps4\b|\bplaystation\s*4\b/i, name: "PlayStation 4", year: 2013 },
   { re: /\bps3\b|\bplaystation\s*3\b/i, name: "PlayStation 3", year: 2006 },
   { re: /\bps2\b|\bplaystation\s*2\b/i, name: "PlayStation 2", year: 2000 },
-  { re: /\bpsp\b/i, name: "PSP", year: 2004 },
+  { re: /\bpsp\b|\bplaystation\s*portable\b/i, name: "PSP", year: 2004 },
   { re: /\b(ps\s*vita|vita)\b/i, name: "PS Vita", year: 2011 },
   { re: /\bpsx\b|\bps1\b|\bpsone\b|\bplaystation\b/i, name: "PlayStation", year: 1994 },
   { re: /\bxbox\s*series\b/i, name: "Xbox Series", year: 2020 },
@@ -75,16 +76,26 @@ export const PLATFORMS: Array<{ re: RegExp; name: string; year?: number }> = [
   { re: /\bxbox\b/i, name: "Xbox", year: 2001 },
   { re: /\bdreamcast\b/i, name: "Dreamcast", year: 1998 },
   { re: /\bsaturn\b/i, name: "Saturn", year: 1994 },
-  { re: /\b(mega\s*drive|genesis)\b/i, name: "Mega Drive", year: 1988 },
+  { re: /\b(mega[\s-]*drive|genesis)\b/i, name: "Mega Drive", year: 1988 },
   { re: /\bmaster\s*system\b|\bsms\b/i, name: "Master System", year: 1985 },
   { re: /\bgame\s*gear\b/i, name: "Game Gear", year: 1990 },
   { re: /\bwonder\s*swan\b/i, name: "WonderSwan", year: 1999 },
   { re: /\bturbografx|pc\s*engine\b/i, name: "PC Engine", year: 1987 },
-  { re: /\bneo\s*geo\b/i, name: "Neo Geo", year: 1990 },
-  { re: /\bsega\s*cd\b|\bmega\s*cd\b/i, name: "Sega CD", year: 1991 },
+  { re: /\bneo[\s-]*geo\b/i, name: "Neo Geo", year: 1990 },
+  { re: /\bsega[\s-]*cd\b|\bmega[\s-]*cd\b/i, name: "Sega CD", year: 1991 },
   { re: /\b32x\b/i, name: "32X", year: 1994 },
   { re: /\b3do\b/i, name: "3DO", year: 1993 },
   { re: /\bandroid\b|\bios\b|\biphone\b|\bipad\b|\bmobile\b/i, name: "Mobile", year: 2008 },
+  { re: /\bn-?gage\b/i, name: "N-Gage", year: 2003 },
+  { re: /\batari\s*2600\b|\bvcs\b/i, name: "Atari 2600", year: 1977 },
+  { re: /\batari\s*7800\b/i, name: "Atari 7800", year: 1986 },
+  { re: /\b(atari\s*)?lynx\b/i, name: "Lynx", year: 1989 },
+  { re: /\b(atari\s*)?jaguar\b/i, name: "Jaguar", year: 1993 },
+  { re: /\bc64\b|\bcommodore\s*64\b/i, name: "Commodore 64", year: 1982 },
+  { re: /\bzx\s*spectrum\b/i, name: "ZX Spectrum", year: 1982 },
+  { re: /\bamstrad\b|\bcpc\b/i, name: "Amstrad CPC", year: 1984 },
+  { re: /\bapple\s*(ii|2)(\s*gs|e|c)?\b/i, name: "Apple II", year: 1977 },
+  { re: /\batari\s*ste?\b/i, name: "Atari ST" },
   { re: /\barcade\b|\bmame\b/i, name: "Arcade" },
   { re: /\bamiga\b/i, name: "Amiga" },
   { re: /\bmsx\b/i, name: "MSX" },
@@ -187,6 +198,8 @@ export function longplayTitleReason(
   if (p?.year && year - p.year >= PLATFORM_MAX_AGE) return `a platform from ${p.year}, too old for a game of ${year} (${p.name})`;
   // The US "Final Fantasy III" on the Super Nintendo is Final Fantasy VI; a PC port is not the SNES game.
   const wanted = platformsNamed(platforms);
+  // Platforms the table does not know are no licence to take any platform's play.
+  if (platforms?.trim() && !wanted.size) return `the entry's platforms ("${platforms.trim().slice(0, 40)}") are not ones this check knows`;
   if (p && wanted.size && !wanted.has(p.name)) return `another platform's version (${p.name}, the entry is on ${[...wanted].join(", ")})`;
   // A year in the title other than the game's ("Link's Awakening (2019)", "Tomb Raider (1996)") is another release;
   // a year that is part of the game's own name ("FIFA 2002") says nothing.
@@ -197,11 +210,18 @@ export function longplayTitleReason(
   if (later) return `a later release (${later})`;
   const earlier = titled.find((y) => y < year - 1);
   if (earlier) return `an earlier release (${earlier})`;
-  // A platform with no launch year (PC, arcade, Amiga, MSX) hosts every release of a name: its year must be stated.
-  if (p && !p.year) {
-    const near = (y?: number) => y !== undefined && Math.abs(y - year) <= 1;
-    if (!titled.some(near) && !near(itemYear)) return `no year to tell which ${p.name} release it is`;
-  }
+  const near = (y?: number) => y !== undefined && Math.abs(y - year) <= 1;
+  const dated = titled.some(near) || near(itemYear);
+  // A title that names no platform ("Doom Longplay", "Tomb Raider Longplay") could be any release of the name, and so
+  // could one on a platform with no launch year (PC, arcade, Amiga, MSX): its year must be stated (final review, 11 Dec).
+  if (!p && !dated) return "no platform and no year to tell which release it is";
+  if (p && !p.year && !dated) return `no year to tell which ${p.name} release it is`;
+
+  // Two games may share a name on two platforms (Sonic on the Master System and the Mega Drive): one that is not on the
+  // entry's first platform must state its year.
+  const primary = [...wanted][0];
+  if (p && wanted.size > 1 && p.name !== primary && !dated)
+    return `on ${p.name}, not the entry's first platform (${primary}), and no year to tell it is this game`;
   return undefined;
 }
 
@@ -334,9 +354,11 @@ export function rankLongplays<T extends { title: string; collection?: string[]; 
   platforms = "",
 ): T[] {
   const wanted = platformsNamed(platforms);
+  const primary = [...wanted][0];
+  // The entry's first platform, then its others, then the rest.
   const named = (t: string) => {
     const p = platformOf(t);
-    return p && wanted.has(p.name) ? 0 : 1;
+    return p && p.name === primary ? 0 : p && wanted.has(p.name) ? 1 : 2;
   };
   const wol = (c?: string[]) => (c?.includes("worldoflongplays") ? 0 : 1);
   const region = (t: string) => (/\((jp|japan|eu|europe|pal)\)|\b(jp|pal)\b/i.test(t) ? 1 : 0);
@@ -542,6 +564,8 @@ export async function longplayWindow(
   ffprobe: string = FFPROBE,
   /** The longest the cut may take (the caller's own time budget); default three times its seconds, 3 minutes at least. */
   timeoutMs?: number,
+  /** Stops the cut (its ffmpeg is killed) when the caller has given up on it. */
+  signal?: AbortSignal,
 ): Promise<{ file: string; seconds: number }> {
   const dest = windowFile(cacheDir, id, file, from, seconds);
   const length = async (f: string) => {
@@ -589,7 +613,7 @@ export async function longplayWindow(
         "+faststart",
         tmp,
       ],
-      { timeout: timeoutMs ?? Math.max(180_000, seconds * 3000), maxBuffer: 8 * 1024 * 1024 },
+      { timeout: timeoutMs ?? Math.max(180_000, seconds * 3000), maxBuffer: 8 * 1024 * 1024, ...(signal ? { signal } : {}) },
     ).catch((err) => {
       if (/\b(429|503)\b/.test(errorMessage(err))) archiveBackoff();
       throw err;

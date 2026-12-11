@@ -305,3 +305,145 @@ test("archive longplay: one call's cuts stop when its time is spent (review, 11 
   assert.equal(archiveCutTimeout(299_000, 150), undefined, "a 150 s window is never started on less than 300 s");
   assert.equal(archiveCutTimeout(59_000, 10), undefined);
 });
+
+test("archive longplay: a title with no platform needs the game's year (final review, 11 Dec)", () => {
+  // Accepted before: the item's year was a later remake's or a re-upload's, and nothing in the title placed it.
+  assert.match(String(longplayTitleReason("Doom Longplay (no commentary)", "Doom", 1993, undefined, 2016)), /no platform and no year/);
+  assert.match(String(longplayTitleReason("Tomb Raider Longplay", "Tomb Raider", 1996, undefined, 2013)), /no platform and no year/);
+  assert.match(String(longplayTitleReason("Tomb Raider Longplay", "Tomb Raider", 1996, "PlayStation", 2013)), /no platform and no year/);
+  // The item's year, or one in the title, within a year of the game's: taken.
+  assert.equal(longplayTitleReason("Doom Longplay", "Doom", 1993, undefined, 1994), undefined);
+  assert.equal(longplayTitleReason("Tomb Raider Longplay (1996)", "Tomb Raider", 1996, undefined, 2013), undefined);
+  // The arcade Pac-Man is not the Atari 2600's.
+  assert.equal(platformOf("Longplay - Pac-Man [Atari 2600]")?.name, "Atari 2600");
+  assert.match(String(longplayTitleReason("Longplay - Pac-Man [Atari 2600]", "Pac-Man", 1980, "Arcade")), /another platform's version \(Atari 2600/);
+});
+
+test("archive longplay: Super NES is the Super Nintendo, PlayStation Portable the PSP (final review, 11 Dec)", () => {
+  assert.equal(platformOf("Super NES Longplay [091] Final Fantasy III (US)")?.name, "Super Nintendo");
+  assert.match(
+    String(longplayTitleReason("Super NES Longplay [091] Final Fantasy III (US)", "Final Fantasy III", 1990, "NES")),
+    /another platform's version \(Super Nintendo/,
+  );
+  assert.equal(longplayTitleReason("NES Longplay [500] Final Fantasy III", "Final Fantasy III", 1990, "NES"), undefined);
+  // The writer's platforms map the same way, in the order written.
+  assert.deepEqual([...platformsNamed("Super NES, NES")], ["Super Nintendo", "NES"]);
+  assert.deepEqual([...platformsNamed("PlayStation Portable")], ["PSP"]);
+  assert.equal(platformOf("PlayStation Portable Longplay [010] Lumines")?.name, "PSP");
+});
+
+test("archive longplay: older platforms are known, unknown ones refuse, the first platform leads (final review, 11 Dec)", () => {
+  for (const [title, name] of [
+    ["Atari 7800 Longplay [005] Ninja Golf", "Atari 7800"],
+    ["Atari Lynx Longplay [020] Shadow of the Beast", "Lynx"],
+    ["Atari Jaguar Longplay [003] Tempest 2000", "Jaguar"],
+    ["C64 Longplay [100] Turrican", "Commodore 64"],
+    ["ZX Spectrum Longplay [050] Head over Heels", "ZX Spectrum"],
+    ["Amstrad CPC Longplay [010] Gryzor", "Amstrad CPC"],
+    ["Apple II Longplay [004] Karateka", "Apple II"],
+    ["N-Gage Longplay [002] Pathway to Glory", "N-Gage"],
+    ["Atari STE Longplay [004] Stardust", "Atari ST"],
+  ] as const)
+    assert.equal(platformOf(title)?.name, name, title);
+  // Platforms the table does not know are no licence to take any platform's play.
+  assert.match(String(longplayTitleReason("Mega Drive Longplay [100] Aladdin", "Aladdin", 1993, "Philips CD-i")), /not ones this check knows/);
+  // Two games share the name: the entry's first platform is taken, the other needs its year.
+  const sonic = "Mega Drive, Master System";
+  assert.equal(longplayTitleReason("Mega Drive Longplay [001] Sonic the Hedgehog", "Sonic the Hedgehog", 1991, sonic), undefined);
+  assert.match(String(longplayTitleReason("Master System Longplay [012] Sonic the Hedgehog", "Sonic the Hedgehog", 1991, sonic)), /not the entry's first platform/);
+  const aladdin = "Mega Drive, SNES";
+  assert.equal(longplayTitleReason("Mega Drive Longplay [100] Aladdin", "Aladdin", 1993, aladdin), undefined);
+  assert.match(String(longplayTitleReason("SNES Longplay [100] Aladdin", "Aladdin", 1993, aladdin)), /not the entry's first platform \(Mega Drive\)/);
+  assert.equal(longplayTitleReason("SNES Longplay [100] Aladdin (1993)", "Aladdin", 1993, aladdin), undefined);
+  // And it is ranked first.
+  const ranked = rankLongplays([{ title: "SNES Longplay [100] Aladdin" }, { title: "Mega Drive Longplay [100] Aladdin" }], aladdin);
+  assert.equal(ranked[0]!.title, "Mega Drive Longplay [100] Aladdin");
+});
+
+test("archive longplay: the gate's and the gather's budgets cut windows that fit (final review, 11 Dec)", async () => {
+  const { archiveCutTimeout, archiveWindowSeconds, ARCHIVE_CALL_MS, ARCHIVE_CUT_SHARE } = await import("../src/assets/gameplay.ts");
+  const { ARCHIVE_GATE_CALL_MS, ARCHIVE_GATHER_CALL_MS } = await import("../src/pipeline.ts");
+  // 6 minutes at 0.6 is 216 s of cutting: a 150 s window (300 s) never started; its window is now 60 s.
+  assert.equal(archiveCutTimeout(ARCHIVE_GATE_CALL_MS * ARCHIVE_CUT_SHARE, 150), undefined);
+  assert.equal(archiveWindowSeconds(ARCHIVE_GATE_CALL_MS), 54);
+  // The gate's and the gather's budgets, the smallest calls either makes, and a 15-entry ranking's share of 45 minutes.
+  const { ARCHIVE_GATHER_MIN_MS, archiveGatherCallMs } = await import("../src/pipeline.ts");
+  const { ARCHIVE_MIN_BUDGET_MS } = await import("../src/pipeline.ts");
+  for (const budget of [ARCHIVE_GATE_CALL_MS, ARCHIVE_GATHER_CALL_MS, ARCHIVE_CALL_MS, ARCHIVE_GATHER_MIN_MS, ARCHIVE_MIN_BUDGET_MS, archiveGatherCallMs(45 * 60_000, 15)]) {
+    const seconds = archiveWindowSeconds(budget);
+    assert.ok(archiveCutTimeout(budget * ARCHIVE_CUT_SHARE, seconds) !== undefined, `${budget} ms cuts a ${seconds} s window`);
+    // With 30 s of the cutting time left to the archive.org search and metadata reads.
+    assert.ok(archiveCutTimeout(budget * ARCHIVE_CUT_SHARE - 30_000, seconds) !== undefined, `${budget} ms searches, then cuts`);
+  }
+  assert.equal(archiveWindowSeconds(ARCHIVE_CALL_MS), 150);
+});
+
+test("archive longplay: a call its caller gave up on cuts nothing and returns nothing (final review, 11 Dec)", async () => {
+  const { archiveClips } = await import("../src/assets/gameplay.ts");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "archive-lp-"));
+  const stop = new AbortController();
+  const fetchJson = async (url: string) => {
+    if (url.includes("advancedsearch"))
+      return { response: { docs: [{ identifier: "GBA_Minish", title: "Game Boy Advance Longplay [033] The Legend of Zelda: The Minish Cap", creator: "Tsunao" }] } };
+    // The caller's time runs out while the item is read.
+    stop.abort();
+    return {
+      metadata: { title: "Game Boy Advance Longplay [033] The Legend of Zelda: The Minish Cap", creator: "Tsunao" },
+      files: [{ name: "GBALongplay033.mp4", format: "h.264", length: "26493.41" }],
+    };
+  };
+  const got = await archiveClips({
+    game: "The Legend of Zelda: The Minish Cap",
+    franchise: "The Legend of Zelda",
+    year: 2004,
+    platforms: "Game Boy Advance",
+    episodeDir: dir,
+    targets: [],
+    harvest: { only: true } as never,
+    maxClips: 4,
+    archive: { cacheDir: dir, fetchJson },
+    ffmpeg: process.execPath,
+    encode: [],
+    budgetMs: 20 * 60_000,
+    signal: stop.signal,
+  });
+  assert.deepEqual(got, []);
+  await assert.rejects(fs.stat(path.join(dir, "windows")), "no cut was begun");
+});
+
+test("archive longplay: an unwritable drive is asked again, and the fallback is capped at 2 GB (final review, 11 Dec)", async () => {
+  const { archiveDir, archiveCacheCapBytes, ARCHIVE_FALLBACK_MAX_GB, ARCHIVE_DRIVE_RECHECK_MS } = await import("../src/assets/footageprobes.ts");
+  const before = process.env.YT_WHOLE_DIR;
+  const drive = path.resolve("/Volumes/Storage/pulse-ytlibrary-test");
+  process.env.YT_WHOLE_DIR = drive;
+  try {
+    const cfg = { archiveLongplayDir: undefined, dataDir: path.resolve("/d"), archiveLongplayMaxGb: 40 } as never;
+    let writable = false;
+    let asked = 0;
+    const canWrite = () => {
+      asked++;
+      return writable;
+    };
+    const t0 = 1_000_000;
+    const fallback = archiveDir(cfg, canWrite, t0);
+    assert.equal(fallback, path.join(path.resolve("/d"), "archivelongplay"));
+    assert.equal(archiveCacheCapBytes(cfg, fallback), ARCHIVE_FALLBACK_MAX_GB * 1024 ** 3);
+    // The drive wakes up: within 10 minutes the fallback is kept (the check can block for seconds), then it is asked again.
+    writable = true;
+    const asked1 = asked;
+    assert.equal(archiveDir(cfg, canWrite, t0 + 60_000), fallback);
+    assert.equal(asked, asked1, "not asked again within ARCHIVE_DRIVE_RECHECK_MS");
+    const onDrive = archiveDir(cfg, canWrite, t0 + ARCHIVE_DRIVE_RECHECK_MS + 1);
+    assert.equal(onDrive, path.join(path.dirname(drive), "pulse-archivelongplay"));
+    assert.equal(archiveCacheCapBytes(cfg, onDrive), 40 * 1024 ** 3);
+    const n = asked;
+    archiveDir(cfg, canWrite, t0 + 10 * ARCHIVE_DRIVE_RECHECK_MS);
+    assert.equal(asked, n, "a writable drive is not asked again");
+    // A set ARCHIVE_LONGPLAY_DIR keeps its own cap, even inside DATA_DIR.
+    const set = { archiveLongplayDir: path.resolve("/d/archivelongplay"), dataDir: path.resolve("/d"), archiveLongplayMaxGb: 40 } as never;
+    assert.equal(archiveCacheCapBytes(set, path.resolve("/d/archivelongplay")), 40 * 1024 ** 3);
+  } finally {
+    if (before === undefined) delete process.env.YT_WHOLE_DIR;
+    else process.env.YT_WHOLE_DIR = before;
+  }
+});

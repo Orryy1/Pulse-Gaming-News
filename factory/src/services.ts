@@ -106,7 +106,7 @@ import { ffmpegFinish, storeTrailerSource, type StoreId } from "./assets/storetr
 import { appleVisionReady, readBoxes } from "./assets/applevision.ts";
 import { findIgdbGame, fetchIgdbArt, fetchIgdbCharacter, findIgdbSeries } from "./assets/igdb.ts";
 import { archiveClips, gameplayClips, judgeGameplay } from "./assets/gameplay.ts";
-import { archiveDir, footageProbes } from "./assets/footageprobes.ts";
+import { archiveCacheCapBytes, archiveDir, footageProbes } from "./assets/footageprobes.ts";
 import { pruneArchiveCache } from "./assets/archivelongplay.ts";
 import { intermediateVideoArgs as archiveEncodeArgs } from "./lib/videoenc.ts";
 import { footageFirstDeps } from "./assets/footagedeps.ts";
@@ -660,7 +660,7 @@ export function createServices(db: Db, cfg: Config): Services {
           textCheck: cfg.shortClipTextCheck,
         });
       } finally {
-        await pruneArchiveCache(cacheDir, cfg.archiveLongplayMaxGb * 1024 ** 3).catch(() => 0);
+        await pruneArchiveCache(cacheDir, archiveCacheCapBytes(cfg, cacheDir)).catch(() => 0);
       }
     },
     // LONG_FOOTAGE_PRECHECK (src/assets/footagecheck.ts): what footage can be had now, no YouTube request.

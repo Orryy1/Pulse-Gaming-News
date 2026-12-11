@@ -1053,6 +1053,8 @@ export interface ArchiveClipOpts {
   textCheck?: boolean;
   /** The longest the whole call may take (default ARCHIVE_CALL_MS); its search and cuts get ARCHIVE_CUT_SHARE of it. */
   budgetMs?: number;
+  /** The caller has given up (its time is spent): a running cut's ffmpeg is killed and no other is begun. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -1075,6 +1077,16 @@ export function archiveCutTimeout(leftMs: number, seconds: number): number | und
 }
 
 /**
+ * The longest window a call of `budgetMs` cuts (pure): a quarter of its cutting time in seconds, so two cuts fit (each
+ * needs twice its length, archiveCutTimeout), 30 to 150 seconds. The gate's 6 minutes cut 54-second windows, not 150
+ * (final review, 11 Dec: 216 s of cutting time could never start a 150 s window, which needs 300 s); a 2-minute call
+ * still cuts one 30-second window.
+ */
+export function archiveWindowSeconds(budgetMs: number): number {
+  return Math.max(30, Math.min(150, Math.floor((budgetMs * ARCHIVE_CUT_SHARE) / 4000)));
+}
+
+/**
  * ARCHIVE_LONGPLAYS: moments of a game from its longplay on the Internet Archive (src/assets/archivelongplay.ts),
  * through the same matching and checks as licensed gameplay (clipsFrom): windows spread through the playthrough are
  * cut over HTTP into the cache, copied into the chapter's work folder, matched to the lines (or harvested), screened
@@ -1094,7 +1106,21 @@ export async function archiveClips(
     log("info", "no archive.org longplay of this game", { game: o.game, year: o.year });
     return [];
   }
-  const windows = longplayWindows(lp.files, o.windows ?? 4, o.windowSeconds ?? 150, o.round ?? 0);
+  if (o.signal?.aborted) return [];
+  // Full-length windows already in the cache are used on a call with time to match them (5 minutes or more); otherwise
+  // the windows fit the call's time.
+  const full = longplayWindows(lp.files, o.windows ?? 4, o.windowSeconds ?? 150, o.round ?? 0);
+  const allCached = (
+    await Promise.all(
+      full.map((w) =>
+        fs.stat(windowFile(o.archive.cacheDir, lp.identifier, w.file, w.from, w.seconds)).then((st) => st.size > 0, () => false),
+      ),
+    )
+  ).every(Boolean);
+  const windows =
+    full.length && allCached && budget >= 5 * 60_000
+      ? full
+      : longplayWindows(lp.files, o.windows ?? 4, Math.min(o.windowSeconds ?? 150, archiveWindowSeconds(budget)), o.round ?? 0);
   const sources: GameplaySource[] = windows.map((w) => ({
     videoId: `${lp.identifier}:${w.file}:${w.from}`,
     title: lp.title,
@@ -1113,8 +1139,8 @@ export async function archiveClips(
       .stat(windowFile(o.archive.cacheDir, lp.identifier, w.file, w.from, w.seconds))
       .then((st) => st.size > 0, () => false);
     const timeout = cached ? undefined : archiveCutTimeout(cutsEnd - Date.now(), w.seconds);
-    if (!cached && timeout === undefined) throw new Error("the archive.org call's time is spent");
-    const kept = await longplayWindow(ffmpeg, o.archive.cacheDir, lp.identifier, w.file, w.from, w.seconds, o.encode, undefined, timeout);
+    if ((!cached && timeout === undefined) || o.signal?.aborted) throw new Error("the archive.org call's time is spent");
+    const kept = await longplayWindow(ffmpeg, o.archive.cacheDir, lp.identifier, w.file, w.from, w.seconds, o.encode, undefined, timeout, o.signal);
     await fs.mkdir(path.dirname(dest), { recursive: true });
     await fs.copyFile(kept.file, dest);
     return kept.seconds;
@@ -1145,7 +1171,13 @@ export async function archiveClips(
     windows: windows.length,
     clips: got.length,
     seconds: Math.round(got.reduce((n, c) => n + (c.durationSeconds ?? 0), 0)),
+    ...(o.signal?.aborted ? { dropped: "the caller's time ran out" } : {}),
   });
+  // The caller gave up while this was matching: it no longer waits for these, so their files are not left behind.
+  if (o.signal?.aborted) {
+    await Promise.all(got.map((c) => fs.rm(path.join(o.episodeDir, c.file), { force: true }).catch(() => undefined)));
+    return [];
+  }
   return got;
 }
 

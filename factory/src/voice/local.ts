@@ -270,6 +270,73 @@ const TAIL_SECONDS = 0.35; // audio kept after the last aligned character
 const MAX_INTERNAL_SILENCE = 2.0; // a cold VoxCPM engine sometimes stalls mid-take
 const MAX_OVERRUN = 2.5; // audio running on past the last aligned word is not the script
 
+/** Quiet at least this long, at or after a take's last aligned word, is where its speech ends. */
+export const END_QUIET_SECONDS = 0.3;
+
+/**
+ * Where a take is cut, in seconds (pure). The aligner cannot place what it cannot spell: a figure or a code at a take's
+ * end ("YF-22.", "21 missions.") was given a guessed time well before it was said, and the cut at that time plus
+ * TAIL_SECONDS took the words off (the Ace Combat ranking, 11 Dec 2026: "YF-22" heard as "YF-20" and "21 missions" as
+ * "20" in every take and every redo, the audio loud right up to the cut). The take now runs on to the first quiet at or
+ * after its last aligned word (`quiet`: [start, end] spans of silence), at most MAX_OVERRUN on: talk after a pause is
+ * still cut, and a take with no quiet that runs on further than that is cut where it always was.
+ */
+export function takeCut(
+  alignedEnd: number,
+  rawDuration: number,
+  quiet: ReadonlyArray<readonly [number, number]>,
+  /** The last word's time is the aligner's guess (guessedEnd): a pause it lands in is not the end. */
+  guessed = false,
+): number {
+  const q = guessed ? quiet.find(([start]) => start > alignedEnd) : quiet.find(([, end]) => end > alignedEnd);
+  const speechEnd = q
+    ? Math.max(alignedEnd, q[0])
+    : rawDuration > 0 && rawDuration - alignedEnd <= MAX_OVERRUN
+      ? rawDuration
+      : alignedEnd;
+  const cut = Math.min(speechEnd, alignedEnd + MAX_OVERRUN) + TAIL_SECONDS;
+  return rawDuration > 0 ? Math.min(rawDuration, cut) : cut;
+}
+
+/**
+ * Whether the take's last word was placed by guesswork (pure): tts_server's aligner gives a word it could not find
+ * (a figure, a code) 0.05 s a character from the word before (tts_server/aligner.py _words_to_chars).
+ */
+export function guessedEnd(alignment: Alignment): boolean {
+  const { characters: c, character_start_times_seconds: s, character_end_times_seconds: e } = alignment;
+  let k = c.length - 1;
+  while (k >= 0 && !/[\p{L}\p{N}]/u.test(c[k]!)) k--;
+  if (k < 0) return false;
+  let n = 0;
+  for (; k >= 0 && /[\p{L}\p{N}]/u.test(c[k]!); k--, n++) if (Math.abs(e[k]! - s[k]! - 0.05) > 1e-6) return false;
+  return n > 0;
+}
+
+/** The spans of quiet in a file, [start, end] in seconds (the last may run to the end: Infinity). */
+async function quietSpans(file: string): Promise<Array<[number, number]>> {
+  const { stderr } = await run(FFMPEG, [
+    "-hide_banner",
+    "-i",
+    file,
+    "-af",
+    `silencedetect=noise=-35dB:d=${END_QUIET_SECONDS}`,
+    "-f",
+    "null",
+    "-",
+  ]);
+  const spans: Array<[number, number]> = [];
+  let start: number | undefined;
+  for (const m of String(stderr).matchAll(/silence_(start|end): (-?[\d.]+)/g)) {
+    if (m[1] === "start") start = Math.max(0, Number(m[2]));
+    else if (start !== undefined) {
+      spans.push([start, Number(m[2])]);
+      start = undefined;
+    }
+  }
+  if (start !== undefined) spans.push([start, Infinity]);
+  return spans;
+}
+
 /** Longest silence (seconds) inside the first `until` seconds of a file. */
 async function longestSilence(file: string, until: number): Promise<number> {
   const { stderr } = await run(FFMPEG, [
@@ -309,6 +376,8 @@ interface KeptTake {
  */
 const WHOLE_FILE = "takes_whole.json";
 const KEEP_FILE = "takes_keep.json";
+/** Takes that slipped in two checks running: the next voicing says them in parts (synthTakeInParts). */
+const VARY_FILE = "takes_vary.json";
 /** How many times one voice step mends a narration take by take before it falls back to voicing it all again. */
 export const TAKE_REDO_ROUNDS = 2;
 /** Seconds either side of a take's first and last word in which a fault is still that take's: its kept tail is 0.35 s. */
@@ -330,17 +399,22 @@ async function dropKept(dir: string, keys: Iterable<string>): Promise<void> {
     for (const ext of ["mp3", "json"]) await fs.rm(path.join(dir, `kept_${key}.${ext}`), { force: true });
 }
 
-/** The next voicing of this narration uses these takes of the last one again and voices the rest afresh. */
-export async function keepTakes(outPath: string, keys: string[]): Promise<void> {
+/**
+ * The next voicing of this narration uses these takes of the last one again and voices the rest afresh; those named in
+ * `vary` are voiced in parts rather than rolled again as they were (a take that slipped twice running).
+ */
+export async function keepTakes(outPath: string, keys: string[], vary: string[] = []): Promise<void> {
   await fs.mkdir(takesDir(outPath), { recursive: true });
   await fs.writeFile(path.join(takesDir(outPath), KEEP_FILE), JSON.stringify(keys));
+  if (vary.length) await fs.writeFile(path.join(takesDir(outPath), VARY_FILE), JSON.stringify(vary));
+  else await fs.rm(path.join(takesDir(outPath), VARY_FILE), { force: true });
 }
 
 /** The last whole narration's takes go: nothing of it is used again. */
 export async function clearTakes(outPath: string): Promise<void> {
   const dir = takesDir(outPath);
   await dropKept(dir, (await readKeys(path.join(dir, WHOLE_FILE))) ?? []);
-  for (const f of [WHOLE_FILE, KEEP_FILE]) await fs.rm(path.join(dir, f), { force: true });
+  for (const f of [WHOLE_FILE, KEEP_FILE, VARY_FILE]) await fs.rm(path.join(dir, f), { force: true });
 }
 
 /**
@@ -399,7 +473,7 @@ async function keptTake(dir: string, key: string): Promise<{ file: string; align
  */
 async function synthTakeChecked(
   take: string,
-  index: number,
+  index: number | string,
   dir: string,
   opts: LocalVoiceOptions,
 ): Promise<{ file: string; alignment: Alignment }> {
@@ -413,13 +487,9 @@ async function synthTakeChecked(
     const rawDuration = (await probe(raw)).durationSeconds;
     const overrun = rawDuration > 0 ? rawDuration - alignedEnd : 0;
     const stall = await longestSilence(raw, alignedEnd);
-    last = {
-      alignment,
-      cutAt:
-        rawDuration > 0
-          ? Math.min(rawDuration, alignedEnd + TAIL_SECONDS)
-          : alignedEnd + TAIL_SECONDS,
-    };
+    // A quiet that cannot be measured is taken to start at the last aligned word: the cut is where it always was.
+    const quiet = await quietSpans(raw).catch((): Array<[number, number]> => [[alignedEnd, Infinity]]);
+    last = { alignment, cutAt: takeCut(alignedEnd, rawDuration, quiet, guessedEnd(alignment)) };
     if (stall <= MAX_INTERNAL_SILENCE && overrun <= MAX_OVERRUN) break;
     log(
       "warn",
@@ -443,6 +513,99 @@ async function synthTakeChecked(
   ]);
   await fs.rm(raw, { force: true });
   return { file, alignment: last!.alignment };
+}
+
+/**
+ * A take's text in two or more parts to voice one by one (pure): its sentences, or else its clauses (after a comma,
+ * semicolon or colon, three words or more each side). Undefined when it has neither. The parts joined by spaces are the
+ * take exactly, so its words and their order do not change.
+ */
+export function takeParts(take: string): string[] | undefined {
+  // A piece of under three words ("Yes.", the "Then Dr." of "Then Dr. Mario") rides with the next, the last with the one before.
+  const sentences: string[] = [];
+  let short = "";
+  for (const s of splitSentences(take)) {
+    const cur = short ? `${short} ${s}` : s;
+    if (cur.split(" ").length < 3) short = cur;
+    else {
+      sentences.push(cur);
+      short = "";
+    }
+  }
+  if (short) {
+    if (sentences.length) sentences[sentences.length - 1] += ` ${short}`;
+    else sentences.push(short);
+  }
+  if (sentences.length > 1 && sentences.join(" ") === take) return sentences;
+  const words = take.split(" ");
+  const parts: string[] = [];
+  let cur: string[] = [];
+  words.forEach((w, k) => {
+    cur.push(w);
+    if (/[,;:]$/.test(w) && cur.length >= 3 && words.length - k - 1 >= 3) {
+      parts.push(cur.join(" "));
+      cur = [];
+    }
+  });
+  if (cur.length) parts.push(cur.join(" "));
+  return parts.length > 1 && parts.join(" ") === take ? parts : undefined;
+}
+
+/**
+ * A take that slipped in two checks running, voiced in parts and joined into one take (11 Dec 2026: the Ace Combat
+ * ranking's takes 9, 18 and 22 slipped the same way in every redo round, each one rolled again as it was). Its text,
+ * and so its key and its words, are the same; the voice reads shorter lines. A take with no parts is voiced again whole.
+ */
+async function synthTakeInParts(
+  take: string,
+  index: number,
+  dir: string,
+  opts: LocalVoiceOptions,
+): Promise<{ file: string; alignment: Alignment }> {
+  const parts = takeParts(take);
+  if (!parts) return synthTakeChecked(take, index, dir, opts);
+  try {
+    return await synthParts(parts, index, dir, opts);
+  } catch (err) {
+    // A lost server is waited for by the caller; any other trouble with a part is no reason to lose the narration.
+    if (CONNECTION_LOST.test(errorMessage(err)) || /timed out/.test(errorMessage(err))) throw err;
+    log("warn", "local voice: a take in parts failed, voicing it whole", { take: index, error: errorMessage(err) });
+    return synthTakeChecked(take, index, dir, opts);
+  }
+}
+
+async function synthParts(
+  parts: string[],
+  index: number,
+  dir: string,
+  opts: LocalVoiceOptions,
+): Promise<{ file: string; alignment: Alignment }> {
+  log("info", "local voice: a take that slipped twice is voiced in parts", { take: index, parts: parts.length });
+  const files: string[] = [];
+  const alignment: Alignment = { characters: [], character_start_times_seconds: [], character_end_times_seconds: [] };
+  let offset = 0;
+  try {
+    for (const [p, part] of parts.entries()) {
+      const made = await synthTakeChecked(part, `${index}_${p}`, dir, opts);
+      files.push(made.file);
+      if (p > 0) {
+        alignment.characters.push(" ");
+        alignment.character_start_times_seconds.push(offset);
+        alignment.character_end_times_seconds.push(offset);
+      }
+      made.alignment.characters.forEach((c, k) => {
+        alignment.characters.push(c);
+        alignment.character_start_times_seconds.push(made.alignment.character_start_times_seconds[k]! + offset);
+        alignment.character_end_times_seconds.push(made.alignment.character_end_times_seconds[k]! + offset);
+      });
+      offset += (await decodedSeconds(made.file)) + GAP_SECONDS;
+    }
+    const file = path.join(dir, `take_${index}.mp3`);
+    await stitch(files, file);
+    return { file, alignment };
+  } finally {
+    for (const f of files) await fs.rm(f, { force: true });
+  }
 }
 
 export async function synthesiseLocal(
@@ -474,10 +637,12 @@ export async function synthesiseLocal(
   }
   // The last whole narration's takes: those the step asked to keep are used again, the rest go.
   const whole = await readKeys(path.join(dir, WHOLE_FILE));
+  let vary = new Set<string>();
   if (whole) {
     const keep = new Set((await readKeys(path.join(dir, KEEP_FILE))) ?? []);
+    vary = new Set((await readKeys(path.join(dir, VARY_FILE))) ?? []);
     await dropKept(dir, whole.filter((k) => !keep.has(k)));
-    for (const f of [WHOLE_FILE, KEEP_FILE]) await fs.rm(path.join(dir, f), { force: true });
+    for (const f of [WHOLE_FILE, KEEP_FILE, VARY_FILE]) await fs.rm(path.join(dir, f), { force: true });
   }
   const stuckFile = path.join(dir, "kept_stuck.txt");
   const stuckBefore = await fs.readFile(stuckFile, "utf8").catch(() => "");
@@ -486,7 +651,7 @@ export async function synthesiseLocal(
     let got = await keptTake(dir, key);
     while (!got) {
       try {
-        const made = await synthTakeChecked(take, i, dir, opts);
+        const made = vary.has(key) ? await synthTakeInParts(take, i, dir, opts) : await synthTakeChecked(take, i, dir, opts);
         const file = path.join(dir, `kept_${key}.mp3`);
         await fs.rename(made.file, file);
         await fs.writeFile(path.join(dir, `kept_${key}.json`), JSON.stringify({ alignment: made.alignment } satisfies KeptTake));

@@ -85,6 +85,34 @@ export function revoiceRetry(ep: RevoiceCandidate): boolean {
 }
 
 /**
+ * /admin/retry?revoice=1 (src/server.ts): a rejected long video whose narration came out wrong is voiced again from its
+ * script (11 Dec 2026: the Ace Combat ranking ep_20261211_3321f559 went on with "21 missions" and "YF-22" cut off at the
+ * ends of their takes and was rejected by hand before its render). Its voice and everything made from it go; its script
+ * and slot stay. Never a Short, and never one that reached YouTube: that one is the owner's to handle. Pure.
+ */
+export function rejectedRevoice(
+  ep: Pick<RevoiceCandidate, "status" | "lane" | "script_json"> & { youtube_video_id: string | null },
+): { ok: true } | { ok: false; why: string } {
+  if (ep.status !== "rejected") return { ok: false, why: "only a rejected long video is voiced again this way" };
+  if (ep.lane !== "longform") return { ok: false, why: "only a long video is voiced again this way; a rejected Short was rejected on purpose" };
+  if (ep.youtube_video_id) return { ok: false, why: "a rejected episode that reached YouTube is not voiced again" };
+  if (ep.script_json == null) return { ok: false, why: "it has no script to voice" };
+  return { ok: true };
+}
+
+/** The columns a rejected long video voiced again starts afresh: everything made from its voice, and its approval and upload state. */
+export const REVOICE_CLEARED_COLUMNS = [
+  "assets_json",
+  "qa_json",
+  "approved_by",
+  "approval_mode",
+  "approval_requested_at",
+  "upload_session_uri",
+  "publish_at",
+  "youtube_status",
+] as const;
+
+/**
  * /admin/edit (src/server.ts): a long video's written script corrected line by line before it is voiced (4 Dec 2026:
  * the Cyberpunk 2077 documentary read in full had an unanswered question, two empty "case" lines and a description
  * promising a chapter it no longer had; writing it again would cost hours and bring new faults).

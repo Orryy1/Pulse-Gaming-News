@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { revoiceRetry } from "../src/adminretry.ts";
+import { rejectedRevoice, revoiceRetry } from "../src/adminretry.ts";
 
 const lacked =
   "no narrator available (elevenlabs: ElevenLabs has 8879 characters left this month; local: local voice server is not running at http://10.77.0.1:8766)";
@@ -26,4 +26,19 @@ test("so is one whose takes came out wrong", () => {
   assert.equal(revoiceRetry({ ...base, last_error }), true);
   assert.equal(revoiceRetry({ ...base, last_error, lane: "why" }), false);
   assert.equal(revoiceRetry({ ...base, last_error: "the script failed: narration check failed" }), false);
+});
+
+// 11 Dec 2026: the Ace Combat ranking, rejected by hand after it went on with words cut off.
+test("a rejected long video, voiced and never uploaded, is voiced again from its script (revoice=1)", () => {
+  const rejected = { status: "rejected", lane: "longform", script_json: { headline: "x" }, youtube_video_id: null };
+  assert.deepEqual(rejectedRevoice(rejected), { ok: true });
+  assert.equal(rejectedRevoice({ ...rejected, lane: "news" }).ok, false);
+  assert.equal(rejectedRevoice({ ...rejected, youtube_video_id: "abc" }).ok, false);
+  assert.equal(rejectedRevoice({ ...rejected, status: "failed" }).ok, false);
+  assert.equal(rejectedRevoice({ ...rejected, script_json: null }).ok, false);
+});
+
+test("a long video that failed after every mend of its narration is voiced again", () => {
+  const last_error = 'narration check failed after every mend, to be voiced again: 1:26 "21 missions." came out as "(nothing)"';
+  assert.equal(revoiceRetry({ ...base, last_error }), true);
 });

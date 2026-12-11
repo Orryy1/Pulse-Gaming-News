@@ -43,6 +43,7 @@ import { TwinScriptSchema } from "../src/editorial/twin.ts";
 import { LongformPlanSchema } from "../src/editorial/longform.ts";
 import { WhyAnswerSchema, WhyTopicSchema, type WhyAnswer, type WhyTopic } from "../src/editorial/why.ts";
 import { maybeSelectWhy } from "../src/pipeline.ts";
+import { revoiceRetry } from "../src/adminretry.ts";
 import { recentShapes } from "../src/pipeline.ts";
 import { parseSkeleton } from "../src/editorial/skeletons.ts";
 import { DROP_ANGLE_RULE } from "../src/editorial/dropangle.ts";
@@ -4403,6 +4404,88 @@ test("slips that keep coming back after the take-by-take rounds fall back to voi
   assert.deepEqual(kept, [undefined, ["a", "c"], ["a", "c"]], "two rounds of the slipped take, then the step gives it back");
   const left = await fs.readdir(path.join(s.cfg.dataDir, "episodes", ep.id, "takes")).catch(() => []);
   assert.deepEqual(left, [], "nothing is kept for the whole re-voice");
+});
+
+// 11 Dec 2026: the Ace Combat ranking's takes 9, 18 and 22 slipped the same way in every redo round.
+test("a take that slips in two checks running is voiced in parts, not rolled again as it was", async () => {
+  const { db, s } = await voicedInTakes();
+  const varied: Array<string[] | undefined> = [];
+  const synth = s.synthesise;
+  s.synthesise = async (text, out, voice, opts) => {
+    varied.push(
+      await fs
+        .readFile(path.join(path.dirname(out), "takes", "takes_vary.json"), "utf8")
+        .then((t) => JSON.parse(t) as string[], () => undefined),
+    );
+    return synth(text, out, voice, opts);
+  };
+  let checks = 0;
+  s.checkNarration = async (_file, words) =>
+    ++checks <= 2
+      ? { ok: false, issues: [{ at: words[Math.floor(words.length / 2)]!.start, meant: "21 missions.", heard: "" }], drift: 0, matched: 0.99, pauses: [] }
+      : { ok: true, issues: [], drift: 0, matched: 1, pauses: [] };
+  await tick(s);
+  assert.deepEqual(varied, [undefined, undefined, ["b"]], "the first redo rolls it again, the second says it in parts");
+  const ep = await only(db);
+  const [ev] = await db.query<{ detail: { round: number; takes: number[] } }>(
+    `SELECT detail FROM events WHERE episode_id = $1 AND kind = 'take_vary'`,
+    [ep.id],
+  );
+  assert.deepEqual(ev?.detail, { round: 2, takes: [2] });
+});
+
+const slipsStay = (s: Awaited<ReturnType<typeof setup>>["s"], issue: { meant: string; heard: string; unheard?: boolean }) => {
+  s.checkNarration = async (_file, words) => ({
+    ok: false,
+    issues: [{ at: words[Math.floor(words.length / 2)]!.start, ...issue }],
+    drift: 0,
+    matched: 0.99,
+    pauses: [],
+  });
+};
+
+test("a long video whose words are still dropped after every mend is never sent on: it fails to be voiced again", async () => {
+  const { db, s } = await voicedInTakes();
+  slipsStay(s, { meant: "21 missions.", heard: "" });
+  await tick(s);
+  let ep = await only(db);
+  assert.match(ep.last_error ?? "", /^narration check failed, voicing again/);
+  await db.query(`UPDATE episodes SET lane = 'longform', next_attempt_at = NULL`);
+  // Long videos move in their own lane (tickLong): one step of it.
+  await advance(s, await only(db));
+  ep = await only(db);
+  assert.equal(ep.status, "scripted", "it waits at the voice step");
+  assert.match(ep.last_error ?? "", /^narration check failed after every mend, to be voiced again: .*"21 missions\." came out as "\(nothing\)"/);
+  assert.ok(!ep.assets_json?.audio, "no narration is kept for it");
+  // Out of tries, it is a failed long video /admin/retry voices again from its script (src/adminretry.ts).
+  for (let k = 0; k < 3 && ep.status !== "failed"; k++) {
+    await db.query(`UPDATE episodes SET next_attempt_at = NULL`);
+    await advance(s, ep);
+    ep = await only(db);
+  }
+  assert.equal(ep.status, "failed");
+  assert.equal(revoiceRetry(ep), true);
+});
+
+test("a Short, or a long video whose only fault is Whisper's (a word a second listen did not hear, a lone figure), still goes on", async () => {
+  for (const [lane, issue] of [
+    ["news", { meant: "21 missions.", heard: "" }],
+    // (Short words: one of four letters or more heard at the same place twice is the voice's own, "the same slip came back".)
+    ["longform", { meant: "", heard: "In Ace", unheard: true }],
+    ["longform", { meant: "", heard: "8." }],
+    // A name Whisper hears its own way every time: as many words heard as meant.
+    ["longform", { meant: "Masanori Kato", heard: "Masa Nori Cato" }],
+  ] as const) {
+    const { db, s } = await voicedInTakes();
+    slipsStay(s, issue);
+    await tick(s);
+    await db.query(`UPDATE episodes SET lane = $1, next_attempt_at = NULL`, [lane]);
+    await advance(s, await only(db));
+    const ep = await only(db);
+    assert.ok(!["scripted", "failed"].includes(ep.status), `${lane} ${issue.heard}: ${ep.status} ${ep.last_error}`);
+    assert.ok(ep.assets_json?.audio);
+    await db.close();
+  }
 });
 
 test("a slip in a sentence said twice voices both copies again: they share one take on disk", async () => {

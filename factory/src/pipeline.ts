@@ -342,7 +342,7 @@ import { normTitle } from "./assets/igdb.ts";
 import type { RenderInput } from "./render/render.ts";
 import type { TechQa } from "./qa/media.ts";
 import type { FactCheck, VisionQa } from "./editorial/schema.ts";
-import { heardAgain, narrationSummary, type NarrationCheck } from "./qa/narration.ts";
+import { heardAgain, loneFigure, narrationSummary, wordFaults, type NarrationCheck } from "./qa/narration.ts";
 import { clearTakes, keepTakes, TAKE_REDO_ROUNDS, takesToRedo } from "./voice/local.ts";
 import type { YouTubeClient } from "./youtube/upload.ts";
 import type { DiscordMessage } from "./approval/discord.ts";
@@ -11333,6 +11333,9 @@ async function stepVoice(s: Services, ep: Episode): Promise<void> {
   let check: NarrationCheck | undefined;
   try {
     check = await settle();
+    // Takes that slipped in the check before this one: one that slips again is voiced in parts, not rolled again as it
+    // was (11 Dec 2026: the Ace Combat ranking's takes 9, 18 and 22 slipped the same way in every round).
+    const slippedBefore = new Set<string>();
     // Slips mended take by take (10 Dec 2026): the Zelda ranking's 111-take narration failed twice on four or five slips,
     // each inside one take (three of them at a take's first word), and every retry voiced all 111 takes again and rolled
     // new slips elsewhere. Only the takes a fault falls in are voiced again, the rest kept as they were, and the whole
@@ -11357,7 +11360,14 @@ async function stepVoice(s: Services, ep: Episode): Promise<void> {
       });
       // A sentence said twice is one take on disk: a slip in either copy voices it again.
       const slipped = new Set(redo.map((i) => takes[i]!.key));
-      await keepTakes(path.join(dir, "voice.mp3"), takes.map((t) => t.key).filter((k) => !slipped.has(k)));
+      const vary = [...slipped].filter((k) => slippedBefore.has(k));
+      slipped.forEach((k) => slippedBefore.add(k));
+      if (vary.length)
+        await logEvent(s.db, ep.id, "take_vary", {
+          round,
+          takes: takes.flatMap((t, i) => (vary.includes(t.key) ? [i + 1] : [])),
+        });
+      await keepTakes(path.join(dir, "voice.mp3"), takes.map((t) => t.key).filter((k) => !slipped.has(k)), vary);
       const before = narration.voice;
       narration = await respeak();
       // A mend the local voice could not make was voiced whole by the next provider: the voice event says so.
@@ -11453,11 +11463,20 @@ async function stepVoice(s: Services, ep: Episode): Promise<void> {
       if (faults > 1) check.issues = heardAgain(check.issues, await earlierFaults(s.db, ep.id), narration.durationSeconds);
       // Words the script never had, heard twice over, never go out: unscripted speech is unchecked speech (3 Dec 2026).
       // A slip that came back is named so: the hands-off watch treats it as the script's problem, not a retry's.
-      if (faults > 1 && check.issues.some((x) => x.confirmed))
-        throw new Error(`narration check: the same slip came back, voicing again: ${narrationSummary(check)}`);
+      if (faults > 1 && check.issues.some((x) => x.confirmed && !loneFigure(x)))
+        throw new Error(`narration check failed: the same slip came back, voicing again: ${narrationSummary(check)}`);
       if (faults <= 1)
         throw new Error(
           `narration check failed, voicing again: ${narrationSummary(check)}`,
+        );
+      // A long video never goes out with words the voice lost in the same place twice running (11 Dec 2026: the Ace
+      // Combat ranking went on with "21 missions" and "YF-22" cut off and was only stopped by hand). It fails at the
+      // voice, its script kept, so it is voiced again (src/adminretry.ts revoiceRetry). Timings that drift, a name Whisper
+      // hears its own way, its figures and words a second listen did not hear go on with a note; Shorts go on as before.
+      const words = wordFaults(check.issues, await earlierFaults(s.db, ep.id));
+      if (ep.lane === "longform" && words.length)
+        throw new Error(
+          `narration check failed after every mend, to be voiced again: ${narrationSummary({ ...check, issues: words })}`,
         );
       log("warn", "narration check failed twice; going on", {
         episode: ep.id,

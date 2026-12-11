@@ -452,6 +452,14 @@ export function tokens(word: string): string[] {
     else if (/^V['’]s$/.test(piece)) t = "fives";
     const ord = t.match(/^(\d+)(st|nd|rd|th)$/);
     if (ord) t = ord[1]!;
+    // A figure written with a leading zero is said with it: "04" is "oh four" (the Ace Combat ranking, 11 Dec 2026: Whisper
+    // wrote the voice's correct "oh four" as "0 -4" and "O4", and "04" read as plain "four" left an extra "0" to fail on).
+    // Whisper's "O4" is the same reading. A zero the other side has as no word at all is forgiven in checkNarration.
+    const zeros = /^(0+)(\d+)$/.exec(t) ?? (/^o\d{1,2}$/.test(t) ? [t, "0", t.slice(1)] : null);
+    if (zeros && t.length <= 9) {
+      out.push(...zeros[1]!.split("").map(() => "zero"), ...numberWords(Number(zeros[2])).split(/[\s-]+/));
+      continue;
+    }
     if (/^\d+$/.test(t) && t.length <= 9) {
       out.push(...numberWords(Number(t)).split(/[\s-]+/));
       continue;
@@ -785,8 +793,11 @@ export function checkNarration(
   let miss: typeof A = [],
     extra: typeof B = [];
   const flush = () => {
+    // "Ace Combat 04" heard as "Ace Combat 4": only the leading zero differs, and it was written as a zero, not a word.
+    const leadZero = (x: Tok) => x.t === "zero" && /^[("“‘'[]*[0oO]\d/.test(x.w);
     if (
       (miss.length || extra.length) &&
+      ![...miss, ...extra].every(leadZero) &&
       !benign(
         miss.map((x) => x.t),
         extra.map((x) => x.t),
@@ -835,7 +846,7 @@ export function checkNarration(
   return {
     heard: heard.map((w) => w.text).join(" "),
     letters: letterReadings(meant, heard, opts),
-    ok: !real.length && drift <= maxDrift,
+    ok: !real.some(countsAgainst) && drift <= maxDrift,
     issues: real,
     drift: Math.round(drift * 100) / 100,
     matched: n ? L[0]![0]! / n : 1,
@@ -908,8 +919,24 @@ export const HEARD_AGAIN_TAIL = 4;
 const LONE_FIGURE = /^\d{1,2}[.,;:!?]*$/;
 /** Words heard that the script never had, of a lone figure only (LONE_FIGURE). */
 export const loneFigure = (x: Pick<NarrationIssue, "meant" | "heard">): boolean => !x.meant.trim() && LONE_FIGURE.test(x.heard.trim());
+/** Fewer words than UNSCRIPTED_WORDS heard that the script never had: one Whisper doubled or tacked onto a name. */
+const fewExtra = (x: Pick<NarrationIssue, "meant" | "heard">): boolean =>
+  !x.meant.trim() && x.heard.split(/\s+/).flatMap(tokens).length < UNSCRIPTED_WORDS;
+/**
+ * Does this issue fail the narration (11 Dec 2026)? Not a word or two (a lone figure among them) the script never had that a
+ * second listen to their own seconds did not hear again (relistenUnscripted): the Ace Combat ranking was voiced again whole
+ * for "missions." heard twice where the voice said it once, "Zero." heard in the last 60 ms of "Ustio." and a "0" that was
+ * the voice's "oh four". They stay in the issues for the record; they never cost a voicing, a take redone or a stop.
+ */
+export const countsAgainst = (x: NarrationIssue): boolean => !(x.unheard && fewExtra(x));
+/** Seconds either side of a word or two heard that the script never had, listened to again (relistenUnscripted). */
+export const SHORT_RELISTEN_S = 2.5;
+/** At most this many such words are listened to again in one check: each is a Whisper run of its own. */
+export const SHORT_RELISTENS = 8;
 /** Words Whisper writes where nobody spoke (its training's sign-offs), never evidence of the voice's own slip. */
 const INVENTED = new Set("thank thanks watching subscribe subtitles subtitle captions amara".split(" "));
+/** A word that may confirm a slip heard again: four letters or more, never one Whisper invents, a laugh or a hum. */
+const confirmable = (t: string): boolean => t.length >= 4 && !INVENTED.has(t) && !/^(h+a+)+h*$|^h+m+$|^u+[hm]+$/.test(t);
 
 /**
  * Faults heard again at the same place in the next take, marked confirmed (4 Dec 2026: the Iron Man disc Short went out
@@ -932,10 +959,11 @@ export function heardAgain(
     return x.heard
       .split(/\s+/)
       .flatMap(tokens)
-      .filter((t) => t.length >= 4 && !meant.has(t) && !INVENTED.has(t) && !/^(h+a+)+h*$|^h+m+$|^u+[hm]+$/.test(t));
+      .filter((t) => !meant.has(t) && confirmable(t));
   };
   return now.map((x) => {
-    if (x.confirmed || x.meant.trim() || LONE_FIGURE.test(x.heard.trim()) || x.at >= seconds - HEARD_AGAIN_TAIL) return x;
+    // A word a second listen to this very audio did not hear is not confirmed by an echo from the voicing before.
+    if (x.confirmed || x.unheard || x.meant.trim() || LONE_FIGURE.test(x.heard.trim()) || x.at >= seconds - HEARD_AGAIN_TAIL) return x;
     const mine = extra(x);
     const again = mine.length > 0 && before.some((b) => Math.abs(b.at - x.at) <= windowS && extra(b).some((t) => mine.includes(t)));
     return again ? { ...x, confirmed: true } : x;
@@ -955,13 +983,47 @@ export const MAX_WORDS_PER_SECOND = 7;
 export async function relistenUnscripted(
   check: NarrationCheck,
   seconds: number,
-  /** What is heard between two times of the same narration. */
+  /** What is heard between two times of the same narration, timed from `from`. */
   hear: (from: number, to: number) => Promise<TimedWord[]>,
   maxDrift = 0.35,
+  /** The script's words with their timings: with them, a word or two the script never had is listened to again too. */
+  meant?: readonly TimedWord[],
 ): Promise<NarrationCheck> {
   const issues: NarrationIssue[] = [];
+  let shortListens = 0;
   for (const issue of check.issues) {
     const said = issue.heard.split(/\s+/).flatMap(tokens);
+    // A word or two the script never had (11 Dec 2026, the Ace Combat ranking: Whisper heard "missions." twice where the
+    // voice said it once, the second over silence, and "Zero." in the last 60 ms of "Ustio."; a second listen to the same
+    // seconds heard neither): its own five seconds are heard again and checked against the script's words there. Not heard
+    // again, it is marked unheard and fails nothing (countsAgainst). Heard again, it still fails the check, but is confirmed
+    // (a stop, not a retry: src/pipeline.ts) only as heardAgain would: never a lone figure, a word under four letters, one
+    // Whisper invents, a laugh, or anything in the last HEARD_AGAIN_TAIL seconds, where silence says the same words twice.
+    if (!issue.meant && said.length && said.length < UNSCRIPTED_WORDS && meant?.length && shortListens < SHORT_RELISTENS) {
+      shortListens++;
+      const from = Math.max(0, issue.at - SHORT_RELISTEN_S);
+      const to = Math.min(seconds, issue.at + SHORT_RELISTEN_S);
+      try {
+        const again = (await hear(from, to)).map((w) => ({ ...w, start: w.start + from, ...(w.end !== undefined ? { end: w.end + from } : {}) }));
+        if (!again.length) {
+          issues.push(issue);
+          continue;
+        }
+        // A second wider than the clip: the script's clock may sit a little off the audio's, and a script word too many
+        // only makes a miss, which never counts as heard again below.
+        const slice = meant.filter((w) => w.start >= from - 1 && w.start < to + 1);
+        const mine = new Set(said);
+        // The window's own edges cut words in half: only an added word near the issue's own place counts.
+        const echoed = checkNarration(slice, again, Infinity).issues.some(
+          (x) => Math.abs(x.at - issue.at) <= 1.5 && x.heard.split(/\s+/).flatMap(tokens).some((t) => mine.has(t) && !x.meant.split(/\s+/).flatMap(tokens).includes(t)),
+        );
+        const sure = !loneFigure(issue) && issue.at < seconds - HEARD_AGAIN_TAIL && said.some(confirmable);
+        issues.push(!echoed ? { ...issue, unheard: true } : sure ? { ...issue, confirmed: true } : issue);
+      } catch {
+        issues.push(issue);
+      }
+      continue;
+    }
     if (issue.meant || said.length < UNSCRIPTED_WORDS) {
       issues.push(issue);
       continue;
@@ -995,7 +1057,7 @@ export async function relistenUnscripted(
       issues.push(issue);
     }
   }
-  return { ...check, issues, ok: !issues.length && check.drift <= maxDrift };
+  return { ...check, issues, ok: !issues.some(countsAgainst) && check.drift <= maxDrift };
 }
 
 /**

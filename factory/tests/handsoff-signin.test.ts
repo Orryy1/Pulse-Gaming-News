@@ -31,3 +31,20 @@ test("a sign-in refusal is marked, not told apart by its wording", async () => {
   assert.ok(e instanceof SignInError && e instanceof Error && e.signIn);
   assert.ok(!(new Error("Claude Code on the PC is signed out") instanceof SignInError));
 });
+
+test("a real call refused for its key or sign-in blocks a launch (11 Dec)", async () => {
+  const { probeProblem } = await import("../src/handsoff/gate.ts");
+  const scoped = "API Error: 400 This API key is not scoped to a workspace, so this request must include the anthropic-workspace-id header";
+  assert.match(probeProblem(scoped) ?? "", /cannot reach Claude: API Error: 400/);
+  assert.match(probeProblem("Failed to authenticate: this login reached its time limit and cannot be renewed.") ?? "", /cannot reach/);
+  assert.match(probeProblem("Not logged in · Please run /login") ?? "", /cannot reach/);
+  assert.match(probeProblem("API Error: 400 Your credit balance is too low to access the Anthropic API.") ?? "", /cannot reach/);
+});
+
+test("a working or silent test call never blocks a launch", async () => {
+  const { probeProblem } = await import("../src/handsoff/gate.ts");
+  assert.equal(probeProblem("ready"), undefined);
+  assert.equal(probeProblem(""), undefined);
+  assert.equal(probeProblem("API Error: 529 Overloaded"), undefined);
+  assert.equal(probeProblem("Ready.\nThe word you asked for."), undefined);
+});

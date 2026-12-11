@@ -359,7 +359,8 @@ async function main(): Promise<void> {
       fs.writeFileSync(promptFile, prompt);
       if (!shadow) {
         try {
-          // A signed-out exe starts, prints one API error and quits: never count that as a session for the fault.
+          // A signed-out exe starts, prints one API error and quits: never count that as a session for the fault. The check
+          // makes one tiny real call, since `auth status` alone passed while every session failed (10-11 Dec).
           const signedOut = checkSignIn(CLAUDE_EXE);
           if (signedOut) throw new SignInError(signedOut);
           const started = await launchClaude({
@@ -397,6 +398,8 @@ async function main(): Promise<void> {
             const since = String(d.state.extra.signedOutSince ?? now.toISOString().slice(0, 10));
             d.state.extra.signedOutSince = since;
             const day = new Date(since).toLocaleString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+            // A key or billing refusal is not cured by signing in again: say so, and always show what Claude said.
+            const keyIssue = /not scoped to a workspace|Invalid API key|credit balance/i.test((err as Error).message);
             const r = writeInboxItem(
               INBOX,
               "Pulse",
@@ -405,6 +408,14 @@ async function main(): Promise<void> {
                 "**Device: the PC.** About 2 minutes.",
                 "",
                 "Claude Code on the PC is signed out, so the Pulse watch cannot start any fix session: faults (missed slots, failed videos) wait until you sign in.",
+                "",
+                `What Claude said: ${(err as Error).message}`,
+                ...(keyIssue
+                  ? [
+                      "",
+                      "This looks like an API key being used instead of your sign-in. Signing in below should replace it; if the next watch run still fails the same way, leave this file here and the daily review will look for where the key comes from.",
+                    ]
+                  : []),
                 "",
                 "1. On the PC, open PowerShell and run:",
                 "",

@@ -15,6 +15,7 @@
 // - loadState()/saveState()/logDecision(): a small JSON state file and a JSON-lines decision log.
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 
@@ -565,14 +566,57 @@ export class SignInError extends Error {
   readonly signIn = true;
 }
 
-/** Asks the Claude exe whether it is signed in; the reason it is not, or undefined (signed in, or no answer). */
+/**
+ * Why a one-line test call could not reach Claude (pure), read from what `claude -p` printed, or undefined when it
+ * answered or printed nothing we know. 10-11 Dec 2026: `auth status` passed in the scheduled task while every real
+ * session printed "API Error: 400 This API key is not scoped to a workspace" and quit, so only a real call tells.
+ * Only refusals to authenticate count: a timeout or any other output never blocks a launch.
+ */
+export function probeProblem(out: string): string | undefined {
+  const text = out.trim();
+  if (
+    /API Error: 40[13]|Failed to authenticate|Not logged in|Invalid API key|not scoped to a workspace|credit balance is too low|Please run \/login|claude auth login/i.test(
+      text,
+    )
+  )
+    return `Claude Code on the PC cannot reach Claude: ${(text.split(/\r?\n/)[0] ?? "").slice(0, 200)}`;
+  return undefined;
+}
+
+/**
+ * Asks the Claude exe whether it is signed in, then makes one tiny real call (same exe and environment as a session)
+ * from the temp folder with hooks and MCP servers off, so it never fires the auto-commit hook in a shared checkout;
+ * the reason it cannot work, or undefined (it works, or no answer).
+ */
 export function checkSignIn(exe: string): string | undefined {
   const r = spawnSync(exe, ["auth", "status"], {
     encoding: "utf8",
     timeout: 30_000,
     windowsHide: true,
   });
-  return signInProblem(`${r.stdout ?? ""}`);
+  const status = signInProblem(`${r.stdout ?? ""}`);
+  if (status) return status;
+  const p = spawnSync(
+    exe,
+    [
+      "-p",
+      "--model",
+      "haiku",
+      "--output-format",
+      "text",
+      "--strict-mcp-config",
+      "--settings",
+      JSON.stringify({ disableAllHooks: true }),
+    ],
+    {
+    cwd: os.tmpdir(),
+    input: "Reply with the single word: ready",
+    encoding: "utf8",
+    timeout: 120_000,
+    windowsHide: true,
+    },
+  );
+  return probeProblem(`${p.stdout ?? ""}\n${p.stderr ?? ""}`);
 }
 
 /** A safe file title (pure): no path characters, one line, at most 80 characters. */

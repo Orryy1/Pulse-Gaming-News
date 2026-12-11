@@ -285,10 +285,40 @@ const FIGURE_CARDS = new Set(["stat", "score", "price", "countdown"]);
  * ("That's what players are reporting" over ~30GB). Whole numbers only, in digits or words; a sum in other words
  * ("half a million", "a third") is left to the writer.
  */
-export function cardFigureProblems(
-  beats: Array<{ narration: string; visual: { kind: string; primary: string } }>,
+/**
+ * A note about the sources printed on a card. 11 Dec 2026: a Monster Hunter Wilds beta Short's platform card read "No
+ * Switch 2 mention"; the picture check failed it three times, as each render retry kept the same script. A card says
+ * what is true, never what a source leaves out or where a line came from.
+ */
+const CARD_NOTE: RegExp[] = [
+  /\bno\b[^.]{0,40}?\bmention(?:ed|s)?\b/i,
+  /\b(?:not|never|un)[ -]?mentioned\b/i,
+  /\b(?:per|according to|says|in|from) (?:the |our )?(?:source|sources|article|brief|excerpt)\b/i,
+];
+
+/** Each card line that is a note about the sources (pure), for the writer to rewrite. */
+export function cardNoteProblems(
+  beats: ReadonlyArray<{ visual: { primary?: string; secondary?: string; items?: readonly string[] } }>,
 ): string[] {
   const out: string[] = [];
+  for (const b of beats)
+    for (const t of [b.visual.primary, b.visual.secondary, ...(b.visual.items ?? [])]) {
+      if (t && CARD_NOTE.some((re) => re.test(t)))
+        out.push(
+          `The card text "${t}" is a note about the sources, not something a viewer should read. Put on the card only what is true (for example the platforms it is on), or leave that line off.`,
+        );
+    }
+  return out;
+}
+
+export function cardFigureProblems(
+  beats: Array<{
+    narration: string;
+    visual: { kind: string; primary: string; secondary?: string; items?: readonly string[] };
+  }>,
+): string[] {
+  // Source notes on any card first (SHORT_LABELS_CLEAN carries this check too).
+  const out: string[] = cardNoteProblems(beats);
   for (const b of beats) {
     if (!FIGURE_CARDS.has(b.visual.kind)) continue;
     const said = b.narration.toLowerCase().replace(/,/g, "");

@@ -2,7 +2,9 @@
 
 Ranked list the weekly improvement task (Thursdays 11:00) works from. Top item first. Each entry says why, what to build and how we'll know it worked.
 
-## Next engine pick, 11 Dec 11:15: Short crops land on a chest, 6 picture-check fails in 24 h
+## Done 11 Dec 23:30 (engine): face-top crop (FACE_TOP_CROP), merged 76417a15d; judge 25 Dec. Left open: clips with an existing crop are not recomputed; letterboxed clips can pick up the bars.
+
+## Was: next engine pick, 11 Dec 11:15: Short crops land on a chest, 6 picture-check fails in 24 h
 
 From 10 Dec 09:30 to 11 Dec 09:30 the final picture check failed six Shorts on "the crop is dominated by the character's chest, face cut off" (GTA VI Lucia, Cyberpunk Johnny Silverhand and others), each a re-render and some a Short. The vertical crop of 16:9 footage centres on the body, not the face. Build: when the crop's subject box is a person, keep the head in the top third (face box first, then the subject's upper edge), and add a still-render test on one of the failing clips. Measure: chest-crop fails per week back to 0 or 1.
 

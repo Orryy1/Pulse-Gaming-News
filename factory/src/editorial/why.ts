@@ -349,19 +349,19 @@ export function whyBrief(
   follow?: WhyFollow,
   /** Kept for callers: since 13 Nov 2026 the last line points to nothing either way (followRule). */
   _noSeriesFollow = false,
-  /** WHY_ANSWER_CHECK: the sentences in the sources that give the reason; `angle` is then their answer. */
+  /** WHY_ANSWER_CHECK: the sentences in the sources that give the reason; `angle` is then a summary of them. */
   evidence: readonly string[] = [],
+  /**
+   * A Why pick of the Why lane's own (isWhyPick). A callback, a GTA File part or a launch-run topic keeps the brief it
+   * had before 10 Dec: its angle is the plan's, never checked against the sources, so it gets no quoted lines and no
+   * reason rule written for a checked answer.
+   */
+  pick = true,
 ): string {
-  const answer = evidence.length
-    ? `The answer the sources give: ${angle}
-Where they say it, word for word:
-${evidence.map((e) => `- "${e}"`).join("\n")}
-Build the answer on these lines.`
-    : `Likely answer to test against the sources: ${angle}`;
+  const answer = pick ? answerBlock(angle, evidence) : `Likely answer to test against the sources: ${angle}`;
   return `This Short is not breaking news: it answers one question about a game, using the sources (background notes on the game and the originals they cite) as the evidence. Credit the original outlet or studio, never Wikipedia.
 Question: ${question}
-${answer}
-${WHY_REASON_RULE}
+${answer}${pick ? `\n${WHY_REASON_RULE}` : ""}
 Structure for this Short (it replaces the news hook and beat rules where they differ):
 - hook: the question as tension, in under 3 seconds, ideally with a contrast fact: "Rockstar has re-released GTA 5 three times. GTA 4? Not once." The hook may be or contain the question itself. When the answer text above says "Open close to" a line, the hook is that line, almost word for word: it was chosen on purpose and it outranks the rule about naming the game in the first five words. Clarity still comes first: if that line would leave a first-time viewer guessing what it means (a metaphor, a "your" on something that isn't theirs, a "this" with nothing to point at), keep its point and its game and say it plainly.
 - beats: two to four pieces of evidence from the sources, each with a hard specific (a year, a number, a named person or a quote), told as a story with a turn: what fans loved, what changed, where it stands now.
@@ -379,18 +379,39 @@ The YouTube title is the question or a claim with a named company or game and a 
  * voice pass all read it, so a Why the room writes follows the same evidence as one the normal writer writes.
  */
 export function whyRoomBrief(question: string, angle: string, evidence: readonly string[] = []): string {
-  const answer = evidence.length
-    ? `The answer the sources give: ${angle}
-Where they say it, word for word:
-${evidence.map((e) => `- "${e}"`).join("\n")}
-Build the answer on these lines.`
-    : `Likely answer to test against the sources: ${angle}`;
-  return `WHY SHORT: this Short is not breaking news. It answers one question about a game from its sources (background notes on the game and the originals they cite). Credit the original outlet or studio, never Wikipedia.
+  return `${BRIEF_OPEN}
+WHY SHORT: this Short is not breaking news. It answers one question about a game from its sources (background notes on the game and the originals they cite). Credit the original outlet or studio, never Wikipedia.
 Question: ${question}
-${answer}
+${answerBlock(angle, evidence)}
 ${WHY_REASON_RULE}
-Every angle and every draft answers this question. The lines quoted above are the sources' own words, so they count as facts.
-If the sources do not support an answer, say what is known and what is not, never guess.`;
+Every angle and every draft answers this question.${evidence.length ? " The quoted lines are copied from the sources, so they count as facts; nothing else here does." : ""}
+If the sources do not support an answer, say what is known and what is not, never guess.
+</brief>`;
+}
+
+/** The marker on the room's Why brief at every step that reads it: a brief, never a source (WHY_ROOM). */
+export const BRIEF_OPEN =
+  '<brief note="Not a source: what this Short must answer. Only its quoted lines are the sources\' words; put nothing else from it in a field or a line unless a source text says it.">';
+
+/**
+ * The answer as a Why brief gives it (pure): the verified lines as the only reason, the one-line answer labelled a
+ * summary of them (it is model-written), or the editor's guess labelled as one when nothing was checked.
+ */
+function answerBlock(angle: string, evidence: readonly string[]): string {
+  return evidence.length
+    ? `Why, in the sources' own words (the only reason you may give, with whoever they say gave it):
+${evidence.map((e) => `- "${e}"`).join("\n")}
+A summary of those lines, not a source (never go beyond the quoted lines): ${angle}
+Build the answer on the quoted lines.`
+    : `Likely answer, the editor's guess and not a source; test it against the sources: ${angle}`;
+}
+
+/**
+ * A Why pick of the Why lane's own, which WHY_ANSWER_CHECK reads (pure): not a callback, a GTA File part or a launch-run
+ * topic, which carry a `why` for the writer's structure with an angle from their plan.
+ */
+export function isWhyPick(c: { why?: unknown; run?: boolean; callback?: unknown; gtaFile?: unknown }): boolean {
+  return !!c.why && !c.run && !c.callback && !c.gtaFile;
 }
 
 /**
@@ -446,59 +467,168 @@ const flat = (t: string) =>
     .replace(/\s+/g, " ")
     .trim();
 
-const sentencesOf = (t: string) =>
-  t
-    .split(/\n+/)
-    .flatMap((line) => flat(line).split(/(?<=[.!?]["')]?)\s+/))
-    .map((x) => x.replace(/^["'(]+|["'.!?)]+$/g, "").trim())
-    .filter(Boolean);
+/** Words a full stop follows without ending the sentence: "Dr. Mikami", "U.S. sales", "Mar. 2004", "Capcom Co. Ltd.". */
+const ABBREVIATION =
+  /(?:^|\s)(?:dr|mr|mrs|ms|st|jr|sr|vs|no|vol|inc|ltd|co|corp|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|e\.g|i\.e|etc|approx)\.["')]?$/i;
+/** Initials: "U.S." and "J. R." hold a sentence together; a lone letter ("Grand Theft Auto V.", "Plan B.") ends one. */
+const INITIALS = /(?:^|\s)(?:[a-z]\.){2,}["')]?$|(?:^|\s)[a-z]\.\s+[a-z]\.["')]?$/i;
 
-/** A line that reports a guess or a denial: the reason it names is not one the sources stand behind. */
-const NOT_A_REASON = /\b(?:speculat\w*|rumou?r\w*|theori[sz]\w*|denied|denies|deny|alleged\w*|unconfirmed)\b/i;
+/** A text's sentences, each as written and as compared (case, spacing, curly quotes, reference marks and end stops aside). */
+function sentencesOf(t: string): Array<{ raw: string; key: string }> {
+  const out: Array<{ raw: string; key: string }> = [];
+  for (const line of stripRefMarks(t).split(/\n+/)) {
+    let cur = "";
+    const pieces = line.split(/(?<=[.!?]["')]?)\s+/);
+    for (let i = 0; i < pieces.length; i++) {
+      cur = cur ? `${cur} ${pieces[i]}` : pieces[i]!;
+      const next = pieces[i + 1];
+      // A full stop after an abbreviation, or after a single letter when the sentence plainly runs on, ends nothing.
+      if (next !== undefined && (ABBREVIATION.test(cur) || INITIALS.test(cur) || (/(?:^|\s)[a-z]\.$/i.test(cur) && /^[a-z]/.test(next))))
+        continue;
+      const raw = cur.trim();
+      const key = flat(raw).replace(/^["'(]+|["'.!?)]+$/g, "").trim();
+      if (key) out.push({ raw, key });
+      cur = "";
+    }
+    const raw = cur.trim();
+    const key = flat(raw).replace(/^["'(]+|["'.!?)]+$/g, "").trim();
+    if (key) out.push({ raw, key });
+  }
+  return out;
+}
+
+/** A line that reports a guess, a hedge or a denial: the reason it names is not one the sources stand behind. */
+//   Always a hedge: speculation, rumour, theory, denial, "reportedly", "may have", "possibly".
+//   A hedge when nobody is named: "it is believed", "some fans claimed", "a former developer suggested", "according to
+//   a forum post". "Mikami believed" and "according to director Shinji Mikami" are a named person's stated reason.
+const NOT_A_REASON = new RegExp(
+  [
+    String.raw`\b(?:speculat\w*|rumou?r\w*|theori[sz]\w*|denied|denies|deny|alleged\w*|unconfirmed|reportedly|purportedly|may have|might have|possibly|perhaps)\b`,
+    String.raw`\b(?:it|this|that)\s+(?:is|was|has been|had been)\s+(?:widely\s+|generally\s+|commonly\s+)?(?:believed|suggested|claimed|thought|said)\b`,
+    String.raw`\b(?:is|was|were|are)\s+(?:widely|generally|commonly)\s+(?:believed|suggested|claimed|thought)\b`,
+    String.raw`\b(?:some|many|several|other|most|few)\s+(?:\w+\s+){0,2}(?:believed?|suggested|claimed|thought|felt|argued)\b`,
+    String.raw`\b(?:fans|players|insiders|critics|observers|commentators|people|others|users)\s+(?:have\s+|had\s+)?(?:believed?|suggested|claimed|thought|argued)\b`,
+    String.raw`\b(?:a|an|one)\s+(?:\w+\s+){0,2}(?:believed|suggested|claimed|thought|argued)\b`,
+    String.raw`\baccording to\s+(?:a|an|some|many|one|several|unnamed|anonymous|rumou?rs?|reports?|fans|players|speculation|forum|sources?)\b`,
+  ].join("|"),
+  "i",
+);
+/** A line before it that sets up guesses ("Fans offered several explanations."), and an opener that leans on it ("One was"). */
+const GUESSES_AHEAD =
+  /\b(?:explanations|theories|guesses|possibilities|reasons (?:offered|given|suggested)|several reasons|various reasons|speculat\w*|rumou?r\w*|theori[sz]\w*)\b/i;
+const LEANS_BACK = /^(?:one|another|the (?:first|second|other|main|likeliest|most)\b|this|that|these|those|it|such|some|others?)\b/i;
+
+const wordsOf = (key: string) => key.split(/[^a-z0-9']+/).filter(Boolean);
+
+/** How much two compared sentences share (pure): the words they have in common over the longer one's. */
+function overlap(a: string, b: string): number {
+  const wa = wordsOf(a);
+  const wb = new Set(wordsOf(b));
+  const common = wa.filter((w) => wb.has(w)).length;
+  return common / Math.max(wa.length, wb.size, 1);
+}
 
 /**
- * The quotes that are whole sentences of the notes, word for word (pure): case, spacing, curly quotes and the end stop set
- * aside. A fragment is refused, so "the songs were cut because of licensing costs" never stands for "Some fans speculated
- * that the songs were cut because of licensing costs"; so is a sentence that only reports a guess or a denial, and one
- * under six words.
+ * The quotes that are whole sentences of the notes (pure), each returned as the notes have it. Case, spacing, curly
+ * quotes and the end stop set aside, a quote matches a sentence word for word, or else the one sentence it shares at
+ * least 90% of its words with (a read that slipped a letter does not cost the slot). A fragment is refused, so "the songs
+ * were cut because of licensing costs" never stands for "Some fans speculated that the songs were cut because of
+ * licensing costs"; so is a line that reports a guess, a hedge or a denial, one that leans on a line setting up guesses
+ * before it ("Fans offered several explanations. One was that ..."), and one under six words.
  */
 export function verifiedEvidence(quotes: readonly string[], notes: string): string[] {
-  const whole = new Set(sentencesOf(notes));
-  return quotes
-    .map((q) => q.trim())
-    .filter((q) => {
-      const parts = sentencesOf(q);
-      return (
-        parts.length > 0 &&
-        parts.join(" ").split(" ").length >= 6 &&
-        parts.every((p) => whole.has(p)) &&
-        !NOT_A_REASON.test(q)
-      );
-    });
+  const all = sentencesOf(notes);
+  const out: string[] = [];
+  for (const q of quotes) {
+    const parts = sentencesOf(q.trim());
+    if (!parts.length) continue;
+    const found: number[] = [];
+    for (const p of parts) {
+      let at = all.findIndex((x) => x.key === p.key);
+      if (at < 0) {
+        const best = all
+          .map((x, i) => ({ i, score: overlap(p.key, x.key) }))
+          .sort((a, b) => b.score - a.score)[0];
+        if (best && best.score >= 0.9) at = best.i;
+      }
+      if (at < 0) break;
+      found.push(at);
+    }
+    if (found.length !== parts.length) continue;
+    const lines = found.map((i) => all[i]!);
+    const text = lines.map((l) => l.raw).join(" ");
+    if (wordsOf(lines.map((l) => l.key).join(" ")).length < 6) continue;
+    if (NOT_A_REASON.test(text)) continue;
+    const before = all[found[0]! - 1];
+    if (before && GUESSES_AHEAD.test(before.raw) && LEANS_BACK.test(lines[0]!.key))
+      continue;
+    if (!out.includes(text)) out.push(text);
+  }
+  return out;
 }
 
 const ANSWER_STOP = new Set(
-  "that this with from they their them have been were what when which would could should about because into than then there these those after before while also just only very more most some such over under made make makes".split(
+  "that this with from they their them have been were what when which would could should about because into than then there these those after before while also just only very more most some such over under made make makes does didn't doesn't".split(
     " ",
   ),
 );
 const contentWords = (t: string) =>
   [...new Set(flat(t).split(/[^a-z0-9']+/).filter((w) => w.length >= 4 && !ANSWER_STOP.has(w)))];
 
+/** Words that open a sentence or stand for someone already named: never a speaker the answer must repeat. */
+const NOT_A_SPEAKER = new Set(
+  "the but and then when while after later before however instead also yet still meanwhile eventually finally initially originally she they them their his her its this that these those many some both most several few all each other others fans players critics developers people".split(
+    " ",
+  ),
+);
+
+/** Who the lines say gave the reason ("Mikami decided", "Sam Houser said"): the answer must keep them. */
+function speakers(lines: readonly string[]): string[][] {
+  const out: string[][] = [];
+  const re =
+    /\b([A-Z][\w'’.-]*(?:\s+[A-Z][\w'’.-]*){0,3})\s+(?:has\s+|had\s+)?(?:said|says|told|explained|stated|wrote|admitted|revealed|announced|confirmed|decided|felt|wanted|chose)\b/g;
+  for (const l of lines)
+    for (const m of l.matchAll(re)) {
+      const names = m[1]!
+        .split(/\s+/)
+        .map((w) => flat(w).replace(/['’]s$|[^a-z0-9]/g, ""))
+        .filter((w) => w.length >= 3 && !NOT_A_SPEAKER.has(w));
+      if (names.length) out.push(names);
+    }
+  return out;
+}
+
 /** The read judged (pure): the answer and its verified lines, or why the pick gives way. */
 export function whyAnswerVerdict(
   read: WhyAnswer,
   notes: string,
+  question = "",
 ): { ok: true; answer: string; evidence: string[] } | { ok: false; why: string } {
   if (!read.answered) return { ok: false, why: "its sources never say why" };
   const evidence = verifiedEvidence(read.evidence, notes);
   if (!evidence.length || !read.answer.trim())
     return { ok: false, why: "the reason given for it is not in its sources word for word" };
-  // The one-line answer may only say what its lines say: most of its words must come from them.
-  const said = new Set(contentWords(evidence.join(" ")));
+  // The one-line answer is model-written: its words must come from its lines or the question.
+  const said = new Set(contentWords(`${evidence.join(" ")} ${question}`));
   const words = contentWords(read.answer);
-  if (words.length && words.filter((w) => said.has(w)).length / words.length < 0.5)
+  if (words.length && words.filter((w) => said.has(w)).length / words.length < 0.8)
     return { ok: false, why: "the answer given for it says more than the lines it quotes" };
+  // A figure or a name it gives is in its lines or the question, every one.
+  const source = flat(`${evidence.join(" ")} ${question}`);
+  const exact = [
+    ...(read.answer.match(/\d[\d,.]*/g) ?? []).map((n) => n.replace(/[,.]$/, "")),
+    ...(read.answer.slice(1).match(/\b[A-Z][a-z'’]+\b/g) ?? []).map((w) => flat(w).replace(/['’]s$/, "")),
+  ];
+  if (exact.some((w) => !source.includes(w.toLowerCase())))
+    return { ok: false, why: "the answer given for it names a figure or a name its lines do not" };
+  // A "not" or "never" the lines do not have turns their reason round.
+  const negations = (t: string) => (flat(t).match(/\b(?:not|never|no|none|nobody|neither|nor|without)\b|n't\b/g) ?? []).length;
+  if (negations(read.answer) > negations(`${evidence.join(" ")} ${question}`))
+    return { ok: false, why: "the answer given for it says not where its lines do not" };
+  // A reason someone gave stays theirs: "Mikami felt it had aged" never becomes "it had aged".
+  const answerWords = new Set(flat(read.answer).split(/[^a-z0-9']+/).map((w) => w.replace(/'s$/, "")));
+  if (speakers(evidence).some((names) => !names.some((n) => answerWords.has(n))))
+    return { ok: false, why: "the answer given for it drops who gave the reason" };
   return { ok: true, answer: read.answer.trim(), evidence };
 }
 

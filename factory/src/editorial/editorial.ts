@@ -5,7 +5,7 @@ import { replyBrief } from "../commentreply.ts";
 import { lateAngleNote } from "../bigstories.ts";
 import { airsAtNote, releaseDateNote } from "../launchprep.ts";
 import { pulseCheckRule, PULSE_CHECK_ASK } from "./newssegment.ts";
-import { whyBrief, whyRoomBrief, whySerialBrief } from "./why.ts";
+import { isWhyPick, whyBrief, whyRoomBrief, whySerialBrief } from "./why.ts";
 import { gtaFileBrief } from "../gtafile.ts";
 import { callbackBrief } from "../callbacks.ts";
 import {
@@ -277,7 +277,7 @@ export async function writeScript(
     : "";
   // A GTA File part ends on its own open question, so its last line never points to tomorrow's Why.
   const why = cluster.why
-    ? `\n\n${whyBrief(cluster.why.question, cluster.why.angle, cluster.why.follow, opts.noSeriesFollow || !!cluster.gtaFile, cluster.why.evidence)}${launchNotes(cluster)}`
+    ? `\n\n${whyBrief(cluster.why.question, cluster.why.angle, cluster.why.follow, opts.noSeriesFollow || !!cluster.gtaFile, cluster.why.evidence, isWhyPick(cluster))}${launchNotes(cluster)}`
     : launchNotes(cluster);
   // The Why as a numbered serial (WHY_SERIAL_ENABLED, src/editorial/why.ts): claim hook, counterpoint, one "I" line.
   const serial =
@@ -405,7 +405,7 @@ async function layoutScript(
     : "";
   const system = layoutPrompt(opts.length);
   // A Why Short's question, answer and reason rule: the repair rewrites the very sentences the fact check blocked.
-  const why = cluster.why ? `\n\n${whyRoomBrief(cluster.why.question, cluster.why.angle, cluster.why.evidence)}` : "";
+  const why = cluster.why && isWhyPick(cluster) ? `\n\n${whyRoomBrief(cluster.why.question, cluster.why.angle, cluster.why.evidence)}` : "";
   const base = `Sources:\n${sourcesBlock(articles, cluster)}${storeBlock(opts.storeData)}${opts.vault ? `\n\n${opts.vault}` : ""}${rules}${launchNotes(cluster)}${why}`;
   if (opts.layout.repair) {
     if (!opts.draft || !opts.feedback?.length)

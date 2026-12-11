@@ -17,15 +17,18 @@ import { readPrimaries, refMark } from "../src/discovery/wikirefs.ts";
 
 const NOTES = `Resident Evil was developed over the course of fourteen months as part of an exclusivity deal between Capcom and Nintendo. Mikami decided to produce a remake because he felt that the original had not aged well enough and that the GameCube's capabilities could realise his vision.${refMark(3)}`;
 
-test("WHY_ANSWER_CHECK: a quoted reason counts only as a whole sentence its sources say word for word", () => {
-  const said =
-    "Mikami decided to produce a remake because he felt that the original had not aged well enough and that the GameCube's capabilities could realise his vision.";
-  // Case, spacing, curly quotes, the end stop and the reference marks are set aside; the words are not.
-  assert.deepEqual(verifiedEvidence([said.toUpperCase()], NOTES), [said.toUpperCase()]);
-  assert.equal(verifiedEvidence([said.replace(/ /g, "  ").replace(/\.$/, "")], NOTES).length, 1);
-  assert.equal(verifiedEvidence([said], NOTES.replace("'", "’")).length, 1);
+const SAID =
+  "Mikami decided to produce a remake because he felt that the original had not aged well enough and that the GameCube's capabilities could realise his vision.";
+
+test("WHY_ANSWER_CHECK: a quoted reason counts only as a whole sentence of its sources, returned as they have it", () => {
+  // Case, spacing, curly quotes, the end stop and the reference marks are set aside; the notes' own sentence comes back.
+  assert.deepEqual(verifiedEvidence([SAID.toUpperCase()], NOTES), [SAID]);
+  assert.deepEqual(verifiedEvidence([SAID.replace(/ /g, "  ").replace(/\.$/, "")], NOTES), [SAID]);
+  assert.equal(verifiedEvidence([SAID], NOTES.replace("'", "’")).length, 1);
   // Two whole sentences quoted together count.
   assert.equal(verifiedEvidence([NOTES.replace(/⁽.*$/, "")], NOTES).length, 1);
+  // A read that slipped a word still finds its sentence (90% shared), and the notes' words are what is kept.
+  assert.deepEqual(verifiedEvidence([SAID.replace("produce", "make")], NOTES), [SAID]);
   // A paraphrase, a remembered reason, a fragment and a line too short to carry one are refused.
   assert.deepEqual(verifiedEvidence(["Mikami remade it because the original looked dated"], NOTES), []);
   assert.deepEqual(verifiedEvidence(["Capcom wanted a GameCube exclusive to sell consoles."], NOTES), []);
@@ -35,7 +38,9 @@ test("WHY_ANSWER_CHECK: a quoted reason counts only as a whole sentence its sour
     "a cut-off sentence is not the sentence",
   );
   assert.deepEqual(verifiedEvidence(["It aged badly."], "It aged badly. Fans agreed."), []);
-  // A fragment never drops the guess around it, and a reported guess or denial is no reason.
+});
+
+test("WHY_ANSWER_CHECK: a reported guess, a hedge or a denial is no reason, nor a line leaning on guesses before it", () => {
   const talk =
     "Some fans speculated that the songs were cut because of licensing costs, but Rockstar denied this. Rockstar said the licences for the songs had expired in 2011.";
   assert.deepEqual(verifiedEvidence(["the songs were cut because of licensing costs"], talk), []);
@@ -44,12 +49,36 @@ test("WHY_ANSWER_CHECK: a quoted reason counts only as a whole sentence its sour
     [],
   );
   assert.equal(verifiedEvidence(["Rockstar said the licences for the songs had expired in 2011."], talk).length, 1);
+  for (const hedged of [
+    "The songs were reportedly cut when the licences for them ran out in 2011.",
+    "Insiders believed the songs were cut when the licences for them ran out.",
+    "A former developer suggested the songs were cut when the licences ran out.",
+    "One designer claimed the songs were cut when the licences ran out in 2011.",
+    "The songs may have been cut when the licences for them ran out in 2011.",
+    "The songs were possibly cut when the licences for them ran out in 2011.",
+    "According to a forum post, the songs were cut when the licences ran out.",
+    "The songs were rumoured to be cut when the licences for them ran out.",
+    "Players theorised that the songs were cut when the licences ran out.",
+  ])
+    assert.deepEqual(verifiedEvidence([hedged], `Intro line here. ${hedged} Outro line here.`), [], hedged);
+  const set = "Fans offered several explanations for the missing songs. One was that the licences for the songs had run out in 2011.";
+  assert.deepEqual(verifiedEvidence(["One was that the licences for the songs had run out in 2011."], set), []);
+  // A plain statement after a plain line stands.
+  const plain = "The remaster came out in 2021. Rockstar removed the songs because the licences for them had run out.";
+  assert.equal(verifiedEvidence(["Rockstar removed the songs because the licences for them had run out."], plain).length, 1);
 });
 
-test("WHY_ANSWER_CHECK: the verdict passes a pick only on its sources' own words, and an answer that says no more", () => {
-  const line =
-    "Mikami decided to produce a remake because he felt that the original had not aged well enough and that the GameCube's capabilities could realise his vision.";
-  const ok = whyAnswerVerdict({ answered: true, answer: "Mikami felt the original had not aged well.", evidence: [line] }, NOTES);
+test("WHY_ANSWER_CHECK: sentences split where a sentence ends, never at Dr., U.S. or Mar.", () => {
+  const notes =
+    "Dr. Mikami told Famitsu in Mar. 2001 that the U.S. version had sold poorly. Capcom remade it because sales of the U.S. version had been poor.";
+  assert.deepEqual(verifiedEvidence(["Dr. Mikami told Famitsu in Mar. 2001 that the U.S. version had sold poorly."], notes), [
+    "Dr. Mikami told Famitsu in Mar. 2001 that the U.S. version had sold poorly.",
+  ]);
+  assert.deepEqual(verifiedEvidence(["Dr. Mikami told Famitsu in Mar."], notes), [], "no sentence ends at Mar.");
+});
+
+test("WHY_ANSWER_CHECK: the verdict passes a pick only on its sources' own words, an answer that says no more and keeps who said it", () => {
+  const ok = whyAnswerVerdict({ answered: true, answer: "Mikami felt the original had not aged well.", evidence: [SAID] }, NOTES);
   assert.equal(ok.ok, true);
   assert.equal(ok.ok && ok.evidence.length, 1);
   // 5 Dec, "Why did Capcom remake the first Resident Evil only six years after it came out?": the sources never said.
@@ -73,34 +102,45 @@ test("WHY_ANSWER_CHECK: the verdict passes a pick only on its sources' own words
     NOTES,
   );
   assert.deepEqual(beside, { ok: false, why: "the answer given for it says more than the lines it quotes" });
+  // An answer that is mostly the lines with one added claim fails at 80%.
+  const added = whyAnswerVerdict(
+    { answered: true, answer: "Mikami felt the original had not aged well and sales were collapsing.", evidence: [SAID] },
+    NOTES,
+  );
+  assert.equal(added.ok, false);
+  // The question's own words count.
+  assert.equal(
+    whyAnswerVerdict({ answered: true, answer: "Capcom remade it because Mikami felt it had not aged well.", evidence: [SAID] }, NOTES, "Why did Capcom remake Resident Evil?").ok,
+    true,
+  );
+  // An answer that drops who gave the reason states it as fact: refused.
+  assert.deepEqual(
+    whyAnswerVerdict({ answered: true, answer: "The original had not aged well enough.", evidence: [SAID] }, NOTES),
+    { ok: false, why: "the answer given for it drops who gave the reason" },
+  );
   assert.match(whyAnswerPrompt(), /not a reason/);
 });
 
-test("the Why brief: the sources' answer and its lines when checked, the editor's guess to test when not, and the reason rule always", () => {
-  const checked = whyBrief(
-    "Why did Capcom remake Resident Evil?",
-    "Mikami felt it had aged.",
-    undefined,
-    true,
-    [
-      "Mikami decided to produce a remake because he felt that the original had not aged well enough",
-    ],
-  );
-  assert.match(
-    checked,
-    /The answer the sources give: Mikami felt it had aged\./,
-  );
-  assert.match(checked, /- "Mikami decided to produce a remake because/);
-  assert.doesNotMatch(checked, /Likely answer/);
-  const guessed = whyBrief(
-    "Why did Capcom remake Resident Evil?",
-    "The GameCube deal.",
-  );
-  assert.match(
-    guessed,
-    /Likely answer to test against the sources: The GameCube deal\./,
-  );
+test("the Why brief: the quoted lines as the only reason, the answer a labelled summary, the guess labelled, and the reason rule on picks only", async () => {
+  const { whyRoomBrief, isWhyPick, BRIEF_OPEN } = await import("../src/editorial/why.ts");
+  const checked = whyBrief("Why did Capcom remake Resident Evil?", "Mikami felt it had aged.", undefined, true, [SAID]);
+  assert.match(checked, /Why, in the sources' own words \(the only reason you may give/);
+  assert.ok(checked.includes(`- "${SAID}"`));
+  assert.match(checked, /A summary of those lines, not a source \(never go beyond the quoted lines\): Mikami felt it had aged\./);
+  assert.doesNotMatch(checked, /The answer the sources give/);
+  const guessed = whyBrief("Why did Capcom remake Resident Evil?", "The GameCube deal.");
+  assert.match(guessed, /Likely answer, the editor's guess and not a source; test it against the sources: The GameCube deal\./);
   for (const b of [checked, guessed]) assert.ok(b.includes(WHY_REASON_RULE));
+  // A callback, GTA File part or launch-run topic keeps its brief from before: no reason rule, its plan's angle to test.
+  const planned = whyBrief("Why does GTA 6 bring back the Cluckin' Bell?", "It goes back to San Andreas.", undefined, false, [], false);
+  assert.ok(!planned.includes(WHY_REASON_RULE));
+  assert.match(planned, /Likely answer to test against the sources: It goes back to San Andreas\./);
+  assert.equal(isWhyPick({ why: {} }), true);
+  for (const c of [{ why: {}, callback: {} }, { why: {}, gtaFile: {} }, { why: {}, run: true }, {}]) assert.equal(isWhyPick(c), false);
+  // The room's brief is marked as not a source from its first line to its last.
+  const room = whyRoomBrief("Why did Capcom remake Resident Evil?", "Mikami felt it had aged.", [SAID]);
+  assert.ok(room.startsWith(BRIEF_OPEN) && room.trimEnd().endsWith("</brief>"));
+  assert.match(room, /Every angle and every draft answers this question/);
   assert.match(WHY_REASON_RULE, /only a headline/);
 });
 
@@ -172,4 +212,66 @@ test("PRIMARY_SOURCES: each original read keeps the excerpt added under its head
     out.primaries![0]!.excerpt!,
     /^Rockstar Games confirmed in February 2022/,
   );
+});
+
+test("the plain writer: a Why pick reads the reason rule and its lines; a GTA File part and a callback keep the brief they had", async () => {
+  const { writeScript } = await import("../src/editorial/editorial.ts");
+  const { goodScript, item } = await import("./helpers.ts");
+  const seen: string[] = [];
+  const llm = { structured: async (req: { content: string }) => (seen.push(req.content), goodScript()) } as never;
+  const base = {
+    hash: "why:x",
+    headline: "Why did Capcom remake Resident Evil?",
+    items: [item("Resident Evil", "IGN")],
+    sources: ["IGN"],
+    hasOfficial: false,
+    corroborated: true,
+    rumourSignals: false,
+    newestAt: new Date().toISOString(),
+    score: 0,
+    gameHint: "Resident Evil",
+    visualNeed: "game_footage",
+    why: { question: "Why did Capcom remake Resident Evil?", angle: "Mikami felt it had aged.", evidence: [SAID] },
+  };
+  const articles = [{ url: "https://ign.example/re", title: "RE", text: NOTES }];
+  await writeScript(llm, base as never, articles, { mustLabelRumour: false });
+  assert.ok(seen[0]!.includes(WHY_REASON_RULE) && seen[0]!.includes(`- "${SAID}"`), "a Why pick");
+  const file = { name: "GTA VI File", franchise: "GTA", part: 2, recap: "r", facts: ["f"], ownFootage: false };
+  await writeScript(llm, { ...base, run: true, gtaFile: file } as never, articles, { mustLabelRumour: false });
+  await writeScript(llm, { ...base, callback: { id: "c", detail: "d", kind: "callback", angle: "a", never_say: [], links: [] } } as never, articles, {
+    mustLabelRumour: false,
+  });
+  for (const content of seen.slice(1)) {
+    assert.ok(!content.includes(WHY_REASON_RULE), "no reason rule written for a checked answer");
+    assert.ok(!content.includes("A summary of those lines"), "no checked-answer wording");
+    assert.match(content, /Likely answer to test against the sources: Mikami felt it had aged\./);
+  }
+});
+
+test("WHY_ANSWER_CHECK: plain prose is not refused: a lone letter ends a sentence, a named person's belief is their reason, a pronoun is no speaker", () => {
+  const gta = "Rockstar released Grand Theft Auto V. The game sold eleven million copies on its first day because fans had waited five years.";
+  assert.equal(verifiedEvidence(["The game sold eleven million copies on its first day because fans had waited five years."], gta).length, 1);
+  for (const named of [
+    "According to director Shinji Mikami, the remake was made because the original had not aged well.",
+    "Mikami believed the original game had aged badly and wanted to remake it.",
+    "Houser suggested the team cut the mode because it was not ready in time.",
+  ])
+    assert.equal(verifiedEvidence([named], `Intro line here. ${named}`).length, 1, named);
+  const lean = "According to the original director, the studio needed money badly. This was why the sequel was cancelled after two years of work.";
+  assert.equal(verifiedEvidence(["This was why the sequel was cancelled after two years of work."], lean).length, 1);
+  const she = "She said the team wanted the game to feel less like a horror film.";
+  assert.equal(whyAnswerVerdict({ answered: true, answer: "The team wanted the game to feel less like a horror film.", evidence: [she] }, `Intro. ${she}`).ok, true);
+});
+
+test("WHY_ANSWER_CHECK: an answer that turns its lines round, or adds a figure or a name, is refused", () => {
+  const cut = "Rockstar cut the songs because the music licences had run out.";
+  const notes = `Intro line here. ${cut}`;
+  const verdict = (answer: string) => whyAnswerVerdict({ answered: true, answer, evidence: [cut] }, notes);
+  assert.equal(verdict("Rockstar cut the songs because the licences had run out.").ok, true);
+  assert.deepEqual(verdict("Rockstar didn't cut the songs because the licences had run out."), {
+    ok: false,
+    why: "the answer given for it says not where its lines do not",
+  });
+  assert.equal(verdict("Rockstar cut the songs in 2014 because the licences had run out.").ok, false);
+  assert.equal(verdict("Rockstar cut the songs because Sony's licences had run out.").ok, false);
 });

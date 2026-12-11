@@ -2443,14 +2443,14 @@ test("a cleared pick that opens on a verdict gets the edit on its first sentence
 // ---------------------------------------------------------------- a Why Short in the room (10 Dec 2026)
 
 test("a Why Short in the room: its pack, drafts, edits and voice pass all read the checked answer, its lines and the reason rule", async () => {
-  const { whyRoomBrief, WHY_REASON_RULE } = await import("../src/editorial/why.ts");
+  const { whyRoomBrief, WHY_REASON_RULE, BRIEF_OPEN } = await import("../src/editorial/why.ts");
   const { editRoom } = await import("../src/editorial/room.ts");
   const line = "Bethesda said the extra months would go on the expansion's new planets.";
   const brief = whyRoomBrief("Why did Starfield's second expansion slip?", "Bethesda wanted time for new planets.", [line]);
-  assert.match(brief, /^WHY SHORT/);
+  assert.ok(brief.startsWith(`${BRIEF_OPEN}\nWHY SHORT`));
   assert.ok(brief.includes(`- "${line}"`) && brief.includes(WHY_REASON_RULE));
   assert.doesNotMatch(brief, /hook:|beats:|loop_line/, "none of the normal writer's structure");
-  assert.match(whyRoomBrief("Why?", "A guess."), /Likely answer to test against the sources: A guess\./);
+  assert.match(whyRoomBrief("Why?", "A guess."), /Likely answer, the editor's guess and not a source; test it against the sources: A guess\./);
 
   const seen: Seen[] = [];
   const out = await roomWriteStep(input(fakeLlm(roomQueues(), seen), { brief }), deps(), ["friend_pass"]);
@@ -2460,6 +2460,7 @@ test("a Why Short in the room: its pack, drafts, edits and voice pass all read t
     assert.ok(call, site);
     assert.ok(call!.content.includes(line), `${site} reads the lines that give the answer`);
     assert.ok(call!.content.includes(WHY_REASON_RULE), `${site} reads the reason rule`);
+    assert.ok(call!.content.includes(BRIEF_OPEN), `${site} reads it marked as not a source`);
   }
   const edits: Seen[] = [];
   await editRoom(
@@ -2467,6 +2468,7 @@ test("a Why Short in the room: its pack, drafts, edits and voice pass all read t
     { draft: { title: "t", narration: NARRATION }, problems: ["x"], pack: pack(), words: WORDS, brief },
   ).catch(() => undefined);
   assert.ok(edits[0]?.content.includes(WHY_REASON_RULE), "the edit reads it too");
+  assert.ok(edits[0]?.content.includes(BRIEF_OPEN), "marked as not a source");
 
   // The pack reads it as a brief, never as a source; every draft answers the question.
   const packCall = seen.find((r) => r.site === ROOM_PACK_SITE)!;
@@ -2480,6 +2482,7 @@ test("a Why Short in the room: its pack, drafts, edits and voice pass all read t
     layout: { title: "t", narration: NARRATION },
   });
   assert.ok(laid[0]!.content.includes(WHY_REASON_RULE) && laid[0]!.content.includes(line), "the layout");
+  assert.ok(laid[0]!.content.includes(BRIEF_OPEN), "the layout reads it marked as not a source");
   const fixed: Seen[] = [];
   await writeScript(
     { structured: async (req: Seen) => (fixed.push(req), { edits: [] }) } as unknown as Llm,
@@ -2487,7 +2490,16 @@ test("a Why Short in the room: its pack, drafts, edits and voice pass all read t
     articles,
     { mustLabelRumour: false, draft: laidOut(), feedback: ["x"], layout: { title: "t", narration: NARRATION, repair: true } },
   ).catch(() => undefined);
-  assert.ok(fixed[0]?.content.includes(WHY_REASON_RULE), "the repair");
+  assert.ok(fixed[0]?.content.includes(WHY_REASON_RULE) && fixed[0]?.content.includes(BRIEF_OPEN), "the repair");
+  // A callback or a GTA File part in layout keeps its own brief: no Why brief, no reason rule.
+  for (const extra of [{ callback: { links: [] } }, { gtaFile: { part: 1 } }, { run: true }]) {
+    const other: Seen[] = [];
+    await writeScript(fakeLlm({ "room.layout": [laidOut()] }, other), { ...(whyCluster as object), ...extra } as never, articles, {
+      mustLabelRumour: false,
+      layout: { title: "t", narration: NARRATION },
+    });
+    assert.ok(!other[0]!.content.includes(BRIEF_OPEN) && !other[0]!.content.includes(WHY_REASON_RULE), JSON.stringify(extra));
+  }
 
   // A news Short's room reads no Why brief.
   const plain: Seen[] = [];

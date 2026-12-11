@@ -445,6 +445,7 @@ export function testConfig(
     whySlots: ["18:30"],
     whyFreshDays: 14,
     whyAnswerCheck: false,
+    shortFactRepair: true,
     whySerialEnabled: false,
     whyTargetSeconds: { min: 45, max: 60 },
     whyLengthAb: false,

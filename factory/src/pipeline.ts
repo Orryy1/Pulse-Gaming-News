@@ -29,6 +29,7 @@ import { firstComment, shortComment, strictShortComment } from "./social/firstco
 import { pollBlock, readPoll } from "./social/poll.ts";
 import {
   notesWithoutOriginals,
+  isWhyPick,
   whyRoomBrief,
   readWhyAnswer,
   readWhySource,
@@ -3647,8 +3648,14 @@ export async function maybeSelectWhy(s: Services): Promise<string | undefined> {
   if (answer && !answer.ok) {
     const refused = `"${topic.question}": ${answer.why}; pick a question its English Wikipedia article answers in its own words.`;
     await noteWhyUnanswered(s, due, topic, answer.why);
-    const again = await selectWhyTopic(s.llm, candidates, covered, demandText, recent.games, [refused]);
-    const againStale = again.candidate_index >= 0 ? whyFreshProblems(again, recent, cfg.whyFreshDays) : [];
+    // The refused question counts as covered, and the same question picked again is refused outright.
+    const again = await selectWhyTopic(s.llm, candidates, [...covered, topic.question], demandText, recent.games, [refused]);
+    const againStale =
+      again.candidate_index < 0
+        ? []
+        : whySlug(again.question) === whySlug(topic.question)
+          ? [`"${again.question}" is the question just refused.`]
+          : whyFreshProblems(again, recent, cfg.whyFreshDays);
     const againPack = again.candidate_index >= 0 && !againStale.length ? await whySourcePack(s, again) : undefined;
     const againAnswer = againPack ? await checkWhyAnswer(s, again, againPack.checked) : undefined;
     if (againAnswer && !againAnswer.ok) await noteWhyUnanswered(s, due, again, againAnswer.why);
@@ -3805,7 +3812,7 @@ async function checkWhyAnswer(
   notes: string,
 ): Promise<ReturnType<typeof whyAnswerVerdict> | undefined> {
   try {
-    return whyAnswerVerdict(await readWhyAnswer(s.llm, topic.question, notes), notes);
+    return whyAnswerVerdict(await readWhyAnswer(s.llm, topic.question, notes), notes, topic.question);
   } catch (err) {
     rethrowIfWaiting(err);
     log("warn", "why answer check failed; the pick goes on unchecked", {
@@ -9728,8 +9735,10 @@ async function stepScript(s: Services, ep: Episode): Promise<void> {
   // SCRIPT_ROOM's inputs: the story's sources, the vault and the length lane, as the normal writer has them.
   const roomInput = (): RoomStepInput => ({
     ...(leadSources.length ? { leadPrimaries: leadSources } : {}),
-    // A Why Short's question, checked answer, its lines and the reason rule, as the normal writer has them.
-    ...(cluster.why ? { brief: whyRoomBrief(cluster.why.question, cluster.why.angle, cluster.why.evidence) } : {}),
+    // A Why pick's question, checked answer, its lines and the reason rule, as the normal writer has them.
+    ...(cluster.why && isWhyPick(cluster)
+      ? { brief: whyRoomBrief(cluster.why.question, cluster.why.angle, cluster.why.evidence) }
+      : {}),
     recent: roomRecent,
     llm: s.llm,
     cfg: s.cfg,
@@ -10058,7 +10067,7 @@ async function stepScript(s: Services, ep: Episode): Promise<void> {
     if (attempt === 1) {
       // FACT_REPAIR (src/factrepair.ts): one or two lines still disputed after the rewrite are mended without a model (a
       // rounded figure hedged, an unsupported side clause cut) and the Short is checked again; only a clean check keeps it.
-      if (s.cfg.factRepair && check.rumour_labelling_ok && blockers.length > 0) {
+      if (s.cfg.factRepair && s.cfg.shortFactRepair && check.rumour_labelling_ok && blockers.length > 0) {
         const mended = await repairShortFacts(s, ep, script, blockers, async (sc) => {
           const c = await factCheck(
             s.llm,

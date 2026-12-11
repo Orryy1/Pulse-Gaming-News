@@ -419,7 +419,8 @@ Use only the sources and long-established public knowledge. Leave a field empty 
 export interface PackInput {
   cluster: Pick<StoryCluster, "headline" | "items" | "gameHint">;
   articles: ArticleText[];
-  /** The lane's brief: a Why Short's question, its checked answer with the lines that give it, and the reason rule. */
+  /** The lane's brief, marked as not a source (src/editorial/why.ts whyRoomBrief): a Why pick's question, its checked
+   * answer's lines and the reason rule. */
   brief?: string;
   /** The Pulse Fact Vault's note for the story's games (FACT_VAULT). */
   vault?: string;
@@ -449,7 +450,7 @@ export function packContent(o: PackInput): string {
   const community = o.community?.length
     ? `\n\n<community>\n${o.community.map((c) => `- ${c}`).join("\n")}\n</community>`
     : "";
-  return `STORY: ${o.cluster.headline}${o.cluster.gameHint ? ` (game: ${o.cluster.gameHint})` : ""}\n\nSources:\n${sources}${primaries ? `\n${primaries}` : ""}${o.storeData ? `\n<source outlet="Steam store (live data)">\n${o.storeData}\n</source>` : ""}${o.vault ? `\n\n${o.vault}` : ""}${community}${o.brief ? `\n\n<brief note="Not a source: what this Short must answer. Put nothing from it in a field unless a source text above says it.">\n${o.brief}\n</brief>` : ""}`;
+  return `STORY: ${o.cluster.headline}${o.cluster.gameHint ? ` (game: ${o.cluster.gameHint})` : ""}\n\nSources:\n${sources}${primaries ? `\n${primaries}` : ""}${o.storeData ? `\n<source outlet="Steam store (live data)">\n${o.storeData}\n</source>` : ""}${o.vault ? `\n\n${o.vault}` : ""}${community}${o.brief ? `\n\n${o.brief}` : ""}`;
 }
 
 /** The texts a quote may be found in (pure): the fetched articles, the primaries and the feed's own summaries. */

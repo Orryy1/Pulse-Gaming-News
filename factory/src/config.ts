@@ -392,6 +392,12 @@ export interface Config {
   whyFreshDays: number;
   /** A Why pick is made only when its sources state the reason, quoted word for word (WHY_ANSWER_CHECK, on; src/editorial/why.ts). */
   whyAnswerCheck: boolean;
+  /**
+   * FACT_REPAIR for Shorts (SHORT_FACT_REPAIR, on): a news, Why, callback, GTA File or run-topic Short whose rewrite still
+   * has a disputed side clause is mended and kept only on a clean re-check. Off, those are dropped as before; rankings'
+   * repair (FACT_REPAIR) is untouched either way.
+   */
+  shortFactRepair: boolean;
   /** The Why as a numbered serial (src/editorial/why.ts, format redesign plan item 3): numbered, longer, home shelf (WHY_SERIAL_ENABLED). */
   whySerialEnabled: boolean;
   /** The serial Why's seconds (WHY_TARGET_SECONDS, "45-60"); applies only with WHY_SERIAL_ENABLED; undefined = unusable. */
@@ -2241,6 +2247,7 @@ export function loadConfig(): Config {
     whySlots: whySlotsFrom(str("WHY_SLOTS"), str("WHY_SLOT")),
     whyFreshDays: Math.max(0, int("WHY_FRESH_DAYS", 14)),
     whyAnswerCheck: bool("WHY_ANSWER_CHECK", true),
+    shortFactRepair: bool("SHORT_FACT_REPAIR", true),
     whySerialEnabled: bool("WHY_SERIAL_ENABLED", false),
     whyTargetSeconds: parseBand(str("WHY_TARGET_SECONDS", "45-60")),
     whyLengthAb: bool("WHY_LENGTH_AB", false),
@@ -3207,6 +3214,8 @@ export function redactedConfig(c: Config): Record<string, unknown> {
     apiReserveUsd: c.apiReserveUsd,
     maxForCodexSites: c.maxForCodexSites,
     factRepair: c.factRepair,
+    shortFactRepair: c.shortFactRepair,
+    whyAnswerCheck: c.whyAnswerCheck,
     letterWatchNames: c.letterWatchNames,
     longFactDiscipline: c.longFactDiscipline,
     visionPaidFallback: c.visionPaidFallback,

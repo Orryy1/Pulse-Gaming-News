@@ -567,3 +567,61 @@ test("leftover footage never flashes a one-to-six-frame still or jumps back in t
     }
   }
 });
+
+function shortFixture(over: Partial<PlanInput>): PlanInput {
+  return input({
+    segments: (["hook", "beat", "take", "loop"] as const).map((kind, i) => ({
+      kind, text: "line", start: 3 * i, end: 3 * i + 3,
+    } as Segment)),
+    durationSeconds: 12, words: [], footageFirst: true, openOnClip: true, ...over,
+  });
+}
+
+function chronological(config: PlanInput) {
+  const p = buildPlan(config);
+  contiguous(p);
+  const used = new Map<number,number>();
+  for (const shot of p.shots) {
+    const { index, trimFrom = 0, type } = shot.media;
+    if (type !== "clip") continue;
+    const end = trimFrom + shot.end - shot.start;
+    assert.ok(trimFrom >= (used.get(index) ?? 0), JSON.stringify({ shot, shots:p.shots.map(s=>s.media) }));
+    assert.ok(end <= Math.floor(config.clips[index]!.durationSeconds * p.fps) + 6);
+    used.set(index, end);
+  }
+  return p;
+}
+
+test("an unfit two-second beat cannot leave three seconds of plate over available footage", () => {
+  const p = chronological(shortFixture({ images: [], clips: [
+    {role:"hook",durationSeconds:3}, {beatIndex:0,durationSeconds:2}, {durationSeconds:9},
+  ] }));
+  assert.equal(share(p,"clip"), 1);
+  assert.deepEqual(p.shots.filter(s=>s.media.index===2).map(s=>s.media.trimFrom),[0,90,180]);
+});
+
+test("late retention and loop passes spend the same source in chronological order", () => {
+  for (const retentionBoost of [true,false]) for (const loopSeam of [true,false]) {
+    const p=chronological(shortFixture({ clips:[{durationSeconds:15}], retentionBoost, loopSeam }));
+    if (retentionBoost) assert.equal(share(p,"clip"),1);
+  }
+});
+
+test("unused footage tagged to a future beat waits for its own line", () => {
+  const config = shortFixture({images:[],clips:[{role:"hook",durationSeconds:3},{beatIndex:1,durationSeconds:12}]});
+  config.segments[2] = { ...config.segments[2]!,kind:"beat" };
+  const p=chronological(config);
+  assert.equal(p.shots.some(s=>s.segment===1 && s.media.type==="clip" && s.media.index===1),false);
+});
+
+test("mixed source lengths preserve trim bounds with both optional passes", () => {
+  const original = input();
+  for (let frames = 46; frames <= 240; frames += 2) {
+    const clips = original.clips.map((clip, i) => ({
+      ...clip, durationSeconds: (frames + (i * 17) % 50) / 30,
+    }));
+    for (const retentionBoost of [false, true]) {
+      chronological(input({clips, footageFirst: true, retentionBoost, loopSeam: true}));
+    }
+  }
+});

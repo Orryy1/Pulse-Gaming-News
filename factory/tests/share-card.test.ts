@@ -10,3 +10,11 @@ test("both social cards keep the same escaped preview description", () => {
   assert.match(html, /name="twitter:description" content="A &amp; B"/);
   assert.match(html, /name="twitter:title" content="Test &quot;story&quot;"/);
 });
+
+test("missing art and missing alternative descriptions have safe fallbacks",()=>{
+  const opts={title:"A & B", description:"Test", canonical:"https://example.test/",body:""};
+  const simple=shell(opts);
+  assert.match(simple,/name="twitter:card" content="summary"/);
+  assert.doesNotMatch(simple,/og:image|twitter:image/);
+  assert.match(shell({...opts,image:"https://example.test/art.jpg"}), /property="og:image:alt" content="A &amp; B"/);
+});

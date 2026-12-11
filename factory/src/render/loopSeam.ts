@@ -6,8 +6,8 @@
 
 import type { PlanClip, RenderPlan, Shot } from "./plan.ts";
 import type { Segment } from "./timeline.ts";
-import { footageFitsShot } from "./retentionBoost.ts";
-import { FREEZE_TOLERANCE, MIN_SHOT } from "./plan.ts";
+import { clipShare, footageFitsShot } from "./retentionBoost.ts";
+import { carriesOn, MIN_SHOT } from "./plan.ts";
 
 /** Clean 2-frame loop seam (0.067s at 30fps): no click, zero dead-air drop-off. */
 export const LOOP_SEAM_TAIL_SECONDS = 2 / 30;
@@ -122,8 +122,21 @@ export function applyLoopSeamAndOverlayTake(
   const fps = plan.fps || 30;
   const oldTail = plan.tailFrames;
   const newTail = Math.min(oldTail, LOOP_SEAM_TAIL_FRAMES);
-  const trimmedTailFrames = Math.max(0, oldTail - newTail);
-  const newTotalFrames = Math.max(fps * 5, plan.totalFrames - trimmedTailFrames);
+  // The tail comes off the last shot. Left under MIN_SHOT (or what it had, if less), it takes the frames back from the
+  // shot before it on the same line when that one keeps MIN_SHOT, else some of the tail stays: the closing picture is
+  // never trimmed to a flash (ep_20261211_865960a2: the loop line's 69-frame closing shot was cut to 41).
+  let newTotalFrames = Math.max(fps * 5, plan.totalFrames - Math.max(0, oldTail - newTail));
+  const lastIndex = plan.shots.findLastIndex((s) => s.start < newTotalFrames);
+  let lastStart: number | undefined;
+  if (lastIndex >= 0) {
+    const last = plan.shots[lastIndex]!;
+    const prev = plan.shots[lastIndex - 1];
+    const need = Math.min(last.end - last.start, MIN_SHOT) - (newTotalFrames - last.start);
+    if (need > 0 && prev && prev.segment === last.segment && last.start - need - prev.start >= MIN_SHOT)
+      lastStart = last.start - need;
+    else if (need > 0) newTotalFrames = Math.min(plan.totalFrames, newTotalFrames + need);
+  }
+  const trimmedTailFrames = Math.max(0, plan.totalFrames - newTotalFrames);
 
   // Track clip usage so we can promote any static take shot to full-bleed gameplay overlay
   const usedFrames = clips.map(() => 0);
@@ -136,13 +149,20 @@ export function applyLoopSeamAndOverlayTake(
 
   let overlayTakeShots = 0;
   const shots: Shot[] = [];
-  for (const s of plan.shots) {
+  for (const [k, s] of plan.shots.entries()) {
     if (s.start >= newTotalFrames) continue;
     const clampedEnd = Math.min(s.end, newTotalFrames);
     if (clampedEnd <= s.start) continue;
 
     const seg = segments[s.segment];
     let next: Shot = { ...s, end: clampedEnd, media: { ...s.media } };
+    if (lastStart !== undefined && k === lastIndex - 1) next.end = lastStart;
+    if (lastStart !== undefined && k === lastIndex) {
+      // A clip carried on from the shot before keeps playing from the frame where that shot now stops.
+      if (s.media.type === "clip" && carriesOn(plan.shots[k - 1], s))
+        next.media.trimFrom = Math.max(0, (s.media.trimFrom ?? 0) - (s.start - lastStart));
+      next.start = lastStart;
+    }
 
     if (seg?.kind === "take") {
       if (next.media.type === "clip" && next.framed) {
@@ -158,21 +178,21 @@ export function applyLoopSeamAndOverlayTake(
           if (!footageFitsShot(clips[i]!, segments, s.segment)) continue;
           const total = Math.floor((clips[i]?.durationSeconds ?? 0) * fps);
           const rem = Math.max(0, total - (usedFrames[i] ?? 0));
-          if (rem >= 30 && rem > bestRem) {
+          if (rem > bestRem) {
             bestRem = rem;
             bestIdx = i;
           }
         }
         const dur = next.end - next.start;
-        const take = Math.min(dur, bestRem);
-        // What the picture would keep after the clip: a hold of a few frames is the planner's freeze tolerance, a
-        // full shot hands back to the picture, anything between would flash, so the shot stays as it is.
-        const left = dur - take;
-        if (bestIdx >= 0 && (left <= FREEZE_TOLERANCE || left >= MIN_SHOT)) {
+        // The clip takes the whole shot (holding its last frame at most the planner's freeze tolerance) or a lead of at
+        // least MIN_SHOT that hands back at least MIN_SHOT to the picture; anything between would flash, so the shot
+        // stays as it is (ep_20261211_04a5cc13: a 32-frame clip under "whole expansion.").
+        const take = bestIdx >= 0 ? clipShare(dur, bestRem) : undefined;
+        if (bestIdx >= 0 && take !== undefined) {
           const trimFrom = usedFrames[bestIdx] ?? 0;
-          usedFrames[bestIdx] = trimFrom + take;
+          usedFrames[bestIdx] = trimFrom + Math.min(take, bestRem);
           // A clip shorter than the shot plays its part and hands back to the picture, never freezing on its last frame.
-          if (left > FREEZE_TOLERANCE) {
+          if (take < dur) {
             shots.push({ ...next, end: next.start + take, media: { type: "clip", index: bestIdx, trimFrom }, framed: false });
             next.start += take;
           } else {
@@ -195,7 +215,7 @@ export function applyLoopSeamAndOverlayTake(
     plan: {
       ...plan,
       totalFrames: newTotalFrames,
-      tailFrames: newTail,
+      tailFrames: Math.max(0, oldTail - trimmedTailFrames),
       shots,
       sfx: plan.sfx.filter((c) => c.frame < newTotalFrames),
       turns: plan.turns.filter((f) => f < newTotalFrames),

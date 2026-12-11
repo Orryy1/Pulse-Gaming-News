@@ -28,7 +28,13 @@ import type { renderShortThumb } from "./render/render.ts";
 import { firstComment, shortComment, strictShortComment } from "./social/firstcomment.ts";
 import { pollBlock, readPoll } from "./social/poll.ts";
 import {
+  notesWithoutOriginals,
+  isWhyPick,
+  whyRoomBrief,
+  readWhyAnswer,
+  readWhySource,
   selectWhyTopic,
+  whyAnswerVerdict,
   whyCandidates,
   whyAnswerProblems,
   whyFollowProblems,
@@ -36,6 +42,7 @@ import {
   whyHookProblems,
   whyPinnedLine,
   whySlug,
+  type WhyTopic,
 } from "./editorial/why.ts";
 import fs from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
@@ -721,7 +728,7 @@ import { isContentFault, pausesEveryLane, platformAlert } from "./faultclass.ts"
 import { planSlate } from "./qa/slate.ts";
 import { distinguishing, sameNumberedGame } from "./assets/commons.ts";
 import { mergeArticles } from "./discovery/wikipedia.ts";
-import { descriptionSources } from "./discovery/wikirefs.ts";
+import { descriptionSources, stripRefMarks } from "./discovery/wikirefs.ts";
 import {
   attributionProblems,
   scrubNarration,
@@ -3633,23 +3640,45 @@ export async function maybeSelectWhy(s: Services): Promise<string | undefined> {
     });
     return undefined;
   }
-  const url = `https://en.wikipedia.org/wiki/${encodeURIComponent(topic.wikipedia_title.replace(/ /g, "_"))}`;
-  const article = await s.fetchArticle(url);
-  if (!article) {
-    log("info", "why question has no usable Wikipedia article", {
-      title: topic.wikipedia_title,
-    });
-    return undefined;
+  let pack = await whySourcePack(s, topic);
+  if (!pack) return undefined;
+  // WHY_ANSWER_CHECK (src/editorial/why.ts): a pick whose sources never say why gives way to one more pick, told why,
+  // rather than spend the slot on a Short that can only be dropped as thin or fail its fact check on a guessed reason.
+  let answer = cfg.whyAnswerCheck ? await checkWhyAnswer(s, topic, pack.checked) : undefined;
+  if (answer && !answer.ok) {
+    const refused = `"${topic.question}": ${answer.why}; pick a question its English Wikipedia article answers in its own words.`;
+    await noteWhyUnanswered(s, due, topic, answer.why);
+    // The refused question counts as covered, and the same question picked again is refused outright.
+    const again = await selectWhyTopic(s.llm, candidates, [...covered, topic.question], demandText, recent.games, [refused]);
+    const againStale =
+      again.candidate_index < 0
+        ? []
+        : whySlug(again.question) === whySlug(topic.question)
+          ? [`"${again.question}" is the question just refused.`]
+          : whyFreshProblems(again, recent, cfg.whyFreshDays);
+    const againPack = again.candidate_index >= 0 && !againStale.length ? await whySourcePack(s, again) : undefined;
+    const againAnswer = againPack ? await checkWhyAnswer(s, again, againPack.checked) : undefined;
+    if (againAnswer && !againAnswer.ok) await noteWhyUnanswered(s, due, again, againAnswer.why);
+    if (!againPack || (againAnswer && !againAnswer.ok)) {
+      const reason = [
+        refused,
+        again.candidate_index < 0
+          ? again.reason
+          : againStale.length
+            ? againStale.join(" ")
+            : againAnswer && !againAnswer.ok
+              ? `"${again.question}": ${againAnswer.why}.`
+              : `"${again.question}": no usable Wikipedia article.`,
+      ].join(" ");
+      log("info", "editor passed on every why question", { reason });
+      await logEvent(db, null, "why_passed", { slot_at: due.toISOString(), reason });
+      return undefined;
+    }
+    topic = again;
+    pack = againPack;
+    answer = againAnswer;
   }
-  // PRIMARY_SOURCES: the originals the article cites are read and become the Short's own sources, so the writer
-  // credits IGN or the studio, never Wikipedia (src/discovery/wikirefs.ts). The article stays as background.
-  const originals = s.cfg.primarySources
-    ? ((
-        await s
-          .research(topic.wikipedia_title, topic.game, 9000, topic.question)
-          .catch(() => undefined)
-      )?.primaries ?? [])
-    : [];
+  const { url, article, notes, originals } = pack;
   const slug = whySlug(topic.question);
   // The reason to follow in the last line: our documentary or ranking on the game, else the series.
   const follow = await followFor(db, topic.game, now).catch(() => ({
@@ -3671,7 +3700,8 @@ export async function maybeSelectWhy(s: Services): Promise<string | undefined> {
       ...originals.map((o) => ({
         title: o.title,
         url: o.url,
-        summary: "",
+        // What was read from it: the writer's text when the original won't open again (readWhySource).
+        summary: o.excerpt ?? "",
         publishedAt: now.toISOString(),
         source: o.outlet,
         sourceKind: "outlet" as const,
@@ -3689,7 +3719,11 @@ export async function maybeSelectWhy(s: Services): Promise<string | undefined> {
     visualNeed: "game_footage",
     why: {
       question: topic.question,
-      angle: topic.angle,
+      // The sources' own answer when WHY_ANSWER_CHECK found it, else the editor's guess for the writer to test.
+      angle: answer?.ok ? answer.answer : topic.angle,
+      ...(answer?.ok ? { evidence: answer.evidence } : {}),
+      // The research on the question, read as the background notes (src/editorial/why.ts readWhySource).
+      notes,
       arc: topic.arc,
       follow,
       ...(serial ? { serial } : {}),
@@ -3713,6 +3747,7 @@ export async function maybeSelectWhy(s: Services): Promise<string | undefined> {
     game: topic.game,
     arc: topic.arc,
     follow,
+    ...(answer ? { answer_evidence: answer.ok ? answer.evidence.length : 0 } : {}),
     ...(serial ? { serial: serial.number, home } : {}),
     reason: topic.reason,
     demand: pickedDemand ?? null,
@@ -3732,6 +3767,70 @@ export async function maybeSelectWhy(s: Services): Promise<string | undefined> {
     game: topic.game,
   });
   return id;
+}
+
+/**
+ * A Why pick's sources: its Wikipedia article (none, no Short), the research on its question (the article's sections on
+ * it first and whole, with the originals' own words) as the notes the writer reads, and with PRIMARY_SOURCES the
+ * originals the article cites as the Short's own sources, so it credits IGN or the studio, never Wikipedia.
+ */
+async function whySourcePack(
+  s: Services,
+  topic: WhyTopic,
+): Promise<
+  | {
+      url: string;
+      article: ArticleText;
+      /** What the writer reads as the background notes: the research on the question, the originals left to their own sources. */
+      notes: string;
+      /** What WHY_ANSWER_CHECK reads: the notes with the originals' excerpts. */
+      checked: string;
+      originals: import("./discovery/wikirefs.ts").PrimaryRead[];
+    }
+  | undefined
+> {
+  const url = `https://en.wikipedia.org/wiki/${encodeURIComponent(topic.wikipedia_title.replace(/ /g, "_"))}`;
+  const article = await s.fetchArticle(url);
+  if (!article) {
+    log("info", "why question has no usable Wikipedia article", {
+      title: topic.wikipedia_title,
+    });
+    return undefined;
+  }
+  const research = await s
+    .research(topic.wikipedia_title, topic.game, 9000, topic.question)
+    .catch(() => undefined);
+  const originals = s.cfg.primarySources ? (research?.primaries ?? []) : [];
+  const checked = research?.text ? stripRefMarks(research.text) : article.text;
+  return { url, article, notes: notesWithoutOriginals(checked, originals), checked, originals };
+}
+
+/** WHY_ANSWER_CHECK's read of a pick's notes; undefined when it could not run (the pick then goes on unchecked). */
+async function checkWhyAnswer(
+  s: Services,
+  topic: WhyTopic,
+  notes: string,
+): Promise<ReturnType<typeof whyAnswerVerdict> | undefined> {
+  try {
+    return whyAnswerVerdict(await readWhyAnswer(s.llm, topic.question, notes), notes, topic.question);
+  } catch (err) {
+    rethrowIfWaiting(err);
+    log("warn", "why answer check failed; the pick goes on unchecked", {
+      question: topic.question,
+      error: errorMessage(err),
+    });
+    return undefined;
+  }
+}
+
+async function noteWhyUnanswered(s: Services, due: Date, topic: WhyTopic, why: string): Promise<void> {
+  log("info", "why question not answered by its sources", { question: topic.question, game: topic.game, why });
+  await logEvent(s.db, null, "why_unanswered", {
+    slot_at: due.toISOString(),
+    question: topic.question,
+    game: topic.game,
+    why,
+  });
 }
 
 /**
@@ -8514,6 +8613,50 @@ async function repairRanking(
 }
 
 /**
+ * FACT_REPAIR for a news or Why Short: the blockers left after the rewrite mended on the spoken lines (src/factrepair.ts)
+ * and the mended Short checked again by `recheck`. The mended Short comes back only when that check is clean, so nothing
+ * the checker disputes goes out; a blocker it cannot mend (a hook, a whole line, a wrong time word) leaves it as it was.
+ */
+async function repairShortFacts(
+  s: Services,
+  ep: Episode,
+  script: Script,
+  blockers: string[],
+  recheck: (sc: Script) => Promise<{ check: FactCheck; left: string[] }>,
+): Promise<{ script: Script; check: FactCheck } | undefined> {
+  const ctx = speakContext(script.say_as);
+  const fields = [script.hook, ...script.beats.map((b) => b.narration), script.pulse_take.narration, script.loop_line];
+  const mended = repairBlockers(fields, blockers, (t) => speakable(t, ctx));
+  if (mended.unrepaired.length || !mended.fixes.length) {
+    await logEvent(s.db, ep.id, "fact_repair", { outcome: "not_repairable", short: true, blockers, unrepaired: mended.unrepaired });
+    return undefined;
+  }
+  let out = script;
+  for (const f of mended.fixes) {
+    const r = applyVaultFixes(out, [{ ...f, factId: 0, why: "fact repair" }]);
+    if (r.applied < 1) {
+      await logEvent(s.db, ep.id, "fact_repair", { outcome: "not_applied", short: true, repairs: mended.repairs });
+      return undefined;
+    }
+    out = r.value;
+  }
+  const r = await recheck(out);
+  const passed = r.check.verdict === "pass" && r.check.rumour_labelling_ok && !r.left.length;
+  await logEvent(s.db, ep.id, "fact_repair", {
+    outcome: passed ? "repaired" : "recheck_failed",
+    short: true,
+    repairs: mended.repairs,
+    left: r.left,
+    summary: r.check.summary,
+  });
+  log(passed ? "info" : "warn", passed ? "short fact-check blockers repaired" : "short fact repair did not pass the re-check", {
+    id: ep.id,
+    repairs: mended.repairs.map((x) => `${x.kind}: ${x.quote}`),
+  });
+  return passed ? { script: out, check: r.check } : undefined;
+}
+
+/**
  * GTA_GUIDES: the guide's script (src/gtaguide.ts, src/editorial/gtaguidewriter.ts). Facts from the fact pack only,
  * first-hand lines only from the owner's own recordings, HUD readings and stream checks; the list shape and the story
  * guard sent back once, then the long ranking's fact-check (with the pack and the play evidence as its facts) decides.
@@ -9214,10 +9357,15 @@ async function stepScript(s: Services, ep: Episode): Promise<void> {
         (a.sourceKind === "official" ? -1 : 1) -
         (b.sourceKind === "official" ? -1 : 1),
     )
-    // A planned run topic lists its sources on purpose (src/shortrun.ts), so all of them are read.
-    .slice(0, cluster.run ? 8 : 4);
+    // A planned run topic lists its sources on purpose (src/shortrun.ts), so all of them are read; so are a Why's (its
+    // notes and up to PRIMARY_SOURCES_MAX originals): on 10 Dec a fifth reached the writer as a bare headline.
+    .slice(0, cluster.run || (cluster.why && !cluster.callback) ? 8 : 4);
   const articles = (
-    await Promise.all(items.map((i) => s.fetchArticle(i.url)))
+    await Promise.all(
+      items.map((i) =>
+        cluster.why ? readWhySource(i, (u) => s.fetchArticle(u), cluster.why.notes) : s.fetchArticle(i.url),
+      ),
+    )
   ).filter((a): a is ArticleText => Boolean(a));
   const mustLabelRumour = !cluster.corroborated;
   // A news Short is written from what its sources say, never from a headline. Elden Ring's questline (4 Nov 2026)
@@ -9587,6 +9735,10 @@ async function stepScript(s: Services, ep: Episode): Promise<void> {
   // SCRIPT_ROOM's inputs: the story's sources, the vault and the length lane, as the normal writer has them.
   const roomInput = (): RoomStepInput => ({
     ...(leadSources.length ? { leadPrimaries: leadSources } : {}),
+    // A Why pick's question, checked answer, its lines and the reason rule, as the normal writer has them.
+    ...(cluster.why && isWhyPick(cluster)
+      ? { brief: whyRoomBrief(cluster.why.question, cluster.why.angle, cluster.why.evidence) }
+      : {}),
     recent: roomRecent,
     llm: s.llm,
     cfg: s.cfg,
@@ -9913,6 +10065,33 @@ async function stepScript(s: Services, ep: Episode): Promise<void> {
       break;
     }
     if (attempt === 1) {
+      // FACT_REPAIR (src/factrepair.ts): one or two lines still disputed after the rewrite are mended without a model (a
+      // rounded figure hedged, an unsupported side clause cut) and the Short is checked again; only a clean check keeps it.
+      if (s.cfg.factRepair && s.cfg.shortFactRepair && check.rumour_labelling_ok && blockers.length > 0) {
+        const mended = await repairShortFacts(s, ep, script, blockers, async (sc) => {
+          const c = await factCheck(
+            s.llm,
+            sc,
+            cluster,
+            articles,
+            storeData,
+            cluster.search ? SEARCH_CHECK_SITE : undefined,
+            vaultNote(sc),
+          );
+          return {
+            check: c,
+            left: [...blockersOf(c), ...(airsAt ? airTimeProblems(publicText(sc), new Date(airsAt)) : [])],
+          };
+        });
+        if (mended) {
+          script = mended.script;
+          check = mended.check;
+          blockers.splice(0, blockers.length);
+          const again = houseProblems(script);
+          problems.splice(0, problems.length, ...again.problems);
+          thin.splice(0, thin.length, ...again.thin);
+        }
+      }
       // House-style misses alone are accepted with a warning; facts are not.
       if (
         check.verdict === "fail" ||

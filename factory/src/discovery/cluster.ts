@@ -39,6 +39,10 @@ export interface StoryCluster {
     serial?: { number: number; home: boolean };
     /** The story's own date (YYYY-MM-DD): a pre-made Short is made again once it passes (src/premakerefresh.ts). */
     key_date?: string;
+    /** WHY_ANSWER_CHECK: the sentences in its sources that give the reason, word for word; `angle` is then their answer. */
+    evidence?: string[];
+    /** The research on the question made at pick time: the background notes the writer reads (src/editorial/why.ts readWhySource). */
+    notes?: string;
   };
   /** A gameplay Short: the inbox clip's id and folder, and the reviewer's verdict. */
   gameplay?: {

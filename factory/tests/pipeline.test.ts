@@ -41,7 +41,7 @@ import {
 } from "../src/editorial/evergreen.ts";
 import { TwinScriptSchema } from "../src/editorial/twin.ts";
 import { LongformPlanSchema } from "../src/editorial/longform.ts";
-import { WhyTopicSchema, type WhyTopic } from "../src/editorial/why.ts";
+import { WhyAnswerSchema, WhyTopicSchema, type WhyAnswer, type WhyTopic } from "../src/editorial/why.ts";
 import { maybeSelectWhy } from "../src/pipeline.ts";
 import { recentShapes } from "../src/pipeline.ts";
 import { parseSkeleton } from "../src/editorial/skeletons.ts";
@@ -113,6 +113,14 @@ interface Fakes {
   whyTopics?: WhyTopic[];
   /** What the Why editor was shown, call by call. */
   whyPrompts?: string[];
+  /** WHY_ANSWER_CHECK's reads, in order (an unanswered one once they run out), and what each was shown. */
+  whyAnswers?: WhyAnswer[];
+  whyAnswerPrompts?: string[];
+  /** Calls the fake has no answer for (a room step, say), by site, with what they were shown. */
+  unexpected?: Array<{ site: string; content: string }>;
+  /** What the Short's writer and its fact check were shown, call by call. */
+  writerPrompts?: string[];
+  checkPrompts?: string[];
   captionInserts: number;
   publicReachable?: boolean;
   privacy?: string;
@@ -155,9 +163,11 @@ function fakeLlm(f: Fakes): Llm {
     async structured<S extends z.ZodType>({
       schema,
       content,
+      site,
     }: {
       schema: S;
       content?: string;
+      site?: string;
     }) {
       if (schema === (WhyTopicSchema as unknown)) {
         (f.whyPrompts ??= []).push(String(content ?? ""));
@@ -182,7 +192,14 @@ function fakeLlm(f: Fakes): Llm {
           visual_dependency: f.visual ?? "none",
         } as z.infer<S>;
       }
-      if (schema === (ScriptSchema as unknown)) return f.script as z.infer<S>;
+      if (schema === (WhyAnswerSchema as unknown)) {
+        (f.whyAnswerPrompts ??= []).push(String(content ?? ""));
+        return (f.whyAnswers?.shift() ?? { answered: false, answer: "", evidence: [] }) as z.infer<S>;
+      }
+      if (schema === (ScriptSchema as unknown)) {
+        (f.writerPrompts ??= []).push(String(content ?? ""));
+        return f.script as z.infer<S>;
+      }
       // The desk's arm: the Short's schema plus the desk plan (and the payoff plan when the gate is on too).
       const shape = (schema as { shape?: Record<string, unknown> }).shape;
       if (shape?.desk_plan) {
@@ -208,7 +225,7 @@ function fakeLlm(f: Fakes): Llm {
           answer_guess: "",
           gives_answer: false,
         }) as z.infer<S>;
-      if (schema === (FactCheckSchema as unknown))
+      if (schema === (FactCheckSchema as unknown) && (f.checkPrompts ??= []).push(String(content ?? "")))
         return (f.factChecks.shift() ?? {
           verdict: "pass",
           issues: [],
@@ -251,6 +268,7 @@ function fakeLlm(f: Fakes): Llm {
           pinned_comment:
             "Nuestra lectura: todavía no es una alarma. ¿Esperas o pasas?",
         } as z.infer<S>;
+      (f.unexpected ??= []).push({ site: site ?? "", content: String(content ?? "") });
       throw new Error("unexpected schema");
     },
   } as Llm;
@@ -4054,4 +4072,260 @@ test("GAME_DAY_CAP: once GTA VI has its Short today, the news slot makes another
   assert.match(await pick(GTA, false), /GTA 6/);
   // GTA VI already has its one Short today: the GTA VI story leaves the list and Starfield is made.
   assert.match(await pick(GTA, true), /Starfield/);
+});
+
+// ------------------------------------------------------------------ the Why lane's yield (10 Dec 2026)
+import { advance } from "../src/pipeline.ts";
+
+const WHY_EVERY_DAY = {
+  whyEnabled: true,
+  whyDays: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+  whySlots: ["12:00"],
+  whySlot: "12:00",
+  whyFreshDays: 14,
+};
+const STARFIELD_LINE = "Bethesda has delayed the second Starfield expansion to early 2027.";
+
+test("WHY_ANSWER_CHECK: a pick whose sources never say why gives way to one more; the writer gets their answer and lines", async () => {
+  const { db, f, s, setClock } = await setup({ ...WHY_EVERY_DAY, whyAnswerCheck: true });
+  setClock(new Date("2026-11-03T10:30:00Z"));
+  f.whyTopics = [
+    whyTopic("Diablo II", "Why did Blizzard stop patching Diablo II?"),
+    whyTopic("Starfield", "Why did Starfield's second expansion slip?"),
+  ];
+  f.whyAnswers = [
+    { answered: false, answer: "", evidence: [] },
+    { answered: true, answer: "Bethesda delayed it to early 2027.", evidence: [STARFIELD_LINE] },
+  ];
+  const id = await maybeSelectWhy(s);
+  assert.ok(id, "the second pick gets the slot");
+  const ep = (await getEpisode(db, id!))!;
+  assert.equal(ep.story_json.why?.question, "Why did Starfield's second expansion slip?");
+  assert.equal(ep.story_json.why?.angle, "Bethesda delayed it to early 2027.", "the sources' answer, not the editor's guess");
+  assert.deepEqual(ep.story_json.why?.evidence, [STARFIELD_LINE]);
+  assert.match(f.whyPrompts![1]!, /Why did Blizzard stop patching Diablo II\?": its sources never say why/);
+  assert.match(f.whyAnswerPrompts![0]!, /Question: Why did Blizzard stop patching Diablo II\?/);
+  assert.equal((await db.query(`SELECT 1 FROM events WHERE kind = 'why_unanswered'`)).length, 1);
+  await advance(s, ep);
+  assert.match(f.writerPrompts![0]!, /A summary of those lines, not a source \(never go beyond the quoted lines\): Bethesda delayed it to early 2027\./);
+  assert.ok(f.writerPrompts![0]!.includes(`- "${STARFIELD_LINE}"`), "the lines that give it, word for word");
+  assert.match(f.writerPrompts![0]!, /never say why a company or a person did something unless a source says why/);
+  await db.close();
+});
+
+test("WHY_ANSWER_CHECK: a reason quoted that is not in the sources word for word counts as no answer; two misses pass the slot", async () => {
+  const { db, f, s, setClock } = await setup({ ...WHY_EVERY_DAY, whyAnswerCheck: true });
+  setClock(new Date("2026-11-03T10:30:00Z"));
+  f.whyTopics = [
+    whyTopic("Diablo II", "Why did Blizzard stop patching Diablo II?"),
+    whyTopic("Starfield", "Why did Starfield's second expansion slip?"),
+  ];
+  f.whyAnswers = [
+    { answered: false, answer: "", evidence: [] },
+    // The read "remembers" a reason the text never gives.
+    { answered: true, answer: "Bethesda wanted more polish.", evidence: ["Bethesda said the team needed more time for polish."] },
+  ];
+  assert.equal(await maybeSelectWhy(s), undefined);
+  assert.equal(await listEpisodes(db).then((e) => e.length), 0, "no Short is started on an unanswered question");
+  assert.equal((await db.query(`SELECT 1 FROM events WHERE kind = 'why_unanswered'`)).length, 2);
+  const [passed] = await db.query<{ detail: { reason: string } }>(`SELECT detail FROM events WHERE kind = 'why_passed'`);
+  assert.match(passed!.detail.reason, /not in its sources word for word/);
+  assert.equal(await maybeSelectWhy(s), undefined, "a passed slot is not retried every tick");
+  await db.close();
+});
+
+test("a Why Short's writer and fact check read every source: the research notes, and an original that won't open by what was read from it", async () => {
+  const { db, f, s, setClock } = await setup({ ...WHY_EVERY_DAY, primarySources: true });
+  setClock(new Date("2026-11-03T10:30:00Z"));
+  const primary = (n: number, outlet: string) => ({
+    n,
+    url: `https://${outlet.toLowerCase().replace(/\W+/g, "")}.example/rdr-${n}`,
+    outlet,
+    title: `${outlet} on Red Dead Redemption`,
+    chars: 120,
+    excerpt: `${outlet} excerpt: Rockstar San Diego finished Red Dead Redemption in 2010 after a long development.`,
+  });
+  const primaries = [primary(1, "Vanity Fair"), primary(2, "The Guardian"), primary(3, "Polygon"), primary(4, "Ars Technica")];
+  s.research = async () => ({
+    title: "Red Dead Redemption",
+    url: "https://en.wikipedia.org/wiki/Red_Dead_Redemption",
+    text: `Red Dead Redemption was released for Windows in October 2024, ported by Double Eleven.⁽²⁾ ${"The port section, first and whole. ".repeat(10)}\n\n${primaries.map((p) => `[${p.outlet}] ${p.title} ⁽${p.n}⁾\n${p.excerpt}`).join("\n\n")}`,
+    primaries,
+  });
+  s.fetchArticle = async (url) => {
+    if (url.includes("wikipedia.org")) return { url, title: "Red Dead Redemption", text: `GENERIC EXTRACT. ${"Lead section only. ".repeat(20)}` };
+    if (url.includes("arstechnica")) return undefined; // the original will not open at writing time
+    const p = primaries.find((x) => x.url === url);
+    return { url, title: "t", text: `Full article at ${url}. ${p?.outlet === "Polygon" ? p.excerpt : ""} ${"Body text. ".repeat(30)}` };
+  };
+  f.whyTopics = [whyTopic("Red Dead Redemption", "Why did Red Dead Redemption take 14 years to reach PC?")];
+  const id = await maybeSelectWhy(s);
+  assert.ok(id);
+  const ep = (await getEpisode(db, id!))!;
+  assert.equal(ep.story_json.items.length, 5, "the notes and four originals");
+  await advance(s, ep);
+  for (const seen of [f.writerPrompts![0]!, f.checkPrompts![0]!]) {
+    assert.match(seen, /released for Windows in October 2024, ported by Double Eleven\./, "the research on the question");
+    assert.doesNotMatch(seen, /⁽/, "no reference marks");
+    assert.doesNotMatch(seen, /GENERIC EXTRACT/, "not the article's generic extract");
+    assert.match(seen, /outlet="Ars Technica"[^]*?Ars Technica excerpt: Rockstar San Diego/, "the fifth source by what was read from it");
+    assert.doesNotMatch(seen, /headline only/, "no source reaches either as a bare headline");
+    assert.match(seen, /Full article at https:\/\/polygon\.example\/rdr-3\./, "an original that still opens is read whole");
+    assert.match(seen, /not the whole article\.\)\nThe Guardian excerpt/, "one that opens on something else is read by its excerpt, marked");
+    assert.equal(seen.split("Vanity Fair excerpt").length, 2, "each original once: the notes leave them to their own sources");
+  }
+  await db.close();
+});
+
+test("FACT_REPAIR: a news or Why Short whose rewrite still has one unsupported side clause is mended and checked again, not dropped", async () => {
+  const clause = "the extra time will go on polish";
+  const script = goodScript({
+    beats: [
+      {
+        narration: `Bethesda confirmed the move on Xbox Wire this morning, and ${clause}.`,
+        visual: { kind: "date", primary: "Early 2027", secondary: "new window" },
+      },
+      goodScript().beats[1]!,
+    ],
+  });
+  const fail: FactCheck = {
+    verdict: "fail",
+    issues: [{ quote: clause, problem: "The sources don't say where the time goes.", severity: "blocker" }],
+    rumour_labelling_ok: true,
+    summary: "One unsupported clause.",
+  };
+  const { db, f, s } = await setup({}, { script, factChecks: [fail, { ...fail }] });
+  await tick(s);
+  const eps = await listEpisodes(db);
+  assert.ok(!eps.some((e) => e.status === "rejected"), JSON.stringify(eps.map((e) => [e.status, e.last_error])));
+  const ep = eps.find((e) => e.script_json)!;
+  assert.equal(ep.script_json!.beats[0]!.narration, "Bethesda confirmed the move on Xbox Wire this morning.");
+  assert.doesNotMatch(f.checkPrompts![2]!, /extra time will go on polish/, "the re-check read the mended Short");
+  const [ev] = await db.query<{ detail: { outcome: string } }>(`SELECT detail FROM events WHERE kind = 'fact_repair'`);
+  assert.equal(ev!.detail.outcome, "repaired");
+
+  // A re-check that still fails drops the Short as before.
+  const still = await setup({}, { script, factChecks: [fail, { ...fail }, { ...fail, issues: [{ quote: "this morning", problem: "no time given", severity: "blocker" }] }] });
+  await tick(still.s);
+  assert.ok((await listEpisodes(still.db)).some((e) => e.status === "rejected"), "nothing the checker disputes goes out");
+  await db.close();
+});
+
+test("SCRIPT_ROOM=on: a Why Short the room writes gets its checked answer, the lines and the reason rule, as the normal writer does", async () => {
+  const { db, f, s, setClock } = await setup({ ...WHY_EVERY_DAY, whyAnswerCheck: true, scriptRoom: "on", scriptRoomShare: 1 });
+  setClock(new Date("2026-11-03T10:30:00Z"));
+  f.whyTopics = [whyTopic("Starfield", "Why did Starfield's second expansion slip?")];
+  f.whyAnswers = [{ answered: true, answer: "Bethesda delayed it to early 2027.", evidence: [STARFIELD_LINE] }];
+  const id = await maybeSelectWhy(s);
+  assert.ok(id);
+  await advance(s, (await getEpisode(db, id!))!);
+  // The fake has no room answers, so the pack call is the room's first and last; what it read is what matters.
+  const pack = f.unexpected?.find((c) => c.site === "room.pack");
+  assert.ok(pack, JSON.stringify(f.unexpected?.map((c) => c.site)));
+  assert.match(pack!.content, /A summary of those lines, not a source \(never go beyond the quoted lines\): Bethesda delayed it to early 2027\./);
+  assert.ok(pack!.content.includes(`- "${STARFIELD_LINE}"`));
+  assert.match(pack!.content, /never say why a company or a person did something unless a source says why/);
+  await db.close();
+});
+
+// ------------------------------------------------------------------ FACT_REPAIR on Shorts: Why, callback and the switch
+
+const POLISH = "the extra time will go on polish";
+const polishFail = (): FactCheck => ({
+  verdict: "fail",
+  issues: [{ quote: POLISH, problem: "The sources don't say where the time goes.", severity: "blocker" }],
+  rumour_labelling_ok: true,
+  summary: "One unsupported clause.",
+});
+const withPolish = (first = "Bethesda confirmed the move on Xbox Wire this morning") =>
+  goodScript({
+    beats: [
+      { narration: `${first}, and ${POLISH}.`, visual: { kind: "date", primary: "Early 2027", secondary: "new window" } },
+      goodScript().beats[1]!,
+    ],
+  });
+
+test("FACT_REPAIR on a Why pick: its rewrite's unsupported side clause is cut and the Short kept on a clean re-check", async () => {
+  const { db, f, s, setClock } = await setup(WHY_EVERY_DAY, { script: withPolish(), factChecks: [polishFail(), polishFail()] });
+  setClock(new Date("2026-11-03T10:30:00Z"));
+  f.whyTopics = [whyTopic("Starfield", "Why did Starfield's second expansion slip?")];
+  const id = await maybeSelectWhy(s);
+  assert.ok(id);
+  await advance(s, (await getEpisode(db, id!))!);
+  const ep = (await getEpisode(db, id!))!;
+  assert.notEqual(ep.status, "rejected", ep.last_error ?? "");
+  assert.equal(ep.script_json!.beats[0]!.narration, "Bethesda confirmed the move on Xbox Wire this morning.");
+  assert.equal(f.checkPrompts!.length, 3, "the mended Short was checked again");
+  await db.close();
+});
+
+test("FACT_REPAIR on a callback: the same mend, and the chain's own beat rules still hold", async () => {
+  const { createEpisode } = await import("../src/episodes.ts");
+  const story = {
+    id: "starfield-gta",
+    detail: "the expansion window",
+    kind: "callback",
+    angle: "Two waits, one pattern.",
+    never_say: [],
+    links: [
+      { game: "Starfield", aliases: [], year: 2023, fact: "f", outlets: ["IGN"] },
+      { game: "Grand Theft Auto VI", aliases: ["GTA 6", "GTA VI"], year: 2026, fact: "f", outlets: ["IGN"] },
+    ],
+  };
+  const script = goodScript({
+    beats: [
+      { narration: `Bethesda confirmed the Starfield move on Xbox Wire this morning, and ${POLISH}.`, visual: { kind: "date", primary: "Early 2027", secondary: "new window" } },
+      { ...goodScript().beats[1]!, narration: "GTA 6 waited longer still, and Rockstar never apologised for it." },
+    ],
+  });
+  const { db, f, s } = await setup({}, { script, factChecks: [polishFail(), polishFail()] });
+  const items = [item("Starfield expansion delayed", "IGN", "outlet", 20)];
+  const cluster = {
+    hash: "callback:starfield-gta",
+    headline: "GTA 6's expansion window goes back to Starfield in 2023",
+    items,
+    sources: ["IGN"],
+    hasOfficial: false,
+    corroborated: true,
+    rumourSignals: false,
+    newestAt: new Date().toISOString(),
+    score: 0,
+    gameHint: "Grand Theft Auto VI",
+    visualNeed: "game_footage",
+    why: { question: "Why does GTA 6's wait look like Starfield's?", angle: story.angle },
+    callback: story,
+  } as never;
+  assert.ok(await createEpisode(db, "ep_callback_1", cluster, { lane: "news", priority: 50 }));
+  await advance(s, (await getEpisode(db, "ep_callback_1"))!);
+  const ep = (await getEpisode(db, "ep_callback_1"))!;
+  assert.notEqual(ep.status, "rejected", ep.last_error ?? "");
+  assert.equal(ep.script_json!.beats[0]!.narration, "Bethesda confirmed the Starfield move on Xbox Wire this morning.");
+  // A callback keeps its plan's brief: no Why pick's reason rule, its angle to test.
+  assert.doesNotMatch(f.writerPrompts![0]!, /never say why a company or a person did something/);
+  assert.match(f.writerPrompts![0]!, /Likely answer to test against the sources: Two waits, one pattern\./);
+  await db.close();
+});
+
+test("SHORT_FACT_REPAIR=false: a Short with the same clause is dropped as before; FACT_REPAIR itself stays on", async () => {
+  const { db, s } = await setup({ shortFactRepair: false }, { script: withPolish(), factChecks: [polishFail(), polishFail()] });
+  assert.equal(s.cfg.factRepair, true);
+  await tick(s);
+  const eps = await listEpisodes(db);
+  assert.ok(eps.some((e) => e.status === "rejected"), JSON.stringify(eps.map((e) => e.status)));
+  assert.equal((await db.query(`SELECT 1 FROM events WHERE kind = 'fact_repair'`)).length, 0);
+  await db.close();
+});
+
+test("WHY_ANSWER_CHECK: the refused question counts as covered, and picked again it is refused outright", async () => {
+  const { db, f, s, setClock } = await setup({ ...WHY_EVERY_DAY, whyAnswerCheck: true });
+  setClock(new Date("2026-11-03T10:30:00Z"));
+  const q = "Why did Blizzard stop patching Diablo II?";
+  f.whyTopics = [whyTopic("Diablo II", q), whyTopic("Diablo II", q)];
+  f.whyAnswers = [{ answered: false, answer: "", evidence: [] }];
+  assert.equal(await maybeSelectWhy(s), undefined);
+  assert.ok(f.whyPrompts![1]!.includes(`- ${q}`), "listed with the questions covered");
+  const [passed] = await db.query<{ detail: { reason: string } }>(`SELECT detail FROM events WHERE kind = 'why_passed'`);
+  assert.match(passed!.detail.reason, /is the question just refused/);
+  assert.equal(f.whyAnswerPrompts!.length, 1, "no second read is paid for the same question");
+  await db.close();
 });

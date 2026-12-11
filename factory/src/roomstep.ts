@@ -75,6 +75,9 @@ export interface RoomStepInput {
   /** WIKI_LEADS: primary sources that back fan wiki leads about the story's game (src/sources/wikileads.ts). The
    * pack reads the primary's own words; the wiki itself is never a source. */
   leadPrimaries?: ArticleText[];
+  /** The lane's brief: a Why Short's question, its checked answer with the lines that give it, and the reason rule
+   * (src/editorial/why.ts whyRoomBrief). The pack, the drafts, the edits and the voice pass all read it. */
+  brief?: string;
 }
 
 /** The pack's input, with primary sources followed when SCRIPT_ROOM_LINKS is on (never on a host the factory doesn't read). */
@@ -82,6 +85,7 @@ export async function packInput(o: RoomStepInput): Promise<PackInput> {
   const base: PackInput = {
     cluster: o.cluster,
     articles: o.articles,
+    ...(o.brief ? { brief: o.brief } : {}),
     ...(o.vaultNote ? { vault: o.vaultNote } : {}),
     ...(o.storeData ? { storeData: o.storeData } : {}),
     ...(o.leadPrimaries?.length ? { primaries: o.leadPrimaries } : {}),
@@ -147,9 +151,14 @@ export async function roomRun(
           o.llm,
           pack,
           words,
-          o.mustLabelRumour
-            ? "This story is not confirmed by an official source or two independent outlets: label it as a report in the first two sentences and keep it labeled."
-            : "",
+          [
+            o.mustLabelRumour
+              ? "This story is not confirmed by an official source or two independent outlets: label it as a report in the first two sentences and keep it labeled."
+              : "",
+            o.brief ?? "",
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
           o.recent,
         ),
       editor: (drafts) => readEditor(o.llm, drafts),
@@ -160,11 +169,11 @@ export async function roomRun(
           }
         : {}),
       edit: (draft, instruction, pack) =>
-        editRoom(o.llm, { draft, problems: [instruction], pack, words }),
+        editRoom(o.llm, { draft, problems: [instruction], pack, words, ...(o.brief ? { brief: o.brief } : {}) }),
       ...(o.cfg.scriptRoomVoice !== false
         ? {
             voice: (draft: RoomText, pack: FactPack) =>
-              voiceRoom(o.llm, { draft, pack, words, recent: o.recent }),
+              voiceRoom(o.llm, { draft, pack, words, recent: o.recent, ...(o.brief ? { brief: o.brief } : {}) }),
           }
         : {}),
       accept: (before, after) =>

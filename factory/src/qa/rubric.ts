@@ -6,7 +6,7 @@
 import type { RenderPlan } from "../render/plan.ts";
 import type { Segment } from "../render/timeline.ts";
 import type { Word } from "../voice/elevenlabs.ts";
-import { MIN_SHOT, MAX_SFX, STING_FRAMES, maxShotFor } from "../render/plan.ts";
+import { MIN_SHOT, MAX_SFX, STING_FRAMES, carriesOn, maxShotFor } from "../render/plan.ts";
 
 export interface RubricMetric {
   name: string;
@@ -141,9 +141,12 @@ export function scorePlan(i: RubricInput): Rubric {
     grade: i.shelfOptional ? "green" : grade(occupancy >= 0.85, occupancy >= 0.6),
   });
 
-  // Media variety.
+  // Media variety. A clip carried on across a cut from the frame where the last shot stopped (plan.ts carriesOn: an exact
+  // moment over its sentence, or a boost playing on a clip's remainder) is one continuous picture, not a repeat.
   const keys = plan.shots.map((s) => `${s.media.type}:${s.media.index}`);
-  const unique = new Set(keys).size / Math.max(1, keys.length);
+  const carried = plan.shots.map((s, n) => carriesOn(plan.shots[n - 1], s));
+  const seen = keys.filter((_, n) => !carried[n]);
+  const unique = new Set(seen).size / Math.max(1, seen.length);
   // With little media there is nothing to vary with: variety metrics can only warn, not reject.
   const scarce = new Set(keys.filter((k) => !k.startsWith("plate"))).size < 4;
   // A code scene runs across its shots' cuts as one drawing: not a picture seen twice.
@@ -158,7 +161,7 @@ export function scorePlan(i: RubricInput): Rubric {
     ),
   });
   const counts = new Map<string, number>();
-  for (const k of keys)
+  for (const k of seen)
     if (isRepeatable(k)) counts.set(k, (counts.get(k) ?? 0) + 1);
   const maxRepeat = Math.max(0, ...counts.values());
   m.push({
@@ -174,6 +177,7 @@ export function scorePlan(i: RubricInput): Rubric {
   const adjacent = keys.filter(
     (k, n) =>
       n > 0 &&
+      !carried[n] &&
       k === keys[n - 1] &&
       isRepeatable(k) &&
       n !== loopStart &&

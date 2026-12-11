@@ -540,6 +540,26 @@ const artPenalty = (img: PlanImage) =>
 /** How many times a still may show when the alternative is the bare plate. */
 export const RESCUE_STILL_USES = 3;
 
+/**
+ * Whether a shot carries on the clip of the shot before it (pure): the same clip, on the same line, from the frame where
+ * the last shot stopped. A clip chosen for a sentence's words (an exact moment, SHORT_EXACT_SHOTS) runs over the whole
+ * sentence this way, each shot within its kind's bounds and the next shot's move reframing it, rather than one shot
+ * holding past MAX_SHOT or the moment cut off after one shot while its words are still being said.
+ */
+export function carriesOn(
+  prev: Pick<Shot, "start" | "end" | "segment" | "media"> | undefined,
+  next: Pick<Shot, "segment" | "media">,
+): boolean {
+  return (
+    !!prev &&
+    prev.media.type === "clip" &&
+    next.media.type === "clip" &&
+    prev.media.index === next.media.index &&
+    prev.segment === next.segment &&
+    (next.media.trimFrom ?? 0) === (prev.media.trimFrom ?? 0) + (prev.end - prev.start)
+  );
+}
+
 export const isFramedStill = (img: PlanImage) =>
   img.aspect > 2.1 || (img.aspect >= 0.9 && img.aspect < 1.2);
 
@@ -763,6 +783,29 @@ export function planShots(
     return { type: "clip", index: pick, trimFrom: 0 };
   };
 
+  // The clip of the shot before, chosen for a sentence still being said over this cut (every word said here is one of
+  // its words) and with a shot's worth left: it carries on from where it stopped (carriesOn), so an exact moment plays
+  // to the end of its sentence. The few words at a sentence's end are too few for clipForWords to judge on their own.
+  const carryClip = (n: number, c: { start: number; end: number; segment: number }): number | undefined => {
+    const prev = shots.at(-1);
+    if (!footageFirst || !prev || prev.media.type !== "clip" || prev.segment !== c.segment) return undefined;
+    const i = prev.media.index;
+    const want = new Set(wordsOf(clips[i]?.forWords ?? ""));
+    if (!want.size || clipLeft(i) < MIN_SHOT) return undefined;
+    if (clipPos[i] !== (prev.media.trimFrom ?? 0) + (prev.end - prev.start)) return undefined;
+    // Only when it fits the cut as takeFootage would cut it; else the line's other footage is tried as before.
+    const len = c.end - c.start;
+    const left = clipLeft(i);
+    const next = cuts[n + 1];
+    const fits =
+      left >= len - FREEZE_TOLERANCE ||
+      len - left >= MIN_SHOT ||
+      (!!next && next.segment === c.segment && next.end - (c.start + left) <= MAX_SHOT);
+    if (!fits) return undefined;
+    const said = saidIn(input.words, c);
+    return said.size && [...said].every((w) => want.has(w)) ? i : undefined;
+  };
+
   // Footage first: the clip for this shot, the shot stretched to show all of it (within the line and the kind's longest
   // shot) or, when the clip is shorter, cut at its end. Own moment, then an untagged one, then what is left of a moment
   // whose line has passed. Never another line's moment still to come, and in a ranking never another game's.
@@ -796,7 +839,7 @@ export function planShots(
       );
     });
     // A clip chosen for the very words over this shot goes first; one chosen for another sentence of the line waits.
-    const worded = own.length ? clipForWords(clips, own, input.words, c) : undefined;
+    const worded = carryClip(n, c) ?? (own.length ? clipForWords(clips, own, input.words, c) : undefined);
     const ownNow = worded === undefined ? own.filter((i) => !wordsElsewhere(clips[i]!, input.words, c)) : [];
     const pick = worded !== undefined
       ? worded
@@ -901,7 +944,7 @@ export function planShots(
     // A picture the editor chose for these very words comes first, whatever else this line would do.
     const wordClip =
       footageFirst && !c.then && !isOpening
-        ? clipForWords(clips, clipOrder.filter((i) => clipLeft(i) >= MIN_SHOT), input.words, c)
+        ? (carryClip(n, c) ?? clipForWords(clips, clipOrder.filter((i) => clipLeft(i) >= MIN_SHOT), input.words, c))
         : undefined;
     const chosen = c.then || isOpening || isClosing || wordClip !== undefined ? undefined : pictureForWords(images, input.words, c, stillUses, last);
     if (chosen !== undefined) {
@@ -1000,9 +1043,15 @@ export function planShots(
     }
     if (media?.type === "image" && isFramedStill(images[media.index]!))
       framed = true;
+    // A clip chosen for these very words carries on from where its last shot stopped: its moment plays over its whole
+    // sentence (before, a 9 s exact clip showed for one shot and the rest of its line cut to other footage).
+    const continuing =
+      media?.type === "clip" &&
+      !!clips[media.index]?.forWords &&
+      carriesOn(shots.at(-1), { segment: c.segment, media });
     if (
       !media ||
-      (same(last, media) && !isClosing && !isOpening && !firstTakeShot)
+      (same(last, media) && !continuing && !isClosing && !isOpening && !firstTakeShot)
     ) {
       // Avoid the same asset twice in a row; fall back to another still, then the brand plate.
       const alt =

@@ -5,6 +5,7 @@
 //   - Faster visual cadence and moving footage under the verdict hold viewers.
 
 import type { PlanClip, PlanImage, RenderPlan, Shot } from "./plan.ts";
+import { FREEZE_TOLERANCE, MIN_SHOT } from "./plan.ts";
 import type { Segment } from "./timeline.ts";
 
 /** A ranking Short (its entries' lines carry rank cards) and its number one's line: the last beat (pure). */
@@ -74,6 +75,21 @@ export function stillFitsShot(
   if (owner !== undefined) return image.beatIndex === owner;
   if (rankingOf(segments).ranking) return image.beatIndex === undefined;
   return image.beatIndex === undefined || (seg.kind === "beat" && image.beatIndex === beatsBefore(segments, segment));
+}
+
+/**
+ * How many frames of a shot `dur` frames long a clip with `available` frames left may take, so that neither the clip's
+ * part nor the picture's rest is a sliver under MIN_SHOT (pure): the whole shot when the clip runs to within
+ * FREEZE_TOLERANCE of its end (it holds its last frame that long, the planner's own rule), else a lead of at least
+ * MIN_SHOT that leaves at least MIN_SHOT to the picture, else nothing. These passes run after the planner, so a cut they
+ * make is never checked again: 1-11 Dec 2026 they left 30-44 frame shots in most Shorts (shots_out_of_bounds on 30 of 31
+ * plans on 3 Dec, ep_20261211_de061d33 among them) and every rebuild planned the same slivers.
+ */
+export function clipShare(dur: number, available: number): number | undefined {
+  if (dur <= 0 || available <= 0) return undefined;
+  if (available + FREEZE_TOLERANCE >= dur) return dur;
+  const take = Math.min(available, dur - MIN_SHOT);
+  return take >= MIN_SHOT ? take : undefined;
 }
 
 /** Hard cap on a static still shot under retention boost (2.5 s at 30 fps). */
@@ -247,10 +263,10 @@ export function applyRetentionBoost(
     // Case 1: Static take shot longer than 3.0s — keep a sharp 2.5-3.0s opening hit,
     // then hand off to moving footage (or a contrasting still) to eliminate the 1.8x exit cliff.
     if (isStill && seg?.kind === "take" && dur > RETENTION_TAKE_MAX_FRAMES) {
-      const clip = pickClipRemainder(30, shot.segment);
-      if (clip) {
-        const takeFrames = Math.min(dur, clip.available);
-        clipUsedFrames[clip.index] = clip.trimFrom + takeFrames;
+      const clip = pickClipRemainder(1, shot.segment);
+      const takeFrames = clip ? clipShare(dur, clip.available) : undefined;
+      if (clip && takeFrames !== undefined) {
+        clipUsedFrames[clip.index] = clip.trimFrom + Math.min(takeFrames, clip.available);
         outShots.push({
           ...shot,
           end: shot.start + takeFrames,
@@ -270,8 +286,9 @@ export function applyRetentionBoost(
       const altImg = images.findIndex(
         (img, idx) => idx !== shot.media.index && stillFitsShot(img, segments, shot.segment),
       );
-      if (altImg >= 0 && dur >= RETENTION_TAKE_MAX_FRAMES + 30) {
-        const splitAt = shot.start + RETENTION_TAKE_MAX_FRAMES;
+      // The first still holds up to RETENTION_TAKE_MAX_FRAMES and the second at least MIN_SHOT.
+      if (altImg >= 0 && dur >= 2 * MIN_SHOT) {
+        const splitAt = shot.start + Math.min(RETENTION_TAKE_MAX_FRAMES, dur - MIN_SHOT);
         outShots.push({ ...shot, end: splitAt });
         outShots.push({
           ...shot,
@@ -286,10 +303,10 @@ export function applyRetentionBoost(
     // Case 2: Any static still longer than RETENTION_STILL_MAX_FRAMES — replace with an unused clip remainder if available.
     // The old version's picture on the words about the old version (shot.then) stays: footage would be the new one.
     if (isStill && !shot.then && dur > RETENTION_STILL_MAX_FRAMES) {
-      const clip = pickClipRemainder(Math.min(dur, 45), shot.segment);
-      if (clip) {
-        const takeFrames = Math.min(dur, clip.available);
-        clipUsedFrames[clip.index] = clip.trimFrom + takeFrames;
+      const clip = pickClipRemainder(1, shot.segment);
+      const takeFrames = clip ? clipShare(dur, clip.available) : undefined;
+      if (clip && takeFrames !== undefined) {
+        clipUsedFrames[clip.index] = clip.trimFrom + Math.min(takeFrames, clip.available);
         outShots.push({
           ...shot,
           end: shot.start + takeFrames,

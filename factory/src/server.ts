@@ -212,6 +212,7 @@ import { currentStories } from "./bigstories.ts";
 import { readLaunches as sceneLaunches } from "./discovery/launches.ts";
 import { readCalendar as sceneCalendar } from "./calendar.ts";
 import { alert, postDiscord } from "./approval/discord.ts";
+import { claimNoShortCheck, noShortAlert } from "./noshortalert.ts";
 import { sendDueNotices } from "./notices.ts";
 import { maybeReload } from "./reload.ts";
 import { primeTimeNow } from "./experiments.ts";
@@ -2487,26 +2488,12 @@ async function runLongTick(
   }
 }
 
-/** Once a day, shout if nothing went out in the last 26 hours. */
-async function deadMansSwitch(db: Db, cfg: Config): Promise<void> {
-  const [row] = await db.query<{ n: string }>(
-    `SELECT count(*) AS n FROM episodes WHERE status = 'published' AND updated_at > now() - interval '26 hours'`,
-  );
-  if (Number(row?.n ?? 0) === 0) {
-    const [last] = await db.query<{
-      status: string;
-      last_error: string | null;
-    }>(
-      `SELECT status, last_error FROM episodes ORDER BY created_at DESC LIMIT 1`,
-    );
-    await alert(
-      cfg.discordWebhookUrl,
-      "No Short published in the last 26 hours",
-      last
-        ? `Latest episode is "${last.status}". ${last.last_error ?? ""}`
-        : "No episodes yet.",
-    );
-  }
+/** Once a day after the publish window, shout if no Short went out in the last 26 hours (src/noshortalert.ts). */
+async function deadMansSwitch(db: Db, cfg: Config, now: Date): Promise<void> {
+  // Claimed before the alert is built: a failed post costs that day's alert (logged), never a repeat per restart.
+  if (!(await claimNoShortCheck(db, cfg.publishWindowEndUtc, now))) return;
+  const note = await noShortAlert(db, now);
+  if (note) await alert(cfg.discordWebhookUrl, note.title, note.detail);
 }
 
 async function main(): Promise<void> {
@@ -3646,16 +3633,11 @@ async function main(): Promise<void> {
       log("error", "alert digest failed", { error: errorMessage(err) }),
     );
   }, 5 * 60_000);
-  let lastDmsDay = "";
+  // The day it ran is kept in the database: a restart in the hour does not say it again (7 Dec 2026: four in 38 minutes).
   setInterval(() => {
-    const now = new Date();
-    const day = now.toISOString().slice(0, 10);
-    if (now.getUTCHours() === cfg.publishWindowEndUtc && day !== lastDmsDay) {
-      lastDmsDay = day;
-      void deadMansSwitch(db, cfg).catch((err) =>
-        log("error", "dead man's switch failed", { error: errorMessage(err) }),
-      );
-    }
+    void deadMansSwitch(db, cfg, new Date()).catch((err) =>
+      log("error", "dead man's switch failed", { error: errorMessage(err) }),
+    );
   }, 5 * 60_000);
 }
 

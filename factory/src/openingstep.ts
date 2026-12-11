@@ -84,7 +84,8 @@ export function openerProblem(l: OpeningLook | undefined, officialFootage = fals
 const OWN = /^Pulse's own gameplay capture/;
 import { comparedGames, namesGame } from "./assets/linevisuals.ts";
 const CUTSCENE = /^Cutscenes for "/;
-const PLAYTHROUGH = /^Gameplay "/;
+// A playthrough: licensed gameplay, or a longplay from the Internet Archive (src/assets/archivelongplay.ts).
+const PLAYTHROUGH = /^(Gameplay|Longplay) "/;
 const NOT_FOOTAGE = /^Portrait of |shown on (?:the )?hardware|not footage/i;
 
 const norm = (s: string) =>

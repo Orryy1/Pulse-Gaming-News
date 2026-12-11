@@ -884,6 +884,7 @@ import {
   type RunSpare,
   type RunFile,
   type RunWhy,
+  PLANNED_RUN_REASON,
 } from "./shortrun.ts";
 import {
   everyLongDue,
@@ -940,6 +941,16 @@ import { applyPlannedChapters, factsPath, plannedFactsText, plannedTitle } from 
 import { isRetrospective, readRetroPlan, retroDue, retroIndexProblems } from "./retrospective.ts";
 import { editionOf } from "./assets/junk.ts";
 import { movingShare } from "./qa/movingshare.ts";
+import {
+  DEFAULT_ENTRY_SECONDS,
+  probeSupply,
+  projectFootage,
+  projectionLines,
+  type Projection,
+  type SupplyDeps,
+  type SupplyEntry,
+} from "./assets/footagecheck.ts";
+import { ARCHIVE_BEFORE_YEAR } from "./assets/archivelongplay.ts";
 import { fillWithFootage, momentAtFrame, thinChapters } from "./render/movingfill.ts";
 import { otherGames } from "./assets/fill.ts";
 import { LOCALVIDEO_PROVENANCE } from "./assets/localvideo.ts";
@@ -1219,6 +1230,27 @@ export interface Services {
   ): Promise<Array<VisualAsset & { credit: string }>>;
   /** The outside calls of the footage-first gather (src/assets/footagedeps.ts); absent in tests, which skips it. */
   footageFirstDeps?(): import("./assets/footagefirst.ts").FootageFirstDeps;
+  /**
+   * ARCHIVE_LONGPLAYS: moments of a game from its longplay on archive.org (src/assets/gameplay.ts archiveClips), matched
+   * to the lines or harvested; absent in tests and where it is off.
+   */
+  archiveClips?(o: {
+    game: string;
+    franchise: string;
+    year?: number;
+    platforms?: string;
+    episodeDir: string;
+    targets: FootageTarget[];
+    maxClips: number;
+    round?: number;
+    harvest?: import("./assets/clipscore.ts").Harvest;
+    /** The longest the call may take (src/assets/gameplay.ts ARCHIVE_CALL_MS when absent). */
+    budgetMs?: number;
+    /** Aborted when the caller stops waiting: the call's ffmpeg cuts are killed and it returns nothing. */
+    signal?: AbortSignal;
+  }): Promise<Array<VisualAsset & { credit: string }>>;
+  /** LONG_FOOTAGE_PRECHECK: the footage lookups, with a strict Steam lookup (src/assets/footageprobes.ts); absent in tests. */
+  footageProbes?(): import("./assets/footageprobes.ts").FootageProbes;
   /** Moments from the owner's own recordings of this game (none when there are none). */
   ownClips(
     game: string,
@@ -4664,6 +4696,9 @@ export async function maybeSelectDocumentary(
   if (!plannedDoc && !everyTopic) {
     const waiting = await longUnfinished(db, now);
     if (waiting) return quiet("a written long video is not finished yet", { waiting });
+    // LONG_FOOTAGE_PRECHECK: a slot that has lost FOOTAGE_DROPS_PER_SLOT topics to footage is left empty.
+    if (footageDrops(cfg) && (await footageSlotSpent(s, due)))
+      return quiet("this slot has lost its topics to footage", { slot: due.toISOString() });
   }
   const covered = (
     await db.query<{ franchise: string }>(
@@ -4673,6 +4708,16 @@ export async function maybeSelectDocumentary(
   )
     .map((r) => r.franchise)
     .filter(Boolean);
+  // LONG_FOOTAGE_PRECHECK: a documentary dropped for want of footage stays off the pick for LONG_FOOTAGE_SKIP_DAYS,
+  // the writer's lists and the breakout picker's alike.
+  const footageSkipped: string[] = [];
+  if (footageDrops(cfg) && cfg.longFootageSkipDays > 0)
+    for (const r of await db.query<{ theme: string | null }>(
+      `SELECT detail->>'theme' AS theme FROM events WHERE kind = 'long_footage_skipped' AND detail->>'documentary' = 'true' AND created_at > $1::timestamptz - make_interval(days => ${Math.round(cfg.longFootageSkipDays)})`,
+      [now],
+    ))
+      if (r.theme && !footageSkipped.includes(r.theme)) footageSkipped.push(r.theme);
+  for (const t of footageSkipped) if (!covered.includes(t)) covered.push(t);
   const inTheNews = (
     await db.query<{ headline: string }>(
       `SELECT story_json->>'headline' AS headline FROM episodes WHERE lane IN ('news','news_breaking') AND created_at > $1::timestamptz - interval '14 days' ORDER BY created_at DESC LIMIT 40`,
@@ -4703,7 +4748,7 @@ export async function maybeSelectDocumentary(
   const breakout = plannedDoc || everyTopic || whyDied
     ? undefined
     : s.cfg.docBreakoutPicker
-    ? await pickBreakoutDoc(s).catch((err) => {
+    ? await pickBreakoutDoc(s, { skipped: footageSkipped }).catch((err) => {
         log("warn", "breakout documentary picker failed", {
           error: errorMessage(err),
         });
@@ -4720,12 +4765,15 @@ export async function maybeSelectDocumentary(
         : undefined;
     return stories ?? selectDocTopic(s.llm, covered, inTheNews, undefined, undefined, demand);
   };
-  const topic =
+  let topic =
     plannedDoc?.topic ??
     everyTopic ??
     whyDied?.topic ??
     breakout?.topic ??
     (await pickDocTopic());
+  // LONG_FOOTAGE_PRECHECK: a documentary is measured once, on its written chapters before the voice. A pick-time guess
+  // (nine chapters of the game, Steam and local copies only) was tried and dropped on 11 Dec 2026: it would have
+  // refused the Final Fantasy XIV documentary, which went out fine (see DOC_PRECHECK_CHAPTERS).
   if (!topic) {
     log("info", "no documentary topic this month");
     return undefined;
@@ -4762,7 +4810,9 @@ export async function maybeSelectDocumentary(
     });
   await db.query(
     `UPDATE episodes SET script_json = NULL, factcheck_json = $2 WHERE id = $1`,
-    [id, JSON.stringify({ doc: true, topic })],
+    // fixed_slot: a film planned for this slot (a run's, an every-game, a retrospective, a guide, a recap) is made
+    // whatever the precheck says, because the slot would only pick it again (footageDropAllowed).
+    [id, JSON.stringify({ doc: true, topic, ...(plannedDoc || everyTopic ? { fixed_slot: true } : {}) })],
   );
   await logEvent(db, id, "selected", {
     headline: topic.title_idea,
@@ -5975,7 +6025,7 @@ async function stepScriptDocumentaryBody(
   ck.clear();
   await transition(s.db, ep.id, "selected", "scripted", {
     script_json: script,
-    factcheck_json: {
+    factcheck_json: docScriptedFactcheck(ep.factcheck_json, {
       doc: true,
       topic,
       words,
@@ -5983,8 +6033,16 @@ async function stepScriptDocumentaryBody(
       warnings,
       ...(longChecks.long_contract ? { long_contract: longChecks.long_contract } : {}),
       ...(longChecks.long_argues ? { long_argues: longChecks.long_argues } : {}),
-    },
+    }),
   });
+}
+
+/**
+ * A written documentary's factcheck: the step's own fields, and a film planned for its slot stays marked (fixed_slot),
+ * because the precheck before the voice reads it (footageDropAllowed) and the column is written whole (pure).
+ */
+export function docScriptedFactcheck<T extends Record<string, unknown>>(before: unknown, fields: T): T & { fixed_slot?: true } {
+  return (before as { fixed_slot?: boolean } | null)?.fixed_slot ? { ...fields, fixed_slot: true } : fields;
 }
 
 /** A planned entry's own sources as source text under "[Outlet] title" headers (sourceCredit reads those); a page that won't open is left out and named. */
@@ -6329,6 +6387,10 @@ export async function maybeSelectLongform(
     });
     if (id) return id;
   }
+  // LONG_FOOTAGE_PRECHECK: a slot that has lost FOOTAGE_DROPS_PER_SLOT rankings to footage gets no more (a versus or a
+  // guide above, never measured, may still take it).
+  if (footageDrops(cfg) && (await footageSlotSpent(s, due)))
+    return quiet("this slot has lost its topics to footage", { slot: due.toISOString() });
   const covered = (
     await db.query<{ headline: string }>(
       `SELECT story_json->>'headline' AS headline FROM episodes WHERE lane IN ('evergreen','longform') AND status NOT IN ('failed','rejected') AND created_at > $1::timestamptz - interval '180 days' AND factcheck_json->'gta_guide' IS NULL`,
@@ -6358,6 +6420,15 @@ export async function maybeSelectLongform(
   )
     .map((r) => r.theme ?? "")
     .filter(Boolean);
+  // LONG_FOOTAGE_PRECHECK: a topic dropped for want of footage stays off the list longer (LONG_FOOTAGE_SKIP_DAYS):
+  // the footage it lacked rarely appears in two days.
+  if (footageDrops(cfg) && cfg.longFootageSkipDays > 0)
+    for (const r of await db.query<{ theme: string | null }>(
+      // A documentary's theme is its franchise ("Final Fantasy"), which must not take a ranking of that series off.
+      `SELECT detail->>'theme' AS theme FROM events WHERE kind = 'long_footage_skipped' AND detail->>'documentary' IS DISTINCT FROM 'true' AND created_at > $1::timestamptz - make_interval(days => ${Math.round(cfg.longFootageSkipDays)})`,
+      [now],
+    ))
+      if (r.theme && !failedThemes.includes(r.theme)) failedThemes.push(r.theme);
   if (failedThemes.length) log("info", "long ranking: recently failed topics left out", { themes: failedThemes });
   const shortlist = dropFailedThemes(
     [
@@ -8795,10 +8866,43 @@ async function stepScriptLongform(s: Services, ep: Episode): Promise<void> {
   let facts: Array<{ title: string; facts: SteamFacts }> = [];
   let feedback: string[] = [];
   let draft: import("./editorial/longform.ts").LongformScript | undefined;
+  // LONG_FOOTAGE_PRECHECK: once per video, when the plan first names its games, before any entry is written.
+  // Only when it may drop (LONG_FOOTAGE_PRECHECK=true): in log mode the check before the voice records the projection.
+  let footageChecked = !footageDrops(s.cfg);
   // The plan names the games; their Steam facts are looked up once and every entry is written with them.
   const lookup = async (
-    entries: Array<{ game_title: string; steam_search_term: string }>,
+    entries: Array<{ game_title: string; steam_search_term: string; year?: number; platforms?: string }>,
   ) => {
+    if (!footageChecked) {
+      footageChecked = true;
+      const p = await longFootageProjection(
+        s,
+        entries.map((e) => ({
+          game_title: e.game_title,
+          steam_search_term: e.steam_search_term,
+          year: e.year,
+          platforms: e.platforms,
+        })),
+      ).catch((err) => {
+        // A check that cannot run never stops a video: the render's own gates still stand.
+        log("warn", "long footage precheck failed to run", { id: ep.id, error: errorMessage(err) });
+        return undefined;
+      });
+      if (p) {
+        await logEvent(s.db, ep.id, "long_footage_check", {
+          stage: "plan",
+          pass: p.pass,
+          inconclusive: p.inconclusive,
+          share: p.share,
+          bare: p.bare,
+          reasons: p.reasons,
+          entries: projectionLines(p),
+        });
+        // A lookup that failed (an outage) leaves it unknown: the video goes on, measured again before its voice.
+        if (p.inconclusive) log("warn", "long footage precheck inconclusive: a lookup failed, so the video goes on", { id: ep.id, unknown: p.unknown });
+        else if (!p.pass) throw new FootageShortfall(p);
+      }
+    }
     if (facts.length) return facts;
     for (const entry of entries) {
       try {
@@ -8829,14 +8933,20 @@ async function stepScriptLongform(s: Services, ep: Episode): Promise<void> {
     contract: s.cfg.longOpeningContract,
   });
   for (let attempt = 0; attempt < 2; attempt++) {
-    draft = await writeLongform(s.llm, topic, lookup, feedback, lessons, {
-      punchyHook: s.cfg.longPunchyHook,
-      soundBeats: s.cfg.docSoundBeats,
-      rules,
-      argues: s.cfg.longArgues,
-      contract: s.cfg.longOpeningContract,
-      discipline: s.cfg.longFactDiscipline,
-    });
+    try {
+      draft = await writeLongform(s.llm, topic, lookup, feedback, lessons, {
+        punchyHook: s.cfg.longPunchyHook,
+        soundBeats: s.cfg.docSoundBeats,
+        rules,
+        argues: s.cfg.longArgues,
+        contract: s.cfg.longOpeningContract,
+        discipline: s.cfg.longFactDiscipline,
+      });
+    } catch (err) {
+      // LONG_FOOTAGE_PRECHECK: the plan's games cannot be pictured; nothing more is written, the slot goes on.
+      if (err instanceof FootageShortfall) return dropForFootage(s, ep, "selected", err.projection, topic.theme, "after its plan");
+      throw err;
+    }
     // LONG_FACT_DISCIPLINE (src/editorial/longfacts.ts): the checks that need no model, before the fact-check reads it.
     let preFeedback: string[] = [];
     if (s.cfg.longFactDiscipline) {
@@ -10892,6 +11002,85 @@ async function stepVoice(s: Services, ep: Episode): Promise<void> {
     await transition(s.db, ep.id, "scripted", "voiced");
     return;
   }
+  // LONG_FOOTAGE_PRECHECK: a long video is measured again on its written entries before it waits for the narrator
+  // (three long videos died on the empty slate after hours of narration, 10-11 Dec 2026). Once it passes, never again.
+  // A check that cannot run (a query, a lookup, a note) never stops the video (final review, 11 Dec); a drop it decided
+  // is made outside, so a failed drop is not mistaken for a check that could not run.
+  let footageDrop: NonNullable<Awaited<ReturnType<typeof longFootageProjection>>> | undefined;
+  try {
+    if (
+      ep.lane === "longform" &&
+      s.cfg.longFootagePrecheck &&
+      ep.script_json &&
+      footagePrecheckApplies(ep.script_json) &&
+      !ep.assets_json?.images &&
+      // Narration already made (takes from a try that failed, its voice file, a voice event) is never thrown away.
+      !(await hasNarration(s, ep.id))
+    ) {
+      // Measured once: a pass, a planned film already noted, a log-mode answer (in log mode), or an inconclusive answer in
+      // the last 6 hours (a retry does not ask Steam again) is not measured again.
+      const logOnly = !footageDrops(s.cfg);
+      const [measured] = await s.db.query<{ n: number }>(
+        `SELECT 1 AS n FROM events WHERE episode_id = $1 AND kind = 'long_footage_check' AND detail->>'stage' = 'voice' AND (detail->>'pass' = 'true' OR detail->>'kept' = 'true' OR (detail->>'logged' = 'true' AND $3::boolean) OR (detail->>'inconclusive' = 'true' AND created_at > $2::timestamptz - interval '${FOOTAGE_INCONCLUSIVE_HOURS} hours')) LIMIT 1`,
+        [ep.id, s.now(), logOnly],
+      );
+      if (!measured) {
+        const p = await longFootageProjection(s, scriptSupplyEntries(ep.script_json), {
+          archive: ep.script_json.evergreen_format !== "documentary",
+        }).catch((err) => {
+          log("warn", "long footage precheck failed to run", { id: ep.id, error: errorMessage(err) });
+          return undefined;
+        });
+        if (p) {
+          // What the check would decide: a planned film is never dropped (footageDropAllowed), it is noted once and goes on.
+          const wouldDrop = !p.pass && !p.inconclusive && footageDropAllowed(ep.factcheck_json);
+          const kept = !logOnly && !p.pass && !p.inconclusive && !wouldDrop;
+          await logEvent(s.db, ep.id, "long_footage_check", {
+            stage: "voice",
+            mode: logOnly ? "log" : "drop",
+            pass: p.pass,
+            inconclusive: p.inconclusive,
+            would_drop: wouldDrop,
+            // Log mode: recorded once, compared later with the render's real shares (slate_share, moving_share).
+            ...(logOnly && !p.inconclusive ? { logged: true } : {}),
+            ...(kept ? { kept: true } : {}),
+            share: p.share,
+            bare: p.bare,
+            reasons: p.reasons,
+            entries: projectionLines(p),
+          });
+          if (p.inconclusive)
+            log("warn", "long footage precheck inconclusive: a lookup failed, so the video goes on", { id: ep.id, unknown: p.unknown });
+          else if (logOnly)
+            log("info", "long footage precheck (log only): projection recorded, the video goes on", {
+              id: ep.id,
+              share: p.share,
+              bare: p.bare,
+              would_drop: wouldDrop,
+            });
+          else if (kept) {
+            log("warn", "long footage precheck: a planned film is short of footage, made anyway", {
+              id: ep.id,
+              share: p.share,
+              bare: p.bare,
+              entries: projectionLines(p),
+            });
+            await s
+              .notify({
+                level: "info",
+                content: `Planned long video short of footage, made anyway: "${ep.story_json?.headline ?? ep.script_json.game_title}". ${p.reasons.join("; ")}. Per game: ${projectionLines(p).slice(0, 14).join("; ")}. Its slot would only pick it again, so it is not dropped. Setting: LONG_FOOTAGE_PRECHECK.`,
+              })
+              .catch(() => undefined);
+          } else if (!p.pass) footageDrop = p;
+        }
+      }
+    }
+  } catch (err) {
+    footageDrop = undefined;
+    log("warn", "long footage precheck could not run: the video goes on", { id: ep.id, error: errorMessage(err) });
+  }
+  if (footageDrop)
+    return dropForFootage(s, ep, "scripted", footageDrop, ep.story_json?.gameHint || ep.script_json?.game_title || "", "before the voice");
   const dir = episodeDir(s.cfg, ep.id);
   await fs.mkdir(dir, { recursive: true });
   // The pictures before the credit: a Short that cannot be pictured is refused before anything is voiced.
@@ -12158,6 +12347,7 @@ export async function gatherMedia(
             images,
             clips,
               gatherBudget,
+              archiveEntriesLeft(sorted, beatIndex),
             ),
             undefined,
           );
@@ -13019,6 +13209,8 @@ export async function gatherLongEntryMedia(
   clips: NonNullable<EpisodeAssets["clips"]>,
   /** The gather's time budget: past it the slow fetches (own recordings, licensed gameplay) are skipped. */
   budget?: GatherBudget,
+  /** Old-game entries still to gather, this one included (archiveEntriesLeft): the archive.org call takes its share of the time left. */
+  entriesLeft = 1,
 ): Promise<void> {
   const edir = path.join(dir, `entry_${beatIndex}`);
   const rel = (f: string) => path.join(`entry_${beatIndex}`, f);
@@ -13230,6 +13422,66 @@ export async function gatherLongEntryMedia(
         startSeconds: c.startSeconds,
         audio: c.audio,
       });
+    // ARCHIVE_LONGPLAYS (src/assets/archivelongplay.ts): an entry still short of its footage takes moments from the
+    // game's longplay on archive.org, the original release's own play and no YouTube request: its open lines matched
+    // first, then the rest of the chapter's harvest cut end to end. Old and Nintendo games have nothing on Steam. Asked
+    // before licensed YouTube gameplay, so YouTube's scarce pulls go only to entries the longplay could not fill.
+    const own = clips.filter((c) => c.beatIndex === beatIndex && !c.stock);
+    const ownSeconds = own.reduce((n, c) => n + (c.durationSeconds ?? 0), 0);
+    const wantSeconds = harvest?.seconds ?? Math.round(sentences.join(" ").split(/\s+/).filter(Boolean).length / LONG_WORDS_PER_SECOND);
+    // The call's share of the gather's time (final review, 11 Dec: 20 minutes a call let two or three old games spend the
+    // whole GATHER_MAX_MINUTES); past it the gather moves on, the call's cuts are killed and nothing it finds is kept.
+    const callMs = archiveGatherCallMs(budget && budget.maxMinutes > 0 ? budget.remainingMs() : undefined, entriesLeft);
+    if (s.archiveClips && targets.length && !budget?.over() && ownSeconds < wantSeconds * 0.8 && callMs >= ARCHIVE_GATHER_MIN_MS) {
+      const covered = new Set(own.map((c) => c.moment).filter((m): m is number => m !== undefined));
+      const open = targets.filter((t) => !covered.has(Number(t.key.match(/#m(\d+)$/)?.[1])));
+      const stop = new AbortController();
+      const timer = setTimeout(() => stop.abort(), callMs);
+      const stopped = new Promise<Array<VisualAsset & { credit: string }>>((resolve) =>
+        stop.signal.addEventListener("abort", () => resolve([]), { once: true }),
+      );
+      const call = s
+        .archiveClips({
+          game: entry.game_title,
+          franchise: script.game_title || entry.game_title,
+          year: entry.year,
+          platforms: entry.platforms,
+          episodeDir: edir,
+          targets: open,
+          maxClips: Math.max(1, open.length),
+          harvest: { seconds: Math.round(wantSeconds - ownSeconds), clipSeconds: s.cfg.longHarvestClipSeconds },
+          budgetMs: callMs,
+          signal: stop.signal,
+        })
+        .catch((err) => {
+          log("warn", "archive.org longplay footage failed", { game: entry.game_title, error: errorMessage(err) });
+          return [] as Array<VisualAsset & { credit: string }>;
+        })
+        .finally(() => clearTimeout(timer));
+      // The gather waits no longer than the call's time: a call still matching is left to finish on its own (it returns
+      // nothing once stopped and removes what it cut for this chapter).
+      const found = await Promise.race([call, stopped]);
+      // Stopped, or the gather stopped waiting for this entry: what came back late is not added.
+      const late = stop.signal.aborted || !!budget?.over();
+      if (late && found.length) log("info", "archive.org longplay footage came back after its time", { game: entry.game_title, clips: found.length });
+      for (const c of late ? [] : found)
+        clips.push({
+          file: rel(c.file),
+          sourceUrl: c.sourceUrl,
+          provenance: c.provenance,
+          durationSeconds: Math.min(c.durationSeconds ?? 4, longClipMax(s.cfg)),
+          beatIndex,
+          moment: c.moment,
+          role: undefined,
+          motion: c.motion,
+          luma: c.luma,
+          label: c.label,
+          reason: c.reason,
+          startSeconds: c.startSeconds,
+          credit: c.credit,
+          audio: c.audio,
+        });
+    }
     // Licensed gameplay for every sentence (real missions and moments, credited), on top of any trailer moment:
     // a sentence then plays as footage, not a still.
     // Two different moments per sentence: footage for the whole line, not one clip and then a still.
@@ -14017,7 +14269,10 @@ export async function moreChapterFootage(
   seconds: number,
   round: number,
   existing: NonNullable<EpisodeAssets["clips"]>,
+  /** What is left of the moving-share gate's window: the archive.org longplay is asked only with enough of it left. */
+  budgetMs?: number,
 ): Promise<NonNullable<EpisodeAssets["clips"]>> {
+  const started = Date.now();
   const entry = [...(script.entries ?? [])].sort((a, b) => b.rank - a.rank)[beatIndex];
   if (!entry || !s.cfg.footage || seconds <= 0) return [];
   const edir = path.join(dir, `entry_${beatIndex}`);
@@ -14076,29 +14331,78 @@ export async function moreChapterFootage(
   for (const c of ours)
     if (!kept.includes(c) && !inUse.has(path.normalize(rel(c.file))))
       await fs.rm(path.join(edir, c.file), { force: true }).catch(() => undefined);
+  // ARCHIVE_LONGPLAYS: what the trailers could not give comes from the game's longplay on archive.org, harvested end to
+  // end from windows this round has not cut before (no YouTube request).
+  const trailerSeconds = kept.reduce((n, c) => n + (c.durationSeconds ?? 0), 0);
+  const archiveBudget = budgetMs === undefined ? undefined : budgetMs - (Date.now() - started);
+  const archived =
+    s.archiveClips && seconds - trailerSeconds >= 5 && (archiveBudget === undefined || archiveBudget >= ARCHIVE_MIN_BUDGET_MS)
+      ? await s
+          .archiveClips({
+            game: entry.game_title,
+            franchise,
+            year: entry.year,
+            platforms: entry.platforms,
+            episodeDir: edir,
+            targets: [],
+            maxClips: 40,
+            round,
+            ...(archiveBudget !== undefined ? { budgetMs: Math.min(archiveBudget, ARCHIVE_GATE_CALL_MS) } : {}),
+            harvest: {
+              seconds: Math.round(seconds - trailerSeconds),
+              clipSeconds: s.cfg.longHarvestClipSeconds,
+              only: true,
+              round,
+              avoid: harvest.avoid,
+            },
+          })
+          .catch((err) => {
+            log("warn", "moving share gate: archive.org longplay failed", { game: entry.game_title, error: errorMessage(err) });
+            return [] as Array<VisualAsset & { credit: string }>;
+          })
+      : [];
   log("info", "moving share gate: more footage", {
     game: entry.game_title,
     entry: beatIndex,
     round,
     asked: seconds,
-    clips: kept.length,
-    seconds: Math.round(kept.reduce((n, c) => n + (c.durationSeconds ?? 0), 0)),
+    clips: kept.length + archived.length,
+    seconds: Math.round(trailerSeconds + archived.reduce((n, c) => n + (c.durationSeconds ?? 0), 0)),
     source: eapp ? "steam" : "stores",
+    ...(archived.length ? { archive: archived.length } : {}),
   });
-  return kept.map((c) => ({
-    file: rel(c.file),
-    sourceUrl: c.sourceUrl,
-    provenance: c.provenance,
-    durationSeconds: Math.min(c.durationSeconds ?? 4, longClipMax(s.cfg)),
-    beatIndex,
-    moment: undefined,
-    role: undefined,
-    motion: c.motion,
-    luma: c.luma,
-    label: c.label,
-    reason: c.reason,
-    startSeconds: c.startSeconds,
-  }));
+  return [
+    ...kept.map((c) => ({
+      file: rel(c.file),
+      sourceUrl: c.sourceUrl,
+      provenance: c.provenance,
+      durationSeconds: Math.min(c.durationSeconds ?? 4, longClipMax(s.cfg)),
+      beatIndex,
+      moment: undefined,
+      role: undefined,
+      motion: c.motion,
+      luma: c.luma,
+      label: c.label,
+      reason: c.reason,
+      startSeconds: c.startSeconds,
+    })),
+    ...archived.map((c) => ({
+      file: rel(c.file),
+      sourceUrl: c.sourceUrl,
+      provenance: c.provenance,
+      durationSeconds: Math.min(c.durationSeconds ?? 4, longClipMax(s.cfg)),
+      beatIndex,
+      moment: undefined,
+      role: undefined,
+      motion: c.motion,
+      luma: c.luma,
+      label: c.label,
+      reason: c.reason,
+      startSeconds: c.startSeconds,
+      credit: c.credit,
+      audio: c.audio,
+    })),
+  ];
 }
 
 /**
@@ -14211,6 +14515,283 @@ export async function steamAppForEntry(
     return undefined;
   }
   return app;
+}
+
+/** ARCHIVE_LONGPLAYS: each archive.org longplay a video's clips come from, its item page to its uploader (pure). */
+export function longplayCredits(clips: ReadonlyArray<{ provenance?: string }>): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const c of clips) {
+    const m = String(c.provenance ?? "").match(
+      /^Longplay "[^"]*" by (.+?) on the Internet Archive \((https:\/\/archive\.org\/details\/[^/#)\s]+)/,
+    );
+    if (m && !out.has(m[2]!)) out.set(m[2]!, m[1]!);
+  }
+  return out;
+}
+
+/**
+ * The pick-time guess at a single-game documentary that was tried and dropped (11 Dec 2026): this many chapters of this
+ * many seconds, from Steam and local copies only. Kept for src/tools/footagecheck-proof.ts, which reports it beside the
+ * before-voice measure; the factory measures documentaries on their written chapters only.
+ */
+export const DOC_PRECHECK_CHAPTERS = 9;
+export const DOC_PRECHECK_CHAPTER_SECONDS = 180;
+/** LONG_FOOTAGE_PRECHECK: an inconclusive before-voice answer (a lookup failed) is kept this long, so a retry does not ask again. */
+export const FOOTAGE_INCONCLUSIVE_HOURS = 6;
+/** The moving-share gate asks archive.org for a chapter only with this much of its window left. */
+export const ARCHIVE_MIN_BUDGET_MS = 3 * 60_000;
+/** The moving-share gate's archive.org call never takes longer than this, whatever is left of its window. */
+export const ARCHIVE_GATE_CALL_MS = 6 * 60_000;
+/** The most one archive.org call in the gather before the render may take (final review, 11 Dec 2026). */
+export const ARCHIVE_GATHER_CALL_MS = 5 * 60_000;
+/** Less than this and the call could not search and cut even one window (src/assets/gameplay.ts archiveWindowSeconds): not made. */
+export const ARCHIVE_GATHER_MIN_MS = 150_000;
+
+/** Entries from `beatIndex` on that may ask archive.org (an old game's), at least 1 (pure): the gather's time is shared among them. */
+export function archiveEntriesLeft(entries: Array<{ year?: number }>, beatIndex: number): number {
+  return Math.max(1, entries.slice(beatIndex).filter((e) => !!e.year && e.year < ARCHIVE_BEFORE_YEAR).length);
+}
+
+/**
+ * One gather archive.org call's time (pure): ARCHIVE_GATHER_CALL_MS, or the entry's share of the gather's time left
+ * when that is less, so the old games early in a ranking cannot spend the later entries' time.
+ */
+export function archiveGatherCallMs(remainingMs: number | undefined, entriesLeft: number): number {
+  if (remainingMs === undefined) return ARCHIVE_GATHER_CALL_MS;
+  return Math.max(0, Math.min(ARCHIVE_GATHER_CALL_MS, Math.floor(remainingMs / Math.max(1, entriesLeft))));
+}
+
+/** LONG_FOOTAGE_PRECHECK: thrown from a long ranking's plan when its games cannot be pictured with moving footage. */
+export class FootageShortfall extends Error {
+  constructor(readonly projection: Projection) {
+    super(`not enough footage: ${projection.reasons.join("; ")}`);
+  }
+}
+
+/**
+ * LONG_FOOTAGE_PRECHECK (src/assets/footagecheck.ts): the moving share these entries can reach with the footage there is
+ * now, no YouTube request made. Steam through the gather's own page check (a remaster's page is refused here as there),
+ * trailers capped by the publisher's allowance as a ranking's gather caps them.
+ */
+export async function longFootageProjection(
+  s: Pick<Services, "findGame" | "footageProbes"> & { cfg: Config },
+  entries: SupplyEntry[],
+  /** A documentary's chapter gather takes no longplays (only its moving-gate rounds might), so none are counted. */
+  o: { archive?: boolean } = {},
+): Promise<Projection> {
+  const { findGame, archive, ...probes } = s.footageProbes?.() ?? {};
+  const deps: SupplyDeps = {
+    steam: async (e) => {
+      // The strict lookup when there is one: a Steam refusal is "not known", never "no page".
+      const app = await steamAppForEntry({ ...s, findGame: findGame ?? s.findGame }, {
+        game_title: e.game_title,
+        steam_search_term: e.steam_search_term ?? "",
+        year: e.year,
+      });
+      if (!app) return undefined;
+      const b = footageBudgetSeconds(app);
+      return {
+        movies: ((app.details?.movies ?? []) as unknown[]).length,
+        capSeconds: Math.max(b, Math.min(45, b * 2.25)),
+      };
+    },
+    defaultCapSeconds: defaultFootageSeconds(),
+    ...probes,
+    ...(archive && o.archive !== false ? { archive } : {}),
+  };
+  return projectFootage(await probeSupply(entries, deps), {
+    min: s.cfg.longFootagePrecheckMin,
+    bareMax: s.cfg.longFootageBareMax,
+    archiveWindows: s.cfg.archiveLongplayWindows,
+    archiveWindowSeconds: s.cfg.archiveLongplayWindowSeconds,
+  });
+}
+
+/**
+ * A written long script's entries for the precheck, each with its narrated seconds: a ranking's entry is one beat; a
+ * documentary's chapter is its beats from its "chapter" card to the next.
+ */
+export function scriptSupplyEntries(script: Script): SupplyEntry[] {
+  const words = (t?: string) => (t ?? "").split(/\s+/).filter(Boolean).length;
+  const perEntry: number[] = [];
+  if (script.evergreen_format === "documentary") {
+    for (const b of script.beats) {
+      if (b.visual?.kind === "chapter" || !perEntry.length) perEntry.push(0);
+      perEntry[perEntry.length - 1]! += words(b.narration);
+    }
+  } else for (const b of script.beats) perEntry.push(words(b.narration));
+  // A documentary's chapters of one game share its footage: the first chapter's year stands for all of them, so a
+  // writer's differing years never split the game into two pools.
+  const docYear = new Map<string, number | undefined>();
+  return [...(script.entries ?? [])]
+    .sort((a, b) => b.rank - a.rank)
+    .map((e, i) => {
+      const words = perEntry[i] ?? 0;
+      if (script.evergreen_format === "documentary" && !docYear.has(e.game_title)) docYear.set(e.game_title, e.year);
+      return {
+        game_title: e.game_title,
+        year: script.evergreen_format === "documentary" ? docYear.get(e.game_title) : e.year,
+        platforms: e.platforms,
+        steam_search_term: e.steam_search_term,
+        seconds: words ? words / LONG_WORDS_PER_SECOND : DEFAULT_ENTRY_SECONDS,
+      };
+    });
+}
+
+/** Which long videos the precheck reads: rankings and documentaries of games (not guides, recaps or news). */
+export function footagePrecheckApplies(script: Pick<Script, "entries" | "evergreen_format" | "gta_guide">): boolean {
+  return (
+    !!script.entries?.length &&
+    !script.gta_guide &&
+    (script.evergreen_format === "ranking" || script.evergreen_format === "documentary") &&
+    !script.entries.some((e) => e.from_episode)
+  );
+}
+
+/**
+ * Narration already made for an episode: voice takes kept between tries, its voice.mp3 or a "voice" event. A video with
+ * any is never dropped for footage (the narrator's hours are spent).
+ */
+async function hasNarration(s: Pick<Services, "cfg" | "db">, id: string): Promise<boolean> {
+  const dir = episodeDir(s.cfg, id);
+  if (((await fs.readdir(path.join(dir, "takes")).catch(() => [] as string[])).length ?? 0) > 0) return true;
+  if (await fs.stat(path.join(dir, "voice.mp3")).then(() => true, () => false)) return true;
+  const [voiced] = await s.db.query<{ n: number }>(
+    `SELECT 1 AS n FROM events WHERE episode_id = $1 AND kind = 'voice' LIMIT 1`,
+    [id],
+  );
+  return !!voiced;
+}
+
+/**
+ * Whether a long video may be dropped for footage: only one the picker chose (a ranking, a picked documentary), which
+ * the next pick replaces with another topic. A film planned for its slot (a run's documentary, an every-game film, a
+ * retrospective, a guide, a recap, an explainer, a GTA guide) would only be picked and written again (review, 11 Dec
+ * 2026), so it is never dropped: the precheck logs and notes it, and it goes on.
+ */
+export function footageDropAllowed(fc: unknown): boolean {
+  const f = (fc ?? {}) as {
+    doc?: boolean;
+    fixed_slot?: boolean;
+    recap?: boolean;
+    explained?: boolean;
+    gta_guide?: unknown;
+    topic?: Record<string, unknown> & { theme?: unknown };
+  };
+  if (!f.topic || f.fixed_slot || f.recap || f.explained || f.gta_guide) return false;
+  if (f.doc)
+    return (
+      // A run's documentary carries its reason even where the mark was lost (src/shortrun.ts docRunDue).
+      f.topic.reason !== PLANNED_RUN_REASON &&
+      !["format", "planned", "roster", "recap", "guide", "retro"].some((k) => f.topic![k] !== undefined && f.topic![k] !== null)
+    );
+  return typeof f.topic.theme === "string";
+}
+
+/** LONG_FOOTAGE_PRECHECK=true: drops, skip lists and the slot cap act; "log" only measures and records. */
+export function footageDrops(cfg: Pick<Config, "longFootagePrecheck" | "longFootagePrecheckMode">): boolean {
+  return cfg.longFootagePrecheck && cfg.longFootagePrecheckMode === "drop";
+}
+
+/** The episode's last footage projection (long_footage_check), for the render's own shares to be compared with. */
+async function lastProjection(
+  db: Services["db"],
+  id: string,
+): Promise<{ stage: string; share: number; bare: number; would_drop?: boolean; pass: boolean } | undefined> {
+  const [row] = await db
+    .query<{ detail: { stage: string; share: number; bare: number; would_drop?: boolean; pass: boolean } }>(
+      `SELECT detail FROM events WHERE episode_id = $1 AND kind = 'long_footage_check' ORDER BY id DESC LIMIT 1`,
+      [id],
+    )
+    .catch(() => []);
+  if (!row) return undefined;
+  const d = row.detail;
+  return { stage: d.stage, share: d.share, bare: d.bare, pass: d.pass, ...(d.would_drop !== undefined ? { would_drop: d.would_drop } : {}) };
+}
+
+/** LONG_FOOTAGE_PRECHECK: footage drops one slot may take before it is left empty (review, 11 Dec 2026). */
+export const FOOTAGE_DROPS_PER_SLOT = 3;
+
+/**
+ * True when a slot has lost FOOTAGE_DROPS_PER_SLOT topics to footage: no more picks or plans for it. The first time,
+ * one "long_footage_slot_left" event and one log line say so.
+ */
+export async function footageSlotSpent(s: Pick<Services, "db" | "notify">, due: Date): Promise<boolean> {
+  const at = due.toISOString();
+  const [row] = await s.db.query<{ n: string | number }>(
+    `SELECT count(*) AS n FROM events WHERE kind = 'long_footage_skipped' AND detail->>'slot_at' = $1`,
+    [at],
+  );
+  const drops = Number(row?.n ?? 0);
+  if (drops < FOOTAGE_DROPS_PER_SLOT) return false;
+  const [left] = await s.db.query<{ n: number }>(
+    `SELECT 1 AS n FROM events WHERE kind = 'long_footage_slot_left' AND detail->>'slot_at' = $1 LIMIT 1`,
+    [at],
+  );
+  if (!left) {
+    log("warn", "long slot left empty: its topics were dropped for footage", { slot: at, drops });
+    await logEvent(s.db, null, "long_footage_slot_left", { slot_at: at, drops }).catch(() => undefined);
+    await s
+      .notify({
+        level: "info",
+        content: `The long slot at ${at} is left empty: ${drops} topics in a row were dropped for want of footage, so no more are picked for it. Setting: LONG_FOOTAGE_PRECHECK.`,
+      })
+      .catch(() => undefined);
+  }
+  return true;
+}
+
+/** An episode's slot as the drop events record it (ISO), or undefined. */
+function slotIso(ep: Episode): string | undefined {
+  if (!ep.slot_at) return undefined;
+  const d = new Date(ep.slot_at);
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+}
+
+/**
+ * A long video the precheck refused: rejected where it stands (its slot released for the next topic), said in the
+ * log ("long topic skipped: not enough footage", with the per-entry counts), the event the long pick reads to leave
+ * the topic out for LONG_FOOTAGE_SKIP_DAYS, and one note to the owner.
+ */
+async function dropForFootage(
+  s: Services,
+  ep: Episode,
+  from: "selected" | "scripted",
+  p: Projection,
+  theme: string,
+  stage: string,
+): Promise<void> {
+  const entries = projectionLines(p);
+  log("info", "long topic skipped: not enough footage", {
+    id: ep.id,
+    theme,
+    stage,
+    share: p.share,
+    bare: p.bare,
+    entries,
+  });
+  const slot = slotIso(ep);
+  await logEvent(s.db, ep.id, "long_footage_skipped", {
+    theme,
+    stage,
+    // The slot it was made for: FOOTAGE_DROPS_PER_SLOT drops there and the slot is left empty (footageSlotSpent).
+    ...(slot ? { slot_at: slot } : {}),
+    // A documentary's theme is its franchise, which the documentary pick leaves out for LONG_FOOTAGE_SKIP_DAYS.
+    ...(ep.script_json?.evergreen_format === "documentary" ? { documentary: true } : {}),
+    share: p.share,
+    bare: p.bare,
+    reasons: p.reasons,
+    entries: p.entries,
+  });
+  await transition(s.db, ep.id, from, "rejected", {
+    last_error: `not enough footage ${stage}: ${p.reasons.join("; ")}`,
+  });
+  await s
+    .notify({
+      level: "info",
+      content: `Long video dropped ${stage}, no narrator time spent: "${ep.story_json?.headline ?? theme}". ${p.reasons.join("; ")}. Per game: ${entries.slice(0, 14).join("; ")}. The slot goes to the next topic (up to ${FOOTAGE_DROPS_PER_SLOT} drops a slot), and this one stays off the list for ${s.cfg.longFootageSkipDays} days. Setting: LONG_FOOTAGE_PRECHECK.`,
+    })
+    .catch(() => undefined);
 }
 
 /** EXPLAINERS: a beat's or the take's explainer, as a segment field (none: nothing added, so old scripts render as before). */
@@ -15165,7 +15746,8 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
         const have = clips.filter((x) => x.beatIndex === c.entry && !x.stock).reduce((n, x) => n + (x.durationSeconds ?? 0), 0);
         const want = Math.round(c.seconds * (s.cfg.longHarvestFactor || 1.3) - have);
         if (want < 5) continue;
-        const more = await moreChapterFootage(s, script, c.entry, dir, want, round, assets.clips ?? []).catch((err) => {
+        const left = MOVING_GATE_MINUTES * 60_000 - (Date.now() - gateStart);
+        const more = await moreChapterFootage(s, script, c.entry, dir, want, round, assets.clips ?? [], left).catch((err) => {
           log("warn", "moving share gate: gather failed", { episode: ep.id, entry: c.entry, error: errorMessage(err) });
           return [] as NonNullable<EpisodeAssets["clips"]>;
         });
@@ -15473,10 +16055,13 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
       quiet: assets.quietMoments,
       clips: assets.clips,
     });
+    const projected = await lastProjection(s.db, ep.id);
     await logEvent(s.db, ep.id, "slate_share", {
       share: Math.round(slate.share * 1000) / 1000,
       plate: Math.round(slate.plateShare * 1000) / 1000,
       footage: Math.round(slate.footageShare * 1000) / 1000,
+      // LONG_FOOTAGE_PRECHECK: the episode's last projection beside the real share, to be compared later.
+      ...(projected ? { projection: projected } : {}),
     });
     if (slate.share > s.cfg.planSlateMax) {
       const line = `${Math.round(slate.share * 100)}% of the video would sit on the empty slate (the most allowed is ${Math.round(s.cfg.planSlateMax * 100)}%)`;
@@ -15492,8 +16077,11 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
   if (freshPlan) {
     // The plan's own clip list (its shots index it; assets.clips may hold clips the render leaves out).
     const ms = movingShare({ shots: plan.shots, fps: plan.fps, words, clips });
+    const projected = await lastProjection(s.db, ep.id);
     await logEvent(s.db, ep.id, "moving_share", {
       ...ms,
+      // LONG_FOOTAGE_PRECHECK: the episode's last projection beside the real moving share, to be compared later.
+      ...(projected ? { projection: projected } : {}),
       // What the planner did: LONG_MOVING_FIRST, or a ranking under LONG_MIN_MOVING_SHARE.
       movingFirst:
         s.cfg.longMovingFirst ||
@@ -19425,6 +20013,8 @@ export function footageCredits(
   }
   for (const [channel, url] of cc)
     lines.push(`Gameplay: ${channel}, licensed CC BY (${url}).`);
+  // ARCHIVE_LONGPLAYS: each longplay's uploader and its page on the Internet Archive.
+  for (const [url, who] of longplayCredits(clips)) lines.push(`Gameplay: longplay by ${who}, Internet Archive (${url}).`);
   // Stock and archive footage, one line per library (src/assets/stock.ts).
   lines.push(...stockCreditLines(clips));
   if (

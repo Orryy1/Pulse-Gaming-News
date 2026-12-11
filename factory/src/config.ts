@@ -140,6 +140,15 @@ function bool(name: string, fallback: boolean): boolean {
   return ["1", "true", "yes", "on"].includes(raw.toLowerCase());
 }
 
+/** LONG_FOOTAGE_PRECHECK: "log" (or unset) logs, a true value drops, a false value is off (pure). */
+export function precheckMode(raw: string | undefined): "drop" | "log" | "off" {
+  const v = (raw ?? "").trim().toLowerCase();
+  if (v === "" || v === "log") return "log";
+  if (["1", "true", "yes", "on", "drop"].includes(v)) return "drop";
+  if (["0", "false", "no", "off"].includes(v)) return "off";
+  return "log";
+}
+
 /** The writers the friend pass runs for (src/editorial/friendpass.ts). */
 export type FriendPassFormat = "shorts" | "documentary";
 export const FRIEND_PASS_FORMATS: FriendPassFormat[] = ["shorts", "documentary"];
@@ -1971,6 +1980,48 @@ export interface Config {
   longMovingMin: number;
   longMovingRounds: number;
   /**
+   * LONG_FOOTAGE_PRECHECK (11 Dec 2026, src/assets/footagecheck.ts): a long ranking's games are checked for moving
+   * footage that can be had now without a YouTube request (Steam and store trailers, whole local copies, the owner's
+   * recordings, archive.org longplays) as soon as its plan names them, and every long video is checked again before
+   * it waits for the narrator; a topic projected under LONG_MOVING_MIN, or with more than LONG_FOOTAGE_BARE_MAX of its
+   * entries bare, is dropped there (slot released, "long topic skipped: not enough footage") and left off the long
+   * pick for LONG_FOOTAGE_SKIP_DAYS. True when LONG_FOOTAGE_PRECHECK is "true" or "log" (see longFootagePrecheckMode).
+   */
+  longFootagePrecheck: boolean;
+  /**
+   * LONG_FOOTAGE_PRECHECK: "drop" (true: a video short of footage is dropped before the voice, the skip lists and the
+   * per-slot cap act), "log" (the default: measured once before the voice and recorded with would_drop, never dropped,
+   * no note, no skip list) or "off" (false). Log by default since 11 Dec 2026: the projection could not yet tell the
+   * videos that failed from the ones that went out (FFXIV published at 5.8%, Cyberpunk failed at 32%).
+   */
+  longFootagePrecheckMode: "drop" | "log" | "off";
+  longFootageBareMax: number;
+  longFootageSkipDays: number;
+  /**
+   * ARCHIVE_LONGPLAYS (11 Dec 2026, src/assets/archivelongplay.ts): a long video's game chapters take moving footage
+   * from the game's longplay on archive.org (World of Longplays and the like), matched strictly to the game and its
+   * original platform, cut over HTTP and cached (ARCHIVE_LONGPLAY_DIR; the Mac's external drive beside the YouTube
+   * library when writable, at most ARCHIVE_LONGPLAY_MAX_GB), through the same clip checks as licensed gameplay.
+   * ARCHIVE_LONGPLAY_WINDOWS windows of ARCHIVE_LONGPLAY_WINDOW_SECONDS per chapter. Default on.
+   */
+  archiveLongplays: boolean;
+  archiveLongplayDir: string;
+  archiveLongplayMaxGb: number;
+  archiveLongplayWindows: number;
+  archiveLongplayWindowSeconds: number;
+  /**
+   * ARCHIVE_LONGPLAY_LICENSED_ONLY: only longplays whose uploader gave a public domain, CC0, CC BY or CC BY-SA licence
+   * (default false: most World of Longplays items state none; the clips are muted and credited to their uploader).
+   * Kept false on purpose: the owner's standing rule is to dial footage back only once a claim actually appears.
+   */
+  archiveLongplayLicensedOnly: boolean;
+  /**
+   * LONG_FOOTAGE_PRECHECK_MIN: the projected moving share a long video must reach to be written and voiced (0-1,
+   * default 0.5). Apart from the render's LONG_MOVING_MIN on purpose (review, 11 Dec 2026): the precheck only stops the
+   * videos that would die on the empty slate, while the render's moving gate stays as strict as it is set.
+   */
+  longFootagePrecheckMin: number;
+  /**
    * STEAM_EDITIONS: a ranking entry may take a later Steam edition of the same game (a Legendary, Deluxe or "(2010)
    * Edition", a remaster or a collection that contains it) where the year rule used to refuse any page more than a
    * year off: Mass Effect 1, 2, 3 and Andromeda all lost their Steam trailers and screenshots to it. Remakes and
@@ -3091,6 +3142,20 @@ export function loadConfig(): Config {
     longMovingFill: bool("LONG_MOVING_FILL", true),
     longMovingMin: Math.min(0.95, Math.max(0, Number(str("LONG_MOVING_MIN", "0.6")) || 0)),
     longMovingRounds: Math.min(4, Math.max(0, int("LONG_MOVING_ROUNDS", 2))),
+    longFootagePrecheck: precheckMode(process.env.LONG_FOOTAGE_PRECHECK) !== "off",
+    longFootagePrecheckMode: precheckMode(process.env.LONG_FOOTAGE_PRECHECK),
+    longFootageBareMax: Math.min(1, Math.max(0, Number(str("LONG_FOOTAGE_BARE_MAX", "0.25")) || 0)),
+    longFootageSkipDays: Math.min(90, Math.max(0, int("LONG_FOOTAGE_SKIP_DAYS", 14))),
+    archiveLongplays: bool("ARCHIVE_LONGPLAYS", true),
+    archiveLongplayDir: str("ARCHIVE_LONGPLAY_DIR", ""),
+    archiveLongplayMaxGb: Math.max(1, int("ARCHIVE_LONGPLAY_MAX_GB", 20)),
+    archiveLongplayWindows: Math.min(12, Math.max(1, int("ARCHIVE_LONGPLAY_WINDOWS", 4))),
+    archiveLongplayWindowSeconds: Math.min(600, Math.max(30, int("ARCHIVE_LONGPLAY_WINDOW_SECONDS", 150))),
+    archiveLongplayLicensedOnly: bool("ARCHIVE_LONGPLAY_LICENSED_ONLY", false),
+    longFootagePrecheckMin: (() => {
+      const v = Number(str("LONG_FOOTAGE_PRECHECK_MIN", "0.5"));
+      return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.5;
+    })(),
     steamEditions: bool("STEAM_EDITIONS", true),
     longTopupSteam: bool("LONG_TOPUP_STEAM", false),
     steamLookupRetry: str("STEAM_LOOKUP_RETRY", "")

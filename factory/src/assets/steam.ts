@@ -238,6 +238,8 @@ export interface SteamLookupOptions {
   fetch?: typeof fetchWithTimeout;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  /** A refused or failed lookup throws instead of answering "no page" (LONG_FOOTAGE_PRECHECK must tell them apart). */
+  strict?: boolean;
 }
 
 /** After a lookup that stayed refused through every wait, later ones ask once for this long. */
@@ -297,7 +299,10 @@ export async function findSteamApp(
     `https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(term)}&cc=us&l=english`,
     o,
   );
-  if (!search.ok) return undefined;
+  if (!search.ok) {
+    if (o.strict) throw new Error(`Steam search answered HTTP ${search.status}`);
+    return undefined;
+  }
   const asked = nameWords(term).join(" ");
   const unlisted = o.retrySeconds?.length
     ? UNLISTED.find(([name]) => nameWords(name).join(" ") === asked)
@@ -312,6 +317,7 @@ export async function findSteamApp(
     `https://store.steampowered.com/api/appdetails?appids=${found.id}&cc=us&l=english`,
     o,
   );
+  if (!res.ok && o.strict) throw new Error(`Steam app details answered HTTP ${res.status}`);
   const details = res.ok
     ? (((await res.json()) as Record<string, any>)[String(found.id)]?.data ??
       {})

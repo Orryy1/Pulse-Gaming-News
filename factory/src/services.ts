@@ -105,7 +105,10 @@ import { siteFor } from "./assets/publishersite.ts";
 import { ffmpegFinish, storeTrailerSource, type StoreId } from "./assets/storetrailers.ts";
 import { appleVisionReady, readBoxes } from "./assets/applevision.ts";
 import { findIgdbGame, fetchIgdbArt, fetchIgdbCharacter, findIgdbSeries } from "./assets/igdb.ts";
-import { gameplayClips, judgeGameplay } from "./assets/gameplay.ts";
+import { archiveClips, gameplayClips, judgeGameplay } from "./assets/gameplay.ts";
+import { archiveCacheCapBytes, archiveDir, footageProbes } from "./assets/footageprobes.ts";
+import { pruneArchiveCache } from "./assets/archivelongplay.ts";
+import { intermediateVideoArgs as archiveEncodeArgs } from "./lib/videoenc.ts";
 import { footageFirstDeps } from "./assets/footagedeps.ts";
 import { macFootageDeps } from "./assets/footagemac.ts";
 import { macOrLocal, macSettings, macTranscribeWords } from "./macworker.ts";
@@ -642,6 +645,26 @@ export function createServices(db: Db, cfg: Config): Services {
         },
       });
     },
+    // ARCHIVE_LONGPLAYS (src/assets/archivelongplay.ts): a game's longplay on archive.org, no YouTube request.
+    archiveClips: async (o) => {
+      if (!cfg.archiveLongplays || !cfg.footage) return [];
+      const cacheDir = archiveDir(cfg);
+      try {
+        return await archiveClips({
+          ...o,
+          llm: cfg.clipRanking === "llm" ? llm : undefined,
+          archive: { cacheDir, licensedOnly: cfg.archiveLongplayLicensedOnly },
+          windows: cfg.archiveLongplayWindows,
+          windowSeconds: cfg.archiveLongplayWindowSeconds,
+          encode: archiveEncodeArgs({ crf: 20, preset: "veryfast" }),
+          textCheck: cfg.shortClipTextCheck,
+        });
+      } finally {
+        await pruneArchiveCache(cacheDir, archiveCacheCapBytes(cfg, cacheDir)).catch(() => 0);
+      }
+    },
+    // LONG_FOOTAGE_PRECHECK (src/assets/footagecheck.ts): what footage can be had now, no YouTube request.
+    footageProbes: () => footageProbes(cfg),
     judgeFootage: async (game, year, title, scope) => {
       if (cfg.clipRanking !== "llm") return true;
       const keep = await judgeGameplay(

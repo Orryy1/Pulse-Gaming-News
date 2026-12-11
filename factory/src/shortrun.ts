@@ -180,6 +180,9 @@ export function whyRunEntry(
   );
 }
 
+/** The reason a run's planned documentary carries (the footage precheck reads it: src/pipeline.ts footageDropAllowed). */
+export const PLANNED_RUN_REASON = "Planned in the launch run";
+
 /** The planned documentary whose making window is open and whose slot nothing has taken: its slot and its topic. */
 export function docRunDue(
   run: RunEntry[],
@@ -208,7 +211,7 @@ export function docRunDue(
         story_index: -1,
         title_idea: e.title,
         angle: e.angle,
-        reason: "Planned in the launch run",
+        reason: PLANNED_RUN_REASON,
         franchise: e.franchise,
         wiki: e.wiki,
         ...(e.format && (e.format !== "claims" || argues !== "off") ? { format: e.format } : {}),

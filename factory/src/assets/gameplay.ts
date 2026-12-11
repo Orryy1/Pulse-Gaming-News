@@ -31,6 +31,8 @@ import { normTitle } from "./igdb.ts";
 import { junkTitleReason, notOutYet } from "./junk.ts";
 import { fetchWithTimeout, errorMessage, log } from "../lib/util.ts";
 import { intermediateVideoArgs } from "../lib/videoenc.ts";
+import { archiveCredit, findLongplays, itemUrl, longplayWindow, windowFile, windowStarts, type ArchiveOptions } from "./archivelongplay.ts";
+import type { Harvest } from "./clipscore.ts";
 
 // Every child (yt-dlp, ffmpeg) runs under the download cap and is killed on overrun (src/lib/child.ts).
 const run = runCapped;
@@ -41,10 +43,13 @@ export interface GameplaySource {
   title: string;
   channelTitle: string;
   url: string;
-  kind: "cc" | "official";
+  /** "archive": a longplay window on the Internet Archive (src/assets/archivelongplay.ts); channelTitle is its uploader. */
+  kind: "cc" | "official" | "archive";
   durationSeconds: number;
   /** The video's own chapter list from its description ("12:34 Phnom Penh"), when it has one. */
   chapters?: Array<{ at: number; title: string }>;
+  /** An archive item's licence address, when its uploader gave one. */
+  licence?: string;
 }
 
 const NOT_GAMEPLAY =
@@ -841,6 +846,7 @@ export async function trimToJumpFree(
 export function gameplayCredit(
   src: Pick<GameplaySource, "channelTitle" | "kind">,
 ): string {
+  if (src.kind === "archive") return archiveCredit(src.channelTitle);
   return src.kind === "cc"
     ? `GAMEPLAY: ${src.channelTitle.toUpperCase().slice(0, 40)} / CC BY`
     : `GAMEPLAY: ${src.channelTitle.toUpperCase().slice(0, 40)}`;
@@ -991,6 +997,190 @@ type GameplayClipOpts = {
   scope?: "campaign";
 };
 
+/** One window of a longplay: which of the item's files, where in it, how long. */
+export interface LongplayWindow {
+  file: string;
+  from: number;
+  seconds: number;
+}
+
+/**
+ * Where a longplay's windows fall (pure): `n` windows of `seconds` spread over the whole playthrough, its files taken
+ * end to end as one timeline (a playthrough split into parts), each window inside one file.
+ */
+export function longplayWindows(
+  files: Array<{ name: string; seconds: number }>,
+  n: number,
+  seconds: number,
+  round = 0,
+): LongplayWindow[] {
+  const total = files.reduce((t, f) => t + f.seconds, 0);
+  const out: LongplayWindow[] = [];
+  for (const at of windowStarts(total, n, seconds, round)) {
+    let start = 0;
+    for (const f of files) {
+      if (at < start + f.seconds) {
+        const from = Math.max(0, Math.min(at - start, f.seconds - seconds));
+        if (f.seconds >= seconds + 2) out.push({ file: f.name, from: Math.floor(from), seconds });
+        break;
+      }
+      start += f.seconds;
+    }
+  }
+  return out;
+}
+
+export interface ArchiveClipOpts {
+  llm?: Llm;
+  game: string;
+  franchise: string;
+  year?: number;
+  /** The writer's platforms for the entry ("Game Boy Advance"): a longplay on one of them is taken first. */
+  platforms?: string;
+  episodeDir: string;
+  targets: FootageTarget[];
+  maxClips: number;
+  archive: ArchiveOptions;
+  ffmpeg?: string;
+  /** Windows cut from the playthrough and how long each is. */
+  windows?: number;
+  windowSeconds?: number;
+  /** A later round of the moving-share gate: other windows, other file names. */
+  round?: number;
+  harvest?: Harvest;
+  encode?: string[];
+  /** Read each harvested clip with the local OCR, as the trailers' harvest is (SHORT_CLIP_TEXT_CHECK). */
+  textCheck?: boolean;
+  /** The longest the whole call may take (default ARCHIVE_CALL_MS); its search and cuts get ARCHIVE_CUT_SHARE of it. */
+  budgetMs?: number;
+  /** The caller has given up (its time is spent): a running cut's ffmpeg is killed and no other is begun. */
+  signal?: AbortSignal;
+}
+
+/**
+ * One archiveClips call's time when the caller gives none: the gather before the render (review, 11 Dec 2026: one call
+ * took 19 minutes on the PC). The render's moving-share gate passes a tighter budget of its own (src/pipeline.ts
+ * moreChapterFootage, ARCHIVE_GATE_CALL_MS).
+ */
+export const ARCHIVE_CALL_MS = 20 * 60_000;
+/** The share of the call's time its search and cuts may use; the rest is for matching and screening what was cut. */
+export const ARCHIVE_CUT_SHARE = 0.6;
+
+/**
+ * The timeout for cutting a window of `seconds` with `leftMs` of the call's cutting time left, or undefined when it could
+ * not finish: a cut is given at least twice its own length in wall time (it streams over HTTP and encodes), never
+ * started on less (pure).
+ */
+export function archiveCutTimeout(leftMs: number, seconds: number): number | undefined {
+  const needs = Math.max(60_000, seconds * 2000);
+  return leftMs >= needs ? leftMs : undefined;
+}
+
+/**
+ * The longest window a call of `budgetMs` cuts (pure): a quarter of its cutting time in seconds, so two cuts fit (each
+ * needs twice its length, archiveCutTimeout), 30 to 150 seconds. The gate's 6 minutes cut 54-second windows, not 150
+ * (final review, 11 Dec: 216 s of cutting time could never start a 150 s window, which needs 300 s); a 2-minute call
+ * still cuts one 30-second window.
+ */
+export function archiveWindowSeconds(budgetMs: number): number {
+  return Math.max(30, Math.min(150, Math.floor((budgetMs * ARCHIVE_CUT_SHARE) / 4000)));
+}
+
+/**
+ * ARCHIVE_LONGPLAYS: moments of a game from its longplay on the Internet Archive (src/assets/archivelongplay.ts),
+ * through the same matching and checks as licensed gameplay (clipsFrom): windows spread through the playthrough are
+ * cut over HTTP into the cache, copied into the chapter's work folder, matched to the lines (or harvested), screened
+ * for facecams, gore and burned-in text, trimmed clear of edits and credited to the uploader on archive.org.
+ */
+export async function archiveClips(
+  o: ArchiveClipOpts,
+): Promise<Array<VisualAsset & { credit: string }>> {
+  if ((!o.targets.length && !o.harvest?.only) || o.maxClips <= 0) return [];
+  if (notOutYet(o.year, undefined, o.game)) return [];
+  // The call's clock starts before the search: its answers count against the cutting time too.
+  const budget = o.budgetMs ?? ARCHIVE_CALL_MS;
+  const cutsEnd = Date.now() + budget * ARCHIVE_CUT_SHARE;
+  const plays = await findLongplays(o.game, o.year, o.platforms, o.archive, 2);
+  const lp = plays[0];
+  if (!lp) {
+    log("info", "no archive.org longplay of this game", { game: o.game, year: o.year });
+    return [];
+  }
+  if (o.signal?.aborted) return [];
+  // Full-length windows already in the cache are used on a call with time to match them (5 minutes or more); otherwise
+  // the windows fit the call's time.
+  const full = longplayWindows(lp.files, o.windows ?? 4, o.windowSeconds ?? 150, o.round ?? 0);
+  const allCached = (
+    await Promise.all(
+      full.map((w) =>
+        fs.stat(windowFile(o.archive.cacheDir, lp.identifier, w.file, w.from, w.seconds)).then((st) => st.size > 0, () => false),
+      ),
+    )
+  ).every(Boolean);
+  const windows =
+    full.length && allCached && budget >= 5 * 60_000
+      ? full
+      : longplayWindows(lp.files, o.windows ?? 4, Math.min(o.windowSeconds ?? 150, archiveWindowSeconds(budget)), o.round ?? 0);
+  const sources: GameplaySource[] = windows.map((w) => ({
+    videoId: `${lp.identifier}:${w.file}:${w.from}`,
+    title: lp.title,
+    channelTitle: lp.creator,
+    url: `${itemUrl(lp.identifier)}/${encodeURIComponent(w.file)}#t=${w.from}s`,
+    kind: "archive",
+    durationSeconds: w.seconds,
+    ...(lp.licence ? { licence: lp.licence } : {}),
+  }));
+  const byUrl = new Map(sources.map((s, k) => [s.url, windows[k]!]));
+  const ffmpeg = o.ffmpeg ?? FFMPEG;
+  const fetchSlice = async (src: GameplaySource, dest: string): Promise<number> => {
+    const w = byUrl.get(src.url)!;
+    // A window already in the cache is always used; no cut is begun that could not finish in the call's time.
+    const cached = await fs
+      .stat(windowFile(o.archive.cacheDir, lp.identifier, w.file, w.from, w.seconds))
+      .then((st) => st.size > 0, () => false);
+    const timeout = cached ? undefined : archiveCutTimeout(cutsEnd - Date.now(), w.seconds);
+    if ((!cached && timeout === undefined) || o.signal?.aborted) throw new Error("the archive.org call's time is spent");
+    const kept = await longplayWindow(ffmpeg, o.archive.cacheDir, lp.identifier, w.file, w.from, w.seconds, o.encode, undefined, timeout, o.signal);
+    await fs.mkdir(path.dirname(dest), { recursive: true });
+    await fs.copyFile(kept.file, dest);
+    return kept.seconds;
+  };
+  const got = await clipsFrom(
+    {
+      token: async () => "",
+      ytdlp: "",
+      llm: o.llm,
+      game: o.game,
+      franchise: o.franchise,
+      year: o.year,
+      episodeDir: o.episodeDir,
+      targets: o.targets,
+      maxClips: o.maxClips,
+    },
+    sources,
+    o.targets,
+    o.maxClips,
+    o.round ? `archive_r${o.round}` : "archive",
+    fetchSlice,
+    o.harvest,
+    o.textCheck,
+  );
+  log("info", "archive.org longplay footage", {
+    game: o.game,
+    item: lp.identifier,
+    windows: windows.length,
+    clips: got.length,
+    seconds: Math.round(got.reduce((n, c) => n + (c.durationSeconds ?? 0), 0)),
+    ...(o.signal?.aborted ? { dropped: "the caller's time ran out" } : {}),
+  });
+  // The caller gave up while this was matching: it no longer waits for these, so their files are not left behind.
+  if (o.signal?.aborted) {
+    await Promise.all(got.map((c) => fs.rm(path.join(o.episodeDir, c.file), { force: true }).catch(() => undefined)));
+    return [];
+  }
+  return got;
+}
+
 /** Downloads a section of each source and matches its moments to the lines. */
 async function clipsFrom(
   o: GameplayClipOpts,
@@ -998,8 +1188,14 @@ async function clipsFrom(
   targets: FootageTarget[],
   maxClips: number,
   prefix: string,
+  /** How a source's section reaches `file` (default: yt-dlp's section download); returns its seconds. */
+  fetchSlice?: (src: GameplaySource, file: string) => Promise<number>,
+  /** LONG_HARVEST: extra footage cut end to end from the sections (see Harvest). */
+  harvest?: Harvest,
+  /** Big burned-in text read by the local OCR cuts a clip down or drops it (src/assets/cliptext.ts). */
+  textCheck?: boolean,
 ): Promise<Array<VisualAsset & { credit: string }>> {
-  if (!sources.length || !targets.length || maxClips <= 0) return [];
+  if (!sources.length || (!targets.length && !harvest?.only) || maxClips <= 0) return [];
   const work = path.join(o.episodeDir, prefix);
   const files: Array<{
     file: string;
@@ -1011,10 +1207,12 @@ async function clipsFrom(
   for (const [i, src] of sources.entries()) {
     const file = path.join(work, `${prefix}_${i}.mp4`);
     try {
-      const total = await downloadSlice(src, file, o.ytdlp, {
-        targets,
-        game: o.game,
-      });
+      const total = fetchSlice
+        ? await fetchSlice(src, file)
+        : await downloadSlice(src, file, o.ytdlp, {
+            targets,
+            game: o.game,
+          });
       files.push({ file, name: src.title, url: src.url, total, src });
     } catch (err) {
       log("warn", "gameplay download failed", {
@@ -1039,8 +1237,12 @@ async function clipsFrom(
     // Gameplay has long unbroken shots: up to eight seconds a moment.
     clipSeconds: 8,
     continuous: true,
+    ...(harvest ? { harvest } : {}),
+    ...(textCheck ? { textCheck } : {}),
     describe: (t, seconds, at) => {
       const src = files.find((f) => f.url === t.url)!.src;
+      if (src.kind === "archive")
+        return `Longplay "${t.name.replace(/"/g, "'").slice(0, 80)}" by ${src.channelTitle.replace(/"/g, "'")} on the Internet Archive (${t.url}), licence: ${src.licence || "none stated"}, ${seconds}s at ${at.toFixed(1)}s of the downloaded section, muted`;
       return src.kind === "cc"
         ? `Gameplay "${t.name.slice(0, 80)}" by ${src.channelTitle}, Creative Commons Attribution licence (CC BY) (${t.url}), ${seconds}s at ${at.toFixed(1)}s of the downloaded section, muted`
         : `Official gameplay "${t.name.slice(0, 80)}" from the ${src.channelTitle} YouTube channel, publisher: ${src.channelTitle} (${t.url}), ${seconds}s at ${at.toFixed(1)}s of the downloaded section, muted`;
@@ -1109,10 +1311,11 @@ async function clipsFrom(
       });
       c.durationSeconds = length;
     }
-    // Game sound stays when nobody talks over it (commentary or cutscene dialogue would fight the narrator).
-    const audio = await keepGameSound(path.join(o.episodeDir, c.file)).catch(
-      () => false,
-    );
+    // Game sound stays when nobody talks over it (commentary or cutscene dialogue would fight the narrator). A longplay
+    // stays muted: its game music is the publisher's, and would draw a claim.
+    const audio =
+      src.kind !== "archive" &&
+      (await keepGameSound(path.join(o.episodeDir, c.file)).catch(() => false));
     out.push({
       ...c,
       audio,

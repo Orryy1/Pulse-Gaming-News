@@ -878,13 +878,30 @@ export async function rankBreakoutDocs(
     extra?: DocCandidate[];
     singleSubject?: boolean;
     leadsDir?: string;
+    /** Subjects dropped for want of footage lately (LONG_FOOTAGE_PRECHECK): excluded, as a made film is. */
+    skipped?: string[];
   },
 ): Promise<DocScore[]> {
   const cands = [...(o.extra ?? []), ...docCandidates()];
   const deps = await pickDeps(s, o);
-  return rankDocCandidates(cands, await gatherDocSignals(cands, deps), o.now, {
+  const ranked = rankDocCandidates(cands, await gatherDocSignals(cands, deps), o.now, {
     singleSubject: o.singleSubject,
   });
+  return excludeSkipped(ranked, o.skipped ?? []);
+}
+
+/** The ranking with every candidate whose subject or alias was dropped for footage excluded, still best first (pure). */
+export function excludeSkipped(ranked: DocScore[], skipped: string[]): DocScore[] {
+  const norm = (x: string) => x.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const off = new Set(skipped.map(norm).filter(Boolean));
+  if (!off.size) return ranked;
+  return ranked
+    .map((x) => {
+      if (x.excluded) return x;
+      const hit = [x.candidate.subject, ...x.candidate.aliases].find((n) => off.has(norm(n)));
+      return hit ? { ...x, excluded: `dropped lately for want of footage ("${hit}")` } : x;
+    })
+    .sort((a, b) => Number(!!a.excluded) - Number(!!b.excluded) || b.total - a.total);
 }
 
 /** The slate file's films, best first; none when it is unset or unreadable. */
@@ -914,6 +931,8 @@ export async function pickBreakoutDoc(
     };
     now(): Date;
   },
+  /** skipped: subjects dropped for want of footage lately, never picked again in that time. */
+  o: { skipped?: string[] } = {},
 ): Promise<
   { topic: DocTopic; detail: Record<string, unknown>; line: string } | undefined
 > {
@@ -933,6 +952,7 @@ export async function pickBreakoutDoc(
     demand: docDemandLookup(s, () => s.now()),
     extra: [...extra, ...slate],
     singleSubject: s.cfg.docPickSingleSubject,
+    ...(o.skipped?.length ? { skipped: o.skipped } : {}),
     ...(s.cfg.wikiLeads && s.cfg.dataDir
       ? { leadsDir: wikiLeadsRoot(s.cfg.dataDir) }
       : {}),

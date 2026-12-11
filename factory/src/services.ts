@@ -483,6 +483,7 @@ export function createServices(db: Db, cfg: Config): Services {
         // The long narrator's take check lands in the episode's log (data/episodes/<id>/voice.mp3).
         {
           hookTakes: opts?.hookTakes,
+          keepTakes: opts?.keepTakes,
           onEvent: (kind, detail) => {
             const id = episodeIdOf(cfg.dataDir, out);
             return id

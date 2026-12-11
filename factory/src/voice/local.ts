@@ -18,6 +18,7 @@ import {
   wordsFromAlignment,
   type Alignment,
   type Narration,
+  type TakeSpan,
   type Word,
 } from "./elevenlabs.ts";
 import { probe } from "../qa/media.ts";
@@ -32,6 +33,8 @@ export interface LocalVoiceOptions {
   reconnectMs?: number;
   startScript?: string; // windows\start-liam.bat (or tts_server\start.bat), launched with the port if the server is down
   maxWordsPerTake?: number;
+  /** A whole narration's takes stay on disk for keepTakes and the next voicing (the narration check's mend). */
+  keepTakes?: boolean;
 }
 
 /** The text's sentences, each ending at its full stop, question or exclamation mark (and any closing quote). */
@@ -298,6 +301,81 @@ interface KeptTake {
   alignment: Alignment;
 }
 
+/**
+ * The takes of the last whole narration in a takes folder, and those of them to use again (10 Dec 2026). The Zelda
+ * ranking's two takes of 111 lines each failed the narration check on four or five slips, every one inside a single
+ * take, and each retry voiced all 111 again and rolled new slips elsewhere. Now the step voices only the takes with a
+ * slip again (keepTakes, then the same call), and a narration nobody asked to mend is voiced afresh, as before.
+ */
+const WHOLE_FILE = "takes_whole.json";
+const KEEP_FILE = "takes_keep.json";
+/** How many times one voice step mends a narration take by take before it falls back to voicing it all again. */
+export const TAKE_REDO_ROUNDS = 2;
+/** Seconds either side of a take's first and last word in which a fault is still that take's: its kept tail is 0.35 s. */
+export const TAKE_REDO_MARGIN = 0.4;
+
+async function readKeys(file: string): Promise<string[] | undefined> {
+  try {
+    const keys = JSON.parse(await fs.readFile(file, "utf8")) as unknown;
+    return Array.isArray(keys) ? keys.filter((k): k is string => typeof k === "string") : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const takesDir = (outPath: string) => path.join(path.dirname(outPath), "takes");
+
+async function dropKept(dir: string, keys: Iterable<string>): Promise<void> {
+  for (const key of keys)
+    for (const ext of ["mp3", "json"]) await fs.rm(path.join(dir, `kept_${key}.${ext}`), { force: true });
+}
+
+/** The next voicing of this narration uses these takes of the last one again and voices the rest afresh. */
+export async function keepTakes(outPath: string, keys: string[]): Promise<void> {
+  await fs.mkdir(takesDir(outPath), { recursive: true });
+  await fs.writeFile(path.join(takesDir(outPath), KEEP_FILE), JSON.stringify(keys));
+}
+
+/** The last whole narration's takes go: nothing of it is used again. */
+export async function clearTakes(outPath: string): Promise<void> {
+  const dir = takesDir(outPath);
+  await dropKept(dir, (await readKeys(path.join(dir, WHOLE_FILE))) ?? []);
+  for (const f of [WHOLE_FILE, KEEP_FILE]) await fs.rm(path.join(dir, f), { force: true });
+}
+
+/**
+ * The takes to voice again for a failed narration check (pure): every take a fault falls in, give or take
+ * TAKE_REDO_MARGIN seconds (a slip at a take's start or end may be either side's). Undefined when the check is not one
+ * a few takes can mend: timings that drift, a fault outside every take, timings that do not match the takes, or slips
+ * in more than half of them.
+ */
+export function takesToRedo(
+  takes: TakeSpan[] | undefined,
+  words: ReadonlyArray<{ start: number; end?: number }>,
+  check: { issues: ReadonlyArray<{ at: number }>; drift: number },
+  maxDrift = 0.35,
+  margin = TAKE_REDO_MARGIN,
+): number[] | undefined {
+  if (!takes?.length || !check.issues.length || check.drift > maxDrift) return undefined;
+  if (takes.at(-1)!.last !== words.length - 1) return undefined;
+  const redo = new Set<number>();
+  for (const issue of check.issues) {
+    let hit = false;
+    takes.forEach((t, i) => {
+      const first = words[t.first];
+      const last = words[t.last];
+      if (!first || !last || t.last < t.first) return;
+      if (issue.at >= first.start - margin && issue.at <= (last.end ?? last.start) + margin) {
+        redo.add(i);
+        hit = true;
+      }
+    });
+    if (!hit) return undefined;
+  }
+  if (redo.size > takes.length / 2) return undefined;
+  return [...redo].sort((a, b) => a - b);
+}
+
 const takeKey = (text: string, opts: LocalVoiceOptions, outPath: string) =>
   createHash("sha1").update(JSON.stringify([path.basename(outPath), text, opts.voiceId, opts.speakingRate])).digest("hex").slice(0, 16);
 
@@ -378,6 +456,7 @@ export async function synthesiseLocal(
   await fs.mkdir(dir, { recursive: true });
   const files: string[] = [];
   const words: Word[] = [];
+  const spans: TakeSpan[] = [];
   let offset = 0;
   // 3 Dec 2026: Liam's process crashed partway through every long narration (about twenty takes in), and each crash
   // threw away every take made so far. A take made is kept until the narration is whole; a server that goes away is
@@ -392,6 +471,13 @@ export async function synthesiseLocal(
     if (!key || wanted.has(key)) continue;
     const st = await fs.stat(path.join(dir, f)).catch(() => undefined);
     if (st && Date.now() - st.mtimeMs > KEPT_TAKES_MS) await fs.rm(path.join(dir, f), { force: true });
+  }
+  // The last whole narration's takes: those the step asked to keep are used again, the rest go.
+  const whole = await readKeys(path.join(dir, WHOLE_FILE));
+  if (whole) {
+    const keep = new Set((await readKeys(path.join(dir, KEEP_FILE))) ?? []);
+    await dropKept(dir, whole.filter((k) => !keep.has(k)));
+    for (const f of [WHOLE_FILE, KEEP_FILE]) await fs.rm(path.join(dir, f), { force: true });
   }
   const stuckFile = path.join(dir, "kept_stuck.txt");
   const stuckBefore = await fs.readFile(stuckFile, "utf8").catch(() => "");
@@ -434,24 +520,32 @@ export async function synthesiseLocal(
     const duration =
       (await decodedSeconds(file)) ||
       (alignment.character_end_times_seconds.at(-1) ?? 0);
+    const first = words.length;
     for (const w of wordsFromAlignment(alignment))
       words.push({
         text: w.text,
         start: w.start + offset,
         end: w.end + offset,
       });
+    spans.push({ key, first, last: words.length - 1 });
     offset += duration + GAP_SECONDS;
   }
   await stitch(files, outPath);
-  // Whole: a narration the checks send back is voiced afresh, never from these takes.
   await fs.rm(stuckFile, { force: true });
-  for (const key of new Set(kept))
-    for (const ext of ["mp3", "json"]) await fs.rm(path.join(dir, `kept_${key}.${ext}`), { force: true });
-  return {
+  const narration = {
     audioPath: outPath,
     words,
     durationSeconds: offset - GAP_SECONDS + 0.15,
   };
+  // Whole: a caller that asked keeps its takes until it has heard it. The next voicing uses only those keepTakes names
+  // again, so a narration sent back whole is voiced afresh, and one sent back for a few slips only redoes those takes.
+  if (opts.keepTakes) {
+    await fs.writeFile(path.join(dir, WHOLE_FILE), JSON.stringify([...new Set(kept)]));
+    return { ...narration, takes: spans };
+  }
+  for (const key of new Set(kept))
+    for (const ext of ["mp3", "json"]) await fs.rm(path.join(dir, `kept_${key}.${ext}`), { force: true });
+  return narration;
 }
 
 /**

@@ -1,0 +1,24 @@
+Voice speed test, 5 Nov 2026. Made from voices already recorded, no credit spent. Pitch is unchanged in all of them.
+Rivals speak at 185-232 words a minute. Our narrator has averaged 162 since 29 Oct (the audit's 144 included older, slower voices).
+Listen to A against B, C and D in each set. Tell me the fastest that still sounds like a person. Nothing changes until you pick.
+
+News (Elden Ring): A as shipped, 189 words a minute, 36.1 s
+News (Elden Ring): B x1.08, 205 words a minute, 33.4 s
+News (Elden Ring): C x1.15, 218 words a minute, 31.4 s
+News (Elden Ring): D x1.25, 237 words a minute, 28.9 s
+News (Elden Ring): E x1.15 with a higher-quality stretcher, to compare with C
+Why (Need for Speed): A as shipped, 183 words a minute, 35.5 s
+Why (Need for Speed): B x1.08, 197 words a minute, 32.9 s
+Why (Need for Speed): C x1.15, 210 words a minute, 30.9 s
+Why (Need for Speed): D x1.25, 228 words a minute, 28.4 s
+Why (Need for Speed): E x1.15 with a higher-quality stretcher, to compare with C
+Ranking (Street Fighter): A as shipped, 167 words a minute, 48.4 s
+Ranking (Street Fighter): B x1.08, 181 words a minute, 44.8 s
+Ranking (Street Fighter): C x1.15, 193 words a minute, 42.1 s
+Ranking (Street Fighter): D x1.25, 209 words a minute, 38.7 s
+Ranking (Street Fighter): E x1.15 with a higher-quality stretcher, to compare with C
+Deals (Steam deals): A as shipped, 162 words a minute, 47.0 s
+Deals (Steam deals): B x1.08, 175 words a minute, 43.5 s
+Deals (Steam deals): C x1.15, 187 words a minute, 40.8 s
+Deals (Steam deals): D x1.25, 203 words a minute, 37.6 s
+Deals (Steam deals): E x1.15 with a higher-quality stretcher, to compare with C

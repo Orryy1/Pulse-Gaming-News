@@ -501,18 +501,21 @@ function sentencesOf(t: string): Array<{ raw: string; key: string }> {
 //   Always a hedge: speculation, rumour, theory, denial, "reportedly", "may have", "possibly".
 //   A hedge when nobody is named: "it is believed", "some fans claimed", "a former developer suggested", "according to
 //   a forum post". "Mikami believed" and "according to director Shinji Mikami" are a named person's stated reason.
-const NOT_A_REASON = new RegExp(
+const HEDGED = new RegExp(
   [
     String.raw`\b(?:speculat\w*|rumou?r\w*|theori[sz]\w*|denied|denies|deny|alleged\w*|unconfirmed|reportedly|purportedly|may have|might have|possibly|perhaps)\b`,
     String.raw`\b(?:it|this|that)\s+(?:is|was|has been|had been)\s+(?:widely\s+|generally\s+|commonly\s+)?(?:believed|suggested|claimed|thought|said)\b`,
     String.raw`\b(?:is|was|were|are)\s+(?:widely|generally|commonly)\s+(?:believed|suggested|claimed|thought)\b`,
-    String.raw`\b(?:some|many|several|other|most|few)\s+(?:\w+\s+){0,2}(?:believed?|suggested|claimed|thought|felt|argued)\b`,
     String.raw`\b(?:fans|players|insiders|critics|observers|commentators|people|others|users)\s+(?:have\s+|had\s+)?(?:believed?|suggested|claimed|thought|argued)\b`,
-    String.raw`\b(?:a|an|one)\s+(?:\w+\s+){0,2}(?:believed|suggested|claimed|thought|argued)\b`,
     String.raw`\baccording to\s+(?:a|an|some|many|one|several|unnamed|anonymous|rumou?rs?|reports?|fans|players|speculation|forum|sources?)\b`,
   ].join("|"),
   "i",
 );
+// "some fans believed", "a former developer suggested": the words between are lower case, so a capitalised name stops
+// the match ("In an interview Mikami argued" is Mikami's own reason). Case-sensitive on purpose.
+const HEDGE_UNNAMED =
+  /\b(?:[Ss]ome|[Mm]any|[Ss]everal|[Oo]ther|[Mm]ost|[Ff]ew|[Aa]n?|[Oo]ne)\s+(?:[a-z][\w'’-]*\s+){0,2}(?:believed?|suggested|claimed|thought|felt|argued)\b/;
+const NOT_A_REASON = { test: (t: string) => HEDGED.test(t) || HEDGE_UNNAMED.test(t) };
 /** A line before it that sets up guesses ("Fans offered several explanations."), and an opener that leans on it ("One was"). */
 const GUESSES_AHEAD =
   /\b(?:explanations|theories|guesses|possibilities|reasons (?:offered|given|suggested)|several reasons|various reasons|speculat\w*|rumou?r\w*|theori[sz]\w*)\b/i;
@@ -621,10 +624,14 @@ export function whyAnswerVerdict(
   ];
   if (exact.some((w) => !source.includes(w.toLowerCase())))
     return { ok: false, why: "the answer given for it names a figure or a name its lines do not" };
-  // A "not" or "never" the lines do not have turns their reason round.
+  // A "not" or "never" added or dropped turns the lines' reason round: the answer has as many as its lines (a question
+  // that asks why something did not happen may add its own).
   const negations = (t: string) => (flat(t).match(/\b(?:not|never|no|none|nobody|neither|nor|without)\b|n't\b/g) ?? []).length;
-  if (negations(read.answer) > negations(`${evidence.join(" ")} ${question}`))
-    return { ok: false, why: "the answer given for it says not where its lines do not" };
+  const notsSaid = negations(evidence.join(" "));
+  const notsAsked = negations(question);
+  const notsGiven = negations(read.answer);
+  if (notsGiven < notsSaid || notsGiven > notsSaid + notsAsked)
+    return { ok: false, why: "the answer given for it does not keep its lines' not" };
   // A reason someone gave stays theirs: "Mikami felt it had aged" never becomes "it had aged".
   const answerWords = new Set(flat(read.answer).split(/[^a-z0-9']+/).map((w) => w.replace(/'s$/, "")));
   if (speakers(evidence).some((names) => !names.some((n) => answerWords.has(n))))

@@ -255,6 +255,7 @@ test("WHY_ANSWER_CHECK: plain prose is not refused: a lone letter ends a sentenc
     "According to director Shinji Mikami, the remake was made because the original had not aged well.",
     "Mikami believed the original game had aged badly and wanted to remake it.",
     "Houser suggested the team cut the mode because it was not ready in time.",
+    "In an interview Mikami argued that the original had not aged well enough to sell again.",
   ])
     assert.equal(verifiedEvidence([named], `Intro line here. ${named}`).length, 1, named);
   const lean = "According to the original director, the studio needed money badly. This was why the sequel was cancelled after two years of work.";
@@ -270,8 +271,28 @@ test("WHY_ANSWER_CHECK: an answer that turns its lines round, or adds a figure o
   assert.equal(verdict("Rockstar cut the songs because the licences had run out.").ok, true);
   assert.deepEqual(verdict("Rockstar didn't cut the songs because the licences had run out."), {
     ok: false,
-    why: "the answer given for it says not where its lines do not",
+    why: "the answer given for it does not keep its lines' not",
   });
+  // A "not" dropped turns them round just as one added does.
+  const kept = "The radio songs were not removed because the licences had expired in 2011, Rockstar said.";
+  assert.deepEqual(
+    whyAnswerVerdict(
+      {
+        answered: true,
+        answer: "Rockstar said the radio songs were removed because the licences had expired in 2011.",
+        evidence: [kept],
+      },
+      `Intro line here. ${kept}`,
+    ),
+    { ok: false, why: "the answer given for it does not keep its lines' not" },
+  );
+  assert.equal(
+    whyAnswerVerdict(
+      { answered: true, answer: "Rockstar said the radio songs were not removed because the licences had expired in 2011.", evidence: [kept] },
+      `Intro line here. ${kept}`,
+    ).ok,
+    true,
+  );
   assert.equal(verdict("Rockstar cut the songs in 2014 because the licences had run out.").ok, false);
   assert.equal(verdict("Rockstar cut the songs because Sony's licences had run out.").ok, false);
 });

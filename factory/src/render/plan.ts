@@ -1147,12 +1147,13 @@ function spendLeftoverClips(
   const ranking = segments.some(
     (x) => x.kind === "beat" && x.visual?.kind === "rank",
   );
-  const beatOf = (segment: number) =>
-    segments.slice(0, segment).filter((s) => s.kind === "beat").length;
+  let beatsSeen = 0;
+  const beatNumbers = segments.map((s) => s.kind === "beat" ? beatsSeen++ : undefined);
   const out: Shot[] = [];
   for (const [n, s] of shots.entries()) {
     const seg = segments[s.segment]!;
-    const beat = seg.kind === "beat" ? beatOf(s.segment) : undefined;
+    const beat = beatNumbers[s.segment];
+    const nextMedia = shots[n + 1]?.media;
     const im = s.media.type === "image" ? images[s.media.index] : undefined;
     const prev = out.at(-1);
     const isLast = n === shots.length - 1;
@@ -1169,6 +1170,7 @@ function spendLeftoverClips(
                 clipLeft(i) >= MIN_SHOT &&
                 !wordsElsewhere(clips[i]!, input.words, s) &&
                 !(prev?.media.type === "clip" && prev.media.index === i) &&
+                !(nextMedia?.type === "clip" && nextMedia.index === i) &&
                 (!clips[i]!.cutsceneMatch?.targetKey ||
                   (beat !== undefined
                     ? clips[i]!.cutsceneMatch!.targetKey === `beat:${beat}` || clips[i]!.cutsceneMatch!.targetKey!.startsWith(`beat:${beat}#`)
@@ -1190,7 +1192,10 @@ function spendLeftoverClips(
       out.push(s);
       continue;
     }
-    const take = Math.min(len, clipLeft(pick));
+    // A near-fit may hold the last frame within the normal tolerance.
+    // Cutting back to the still for a few frames creates a visible flash.
+    const consumed = Math.min(len, clipLeft(pick));
+    const take = len - consumed <= FREEZE_TOLERANCE ? len : consumed;
     out.push({
       ...s,
       end: s.start + take,
@@ -1198,7 +1203,7 @@ function spendLeftoverClips(
       framed: false,
       luma: clips[pick]!.luma ?? 128,
     });
-    clipPos[pick]! += take;
+    clipPos[pick]! += consumed;
     if (take < len) out.push({ ...s, start: s.start + take });
   }
   return out;

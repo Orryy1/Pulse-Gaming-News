@@ -547,3 +547,23 @@ test("a Short about an older release knows when the store page is a later one", 
   assert.equal(lineNamesLaterVersion("Then 2012 brought a new one.", "Mar 15, 2012"), true);
   assert.equal(lineNamesLaterVersion("Carbon followed in 2006.", "Mar 15, 2012"), false);
 });
+
+
+test("leftover footage never flashes a one-to-six-frame still or jumps back in the same clip", () => {
+  for (let frames = 50; frames < 240; frames++) {
+    const original = input();
+    const clips = original.clips.map((clip, i) => ({
+      ...clip, durationSeconds: (frames + (i * 17) % 50) / 30,
+    }));
+    const plan = buildPlan(input({ clips, footageFirst: true }));
+    contiguous(plan);
+    for (const [i, shot] of plan.shots.entries()) {
+      const prev = plan.shots[i - 1];
+      if (i > 0 && i < plan.shots.length - 1 && shot.media.type === "image") {
+        assert.ok(shot.end - shot.start > 6, JSON.stringify({ frames, shot }));
+      }
+      if (shot.media.type === "clip" && prev?.media.type === "clip" && shot.media.index === prev.media.index)
+        assert.ok((shot.media.trimFrom ?? 0) > (prev.media.trimFrom ?? 0), JSON.stringify({ frames, prev, shot }));
+    }
+  }
+});

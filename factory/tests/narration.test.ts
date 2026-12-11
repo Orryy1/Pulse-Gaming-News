@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkNarration, countsAgainst, heardAgain, joinFigures, relistenUnscripted, tokens, wordFaults } from "../src/qa/narration.ts";
+import { checkNarration, countsAgainst, faultsFirst, heardAgain, joinFigures, LOST_RELISTENS, lostRun, narrationSummary, relistenUnscripted, tokens, wordFaults } from "../src/qa/narration.ts";
+import { earlierFaults } from "../src/narratorwait.ts";
+import { testDb } from "./helpers.ts";
 
 const say = (text: string, from = 0, step = 0.35) =>
   text.split(" ").map((t, i) => ({
@@ -600,4 +602,166 @@ test("a word Whisper doubles or tacks onto a name is listened to again in its ow
   assert.equal(heardAgain(zero.issues, zero.issues, seconds + 100)[0]!.confirmed, true);
   // Words not heard again never stop a long video either.
   assert.deepEqual(wordFaults(clean.issues, []), []);
+});
+
+// 11 Dec 2026, the Ace Combat ranking (ep_20261211_3321f559): the whole file's listen skipped a stretch and called the line
+// at 7:47 lost; five seconds of the same audio heard every word. In the 21:13 redo round two whole lines went the same way.
+test("a line lost in the whole file's listen is listened to again in its own seconds; heard, it costs nothing", async () => {
+  const line = "problem that held Ace Combat 7 Skies Unknown at fourth? 5 is the fix for";
+  const script = say(`And this is where the ranking turns, because the ${line} the long campaign that followed it, and 21 missions. Number three is next and it is a big one`, 460);
+  const k = script.findIndex((w) => w.text === "problem");
+  const n = line.split(" ").length;
+  const seconds = script.at(-1)!.end! + 5;
+  let listens: Array<[number, number]> = [];
+  // What a second listen hears from `from` to `to`, timed from `from`.
+  const clip = (words: typeof script) => async (from: number, to: number) => {
+    listens.push([from, to]);
+    return words.filter((w) => w.start >= from && w.start < to).map((w) => ({ ...w, start: w.start - from, end: w.end! - from }));
+  };
+  // The whole file's listen skipped the line.
+  const skipped = [...script.slice(0, k), ...script.slice(k + n)];
+  const check = checkNarration(script, skipped);
+  assert.equal(check.ok, false);
+  // The alignment pairs a "the" or an "is" of the line with one beside it: the loss comes as two runs, both of the line.
+  assert.deepEqual(check.issues.map((x) => [x.meant, x.heard]), [["problem that held Ace Combat 7 Skies Unknown at fourth? 5 is", ""], ["fix for the", ""]]);
+  assert.equal(lostRun(script, check.issues[0]!)?.length, n - 3);
+  // The clip hears every word, in Whisper's own writing of them: found, kept in the record, failing nothing.
+  const heard = script.map((w) => (w.text === "7" ? { ...w, text: "seven" } : w.text === "5" ? { ...w, text: "Five" } : w));
+  const r = await relistenUnscripted(check, seconds, clip(heard), undefined, script);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.issues.map((x) => x.found), [true, true]);
+  assert.equal(r.issues.some(countsAgainst), false);
+  // One skip, one listen: the clip is both runs' seconds with LOST_RELISTEN_S either side.
+  assert.equal(listens.length, 1);
+  assert.ok(Math.abs(listens[0]![0] - (script[k]!.start - 1.5)) < 0.01);
+  assert.ok(Math.abs(listens[0]![1] - (script[k + n]!.end! + 1.5)) < 0.01);
+  // Cleared: not in the summary the alerts read as faults.
+  assert.equal(narrationSummary(r), "");
+  // The clip's own edges drop a word either side (as on the real audio, "Ace Combat" at its very end): still found.
+  const edges = heard.filter((w, x) => x !== k - 2 && x !== k + n + 2);
+  assert.equal((await relistenUnscripted(check, seconds, clip(edges), undefined, script)).ok, true);
+  // Lost in the check before too, it is still no reason to stop a long video.
+  assert.deepEqual(wordFaults(r.issues, check.issues), []);
+  // One word of it still missing in the clip: it stays a fault, exactly as before.
+  const partial = heard.filter((w) => w.text !== "fourth?");
+  const p = await relistenUnscripted(check, seconds, clip(partial), undefined, script);
+  assert.equal(p.ok, false);
+  assert.deepEqual(p.issues.map((x) => x.found), [undefined, undefined]);
+  assert.equal(wordFaults(p.issues, check.issues).length, 2);
+  // The line said a moment after its place (the next words first): not the line said where it belongs.
+  const moved = [...heard.slice(0, k), ...heard.slice(k + n, k + n + 3), ...heard.slice(k, k + n), ...heard.slice(k + n + 3)].map((w, x) => ({ ...w, start: heard[x]!.start, end: heard[x]!.end }));
+  assert.equal((await relistenUnscripted(check, seconds, clip(moved), undefined, script)).ok, false);
+  // Without the script's words, an ear that heard nothing, or a listen that failed: as it was.
+  assert.equal((await relistenUnscripted(check, seconds, clip(heard))).ok, false);
+  assert.equal((await relistenUnscripted(check, seconds, async () => [], undefined, script)).ok, false);
+  const failed = await relistenUnscripted(check, seconds, async () => { throw new Error("no ear"); }, undefined, script);
+  assert.equal(failed.ok, false);
+  assert.deepEqual(failed.issues.map((x) => x.found), [undefined, undefined]);
+});
+
+test("a take cut off at its end still fails when its own seconds do not say the words ('21 missions.', 11 Dec 2026)", async () => {
+  const script = say("the series carried the whole long campaign across 21 missions. Number three is next and it is a big one for the fans", 300);
+  const k = script.findIndex((w) => w.text === "21");
+  const seconds = script.at(-1)!.end! + 5;
+  // The take ends before "21 missions." in the audio itself: the whole file and the clip both hear it go.
+  const cut = [...script.slice(0, k), ...script.slice(k + 2)];
+  const check = checkNarration(script, cut);
+  assert.equal(check.ok, false);
+  assert.deepEqual(check.issues.map((x) => x.meant), ["21 missions."]);
+  let listens = 0;
+  const clip = async (from: number, to: number) =>
+    (listens++, cut.filter((w) => w.start >= from && w.start < to).map((w) => ({ ...w, start: w.start - from, end: w.end! - from })));
+  const r = await relistenUnscripted(check, seconds, clip, undefined, script);
+  assert.equal(listens, 1);
+  assert.equal(r.ok, false);
+  assert.equal(r.issues[0]!.found, undefined);
+  assert.ok(countsAgainst(r.issues[0]!));
+  // Lost in the same place in the check before: a long video still stops on it.
+  assert.equal(wordFaults(r.issues, [{ at: check.issues[0]!.at, meant: "21 missions." }]).length, 1);
+  // The words said again a few seconds away (the next take begins on them) are not the line said in its place.
+  const later = [...cut, ...say("21 missions.", script.at(-1)!.end! + 4)];
+  const echo = await relistenUnscripted(check, seconds + 6, async (from, to) => later.filter((w) => w.start >= from && w.start < to).map((w) => ({ ...w, start: w.start - from, end: w.end! - from })), undefined, script);
+  assert.equal(echo.ok, false);
+  // Two words lost ("Skies Unknown") are not listened to again: as before.
+  const two = say("held Ace Combat 7 Skies Unknown at fourth for years");
+  const twoCheck = checkNarration(two, two.filter((w) => w.text !== "Skies" && w.text !== "Unknown"));
+  let none = 0;
+  const twoR = await relistenUnscripted(twoCheck, 10, async () => (none++, two), undefined, two);
+  assert.equal(none, 0);
+  assert.equal(twoR.ok, false);
+});
+
+test("lost lines are listened to again at most LOST_RELISTENS times a check", async () => {
+  const words = Array.from({ length: 12 }, (_, i) => `line ${i} has alpha bravo charlie delta then`).join(" kept terms between them ");
+  const script = say(words);
+  const seconds = script.at(-1)!.end! + 5;
+  const heard = script.filter((w) => !["alpha", "bravo", "charlie", "delta"].includes(w.text));
+  const check = checkNarration(script, heard);
+  assert.equal(check.issues.length, 12);
+  let listens = 0;
+  const r = await relistenUnscripted(check, seconds, async (from, to) => (listens++, script.filter((w) => w.start >= from && w.start < to).map((w) => ({ ...w, start: w.start - from, end: w.end! - from }))), undefined, script);
+  assert.equal(listens, LOST_RELISTENS);
+  assert.equal(r.issues.filter((x) => x.found).length, LOST_RELISTENS);
+  assert.equal(r.ok, false);
+});
+
+test("a line found by a second listen is not a loss in the same place for the check after it", async () => {
+  const db = await testDb();
+  await db.query(`INSERT INTO episodes (id, story_hash, status, story_json) VALUES ('ep_lost', 'ep_lost', 'scripted', '{}')`);
+  const add = (issues: unknown[], at: string) =>
+    db.query(`INSERT INTO events (episode_id, kind, detail, created_at) VALUES ('ep_lost', 'narration_check', $1, $2)`, [JSON.stringify({ ok: false, issues }), at]);
+  await add([{ at: 467, meant: "problem that held", heard: "", found: true }, { at: 300, meant: "21 missions.", heard: "" }], "2026-12-11T21:00:00Z");
+  await add([{ at: 10, meant: "x", heard: "" }], "2026-12-11T21:13:00Z");
+  assert.deepEqual(await earlierFaults(db, "ep_lost"), [{ at: 300, meant: "21 missions.", heard: "" }]);
+});
+
+test("a skip the alignment splits into a long piece and a word or two is one listen; joined letters are never cleared on a part", async () => {
+  // The code review's case: "studio fixed it in the patch" skipped, aligned as "studio fixed it in" and "patch the".
+  const script = say("and so the studio fixed it in the patch the week after launch and players came back to it in their thousands", 100);
+  const k = script.findIndex((w) => w.text === "studio");
+  const skipped = [...script.slice(0, k), ...script.slice(k + 6)];
+  const check = checkNarration(script, skipped);
+  assert.equal(check.ok, false);
+  assert.deepEqual(check.issues.map((x) => x.meant), ["studio fixed it in", "patch the"]);
+  const seconds = script.at(-1)!.end! + 5;
+  let listens = 0;
+  const clip = (words: typeof script) => async (from: number, to: number) =>
+    (listens++, words.filter((w) => w.start >= from && w.start < to).map((w) => ({ ...w, start: w.start - from, end: w.end! - from })));
+  const r = await relistenUnscripted(check, seconds, clip(script), undefined, script);
+  assert.equal(r.ok, true, JSON.stringify(check.issues));
+  assert.equal(listens, 1);
+  assert.deepEqual(r.issues.map((x) => x.found), [true, true]);
+  // A dash in the line has no tokens of its own and is walked over.
+  const dashed = say("then the studio fixed it - in the patch - each week after launch for everyone");
+  // "studio fixed it - in the patch", the trailing dash left out: a line never ends on one.
+  assert.equal(lostRun(dashed, { at: dashed[2]!.start, meant: "studio fixed it in the patch" })?.length, 7);
+  // Letters the check joined ("T G G" as "TGG") are not the script's words: no listen, the issue stays as it was.
+  const letters = say("the T G G crew made the best game of that whole year by far");
+  assert.equal(lostRun(letters, { at: letters[1]!.start, meant: "TGG crew made" }), undefined);
+  const lc = checkNarration(letters, [...letters.slice(0, 1), ...letters.slice(6)]);
+  listens = 0;
+  assert.equal((await relistenUnscripted(lc, 20, clip(letters), undefined, letters)).ok, false);
+  // A lost stretch longer than LOST_RELISTEN_MAX_S is not what this mends: no listen.
+  const long = say(Array.from({ length: 200 }, (_, i) => `word${i}`).join(" "), 0, 0.35);
+  const lostLong = checkNarration(long, [...long.slice(0, 2), ...long.slice(190)]);
+  listens = 0;
+  assert.equal((await relistenUnscripted(lostLong, 80, clip(long), undefined, long)).ok, false);
+  assert.equal(listens, 0);
+  // Faults first, cleared ones after, for events that keep only ten.
+  assert.deepEqual(faultsFirst([{ at: 1, meant: "a b c", heard: "", found: true }, { at: 2, meant: "d", heard: "" }]).map((x) => x.at), [2, 1]);
+});
+
+test("in the file's last seconds a lost line needs every word heard in order: a word written over the quiet is not one cut off", async () => {
+  const script = say("and that is the end of the long story of the final boss fight", 50);
+  const seconds = script.at(-1)!.end! + 0.5;
+  const cut = script.slice(0, -3);
+  const check = checkNarration(script, cut);
+  assert.deepEqual(check.issues.map((x) => x.meant), ["final boss fight"]);
+  const clip = (words: typeof script) => async (from: number, to: number) =>
+    words.filter((w) => w.start >= from && w.start < to).map((w) => ({ ...w, start: w.start - from, end: w.end! - from }));
+  // The voice cut "fight", and Whisper wrote "Bye." over the quiet: one word heard as another everywhere else, not here.
+  const bye = [...script.slice(0, -1), { text: "Bye.", start: script.at(-1)!.start, end: script.at(-1)!.end! }];
+  assert.equal((await relistenUnscripted(check, seconds, clip(bye), undefined, script)).ok, false);
+  // Every word there: found.
+  assert.equal((await relistenUnscripted(check, seconds, clip(script), undefined, script)).ok, true);
 });

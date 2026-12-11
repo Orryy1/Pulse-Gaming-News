@@ -39,6 +39,8 @@ export interface NarrationIssue {
   confirmed?: boolean;
   /** Words the script never had that a second listen to their own seconds did not hear again (relistenUnscripted). */
   unheard?: boolean;
+  /** Words lost in the whole file's listen that a second listen to their own seconds heard as written (relistenUnscripted). */
+  found?: boolean;
 }
 
 export interface NarrationCheck {
@@ -928,11 +930,57 @@ const fewExtra = (x: Pick<NarrationIssue, "meant" | "heard">): boolean =>
  * for "missions." heard twice where the voice said it once, "Zero." heard in the last 60 ms of "Ustio." and a "0" that was
  * the voice's "oh four". They stay in the issues for the record; they never cost a voicing, a take redone or a stop.
  */
-export const countsAgainst = (x: NarrationIssue): boolean => !(x.unheard && fewExtra(x));
+export const countsAgainst = (x: NarrationIssue): boolean => !(x.unheard && fewExtra(x)) && !x.found;
 /** Seconds either side of a word or two heard that the script never had, listened to again (relistenUnscripted). */
 export const SHORT_RELISTEN_S = 2.5;
 /** At most this many such words are listened to again in one check: each is a Whisper run of its own. */
 export const SHORT_RELISTENS = 8;
+/** This many words lost in a row (tokens) are listened to again in their own seconds (relistenUnscripted). */
+export const LOST_RELISTEN_WORDS = 3;
+/** Seconds either side of a lost line, listened to again: room for the script's clock to sit a little off the audio's. */
+export const LOST_RELISTEN_S = 1.5;
+/** At most this many lost lines are listened to again in one check: each is a Whisper run of its own. */
+export const LOST_RELISTENS = 8;
+/** A lost line longer than this is not listened to again: Whisper skipping a minute is not what this mends. */
+export const LOST_RELISTEN_MAX_S = 60;
+
+/** Lost lines this close (seconds) are one skip: the alignment pairs a "the" or an "is" inside it with one beside it. */
+export const LOST_JOIN_S = 2;
+/** Script words at least this far inside a clip's edges are compared with it: nearer, the cut may halve them. */
+const CLIP_EDGE_S = 0.4;
+const wordTokens = (s: string): string[] => s.split(/\s+/).filter(Boolean).flatMap(tokens);
+/** Words lost: some meant, and fewer heard than meant. */
+const lostWords = (x: Pick<NarrationIssue, "meant" | "heard">): boolean => {
+  const m = wordTokens(x.meant);
+  return m.length > 0 && wordTokens(x.heard).length < m.length;
+};
+
+/** Where in the script's words a lost-line issue starts and ends (lostRun), as indices. */
+function lostSpan(meant: readonly TimedWord[], issue: Pick<NarrationIssue, "at" | "meant">): [number, number] | undefined {
+  const words = new Set(issue.meant.split(/\s+/).filter(Boolean));
+  const k = meant.findIndex((w) => Math.abs(w.start - issue.at) < 0.001 && words.has(w.text));
+  if (k < 0) return undefined;
+  let e = k;
+  // A word with no tokens of its own (a dash) is never listed in an issue: walked over inside a line, never ended on.
+  for (let j = k + 1; j < meant.length; j++) {
+    if (words.has(meant[j]!.text)) e = j;
+    else if (tokens(meant[j]!.text).length) break;
+  }
+  const have = new Set(meant.slice(k, e + 1).flatMap((w) => tokens(w.text)));
+  return [...words].flatMap(tokens).every((t) => have.has(t)) ? [k, e] : undefined;
+}
+
+/**
+ * The script's own words a lost-line issue stands for, in order (pure): from the word at the issue's time, on while each
+ * word is one of the issue's (the issue lists each word once, so a word said twice in the line is walked over too, and so
+ * is a word with no tokens of its own, a dash).
+ * Undefined when that does not cover every token the issue lost (letters or a studio name the check joined), so a line
+ * is never cleared on a part of it.
+ */
+export function lostRun(meant: readonly TimedWord[], issue: Pick<NarrationIssue, "at" | "meant">): TimedWord[] | undefined {
+  const s = lostSpan(meant, issue);
+  return s && meant.slice(s[0], s[1] + 1);
+}
 /** Words Whisper writes where nobody spoke (its training's sign-offs), never evidence of the voice's own slip. */
 const INVENTED = new Set("thank thanks watching subscribe subtitles subtitle captions amara".split(" "));
 /** A word that may confirm a slip heard again: four letters or more, never one Whisper invents, a laugh or a hum. */
@@ -979,6 +1027,13 @@ export const MAX_WORDS_PER_SECOND = 7;
  * goes, and so does one at the end its own few seconds do not repeat. Earlier in the file a line is never dropped, and
  * one heard again is marked confirmed. At the end it is not: silence makes Whisper invent the same words twice. A listen
  * that fails, or hears nothing at all, leaves the issue as it was.
+ *
+ * Words lost are listened to again too (11 Dec 2026, the Ace Combat ranking: the whole file's listen skipped a stretch and
+ * called "problem that held Ace Combat 7 Skies Unknown at fourth? 5 is the fix for" lost at 7:47, and two whole lines at
+ * 5:04 and 6:30 in a redo round; five seconds of the same audio heard every word). A run of LOST_RELISTEN_WORDS or more
+ * (with any lost straight after it, LOST_JOIN_S apart: one skip the alignment split) gets a clip of its own, compared with
+ * every script word inside it. Every word of the line heard, the issues are marked found and fail nothing (countsAgainst).
+ * One still missing, as at a take's end cut off ("21 missions."), they stay as they were.
  */
 export async function relistenUnscripted(
   check: NarrationCheck,
@@ -991,8 +1046,62 @@ export async function relistenUnscripted(
 ): Promise<NarrationCheck> {
   const issues: NarrationIssue[] = [];
   let shortListens = 0;
-  for (const issue of check.issues) {
+  let lostListens = 0;
+  const all = check.issues;
+  for (let i = 0; i < all.length; i++) {
+    const issue = all[i]!;
     const said = issue.heard.split(/\s+/).flatMap(tokens);
+    // Words lost, with the script's own words to hand: this issue and the lost ones straight after it, LOST_JOIN_S or less
+    // apart, are one skip (the alignment splits one, "... 5 is" and "fix for the"), listened to again once if together
+    // they lost LOST_RELISTEN_WORDS or more.
+    const span = meant?.length && lostListens < LOST_RELISTENS && lostWords(issue) ? lostSpan(meant, issue) : undefined;
+    if (meant && span) {
+      const [k] = span;
+      let e = span[1];
+      let j = i;
+      let count = wordTokens(issue.meant).length;
+      const endOf = (w: TimedWord) => w.end ?? w.start + 0.5;
+      while (j + 1 < all.length && lostWords(all[j + 1]!)) {
+        const next = lostSpan(meant, all[j + 1]!);
+        if (!next || next[0] <= e || meant[next[0]]!.start - endOf(meant[e]!) > LOST_JOIN_S) break;
+        j++;
+        e = next[1];
+        count += wordTokens(all[j]!.meant).length;
+      }
+      const start = meant[k]!.start;
+      const end = endOf(meant[e]!);
+      if (count >= LOST_RELISTEN_WORDS && end - start <= LOST_RELISTEN_MAX_S) {
+        lostListens++;
+        const from = Math.max(0, start - LOST_RELISTEN_S);
+        const to = Math.min(seconds, end + LOST_RELISTEN_S);
+        let heard = false;
+        try {
+          const again = (await hear(from, to)).map((w) => ({ ...w, start: w.start + from, ...(w.end !== undefined ? { end: w.end + from } : {}) }));
+          // Every script word inside the clip, the lost ones and those either side, against what the clip heard: the
+          // padding is the script's too, never an extra a lost word could pass for. A word of the line not heard, or said
+          // only a moment away from its place, leaves the issues standing; one either side that the clip's own edges
+          // dropped does not (11 Dec 2026, on the Ace Combat audio: "Ace Combat" at the clip's very end).
+          const at: number[] = [];
+          const inside = meant.filter((w, x) => ((x >= k && x <= e) || (w.start >= from + CLIP_EDGE_S && (w.end ?? w.start) <= to - CLIP_EDGE_S)) && at.push(x) > 0);
+          const touches = (x: NarrationIssue) => {
+            const r = lostSpan(inside, x);
+            return !r || (at[r[1]]! >= k && at[r[0]]! <= e);
+          };
+          // In the file's last seconds Whisper writes a word over the quiet that would pass for one cut off: there, every
+          // word of the line must be heard as written, in order.
+          const tail = end >= seconds - HEARD_AGAIN_TAIL;
+          const clipTokens = again.flatMap((w) => tokens(w.text));
+          let c = 0;
+          const inOrder = meant.slice(k, e + 1).flatMap((w) => tokens(w.text)).every((t) => (c = clipTokens.indexOf(t, c) + 1) > 0);
+          heard = again.length > 0 && (!tail || inOrder) && !checkNarration(inside, again, Infinity).issues.some((x) => x.meant.trim() && touches(x));
+        } catch {
+          heard = false;
+        }
+        for (const x of all.slice(i, j + 1)) issues.push(heard ? { ...x, found: true } : x);
+        i = j;
+        continue;
+      }
+    }
     // A word or two the script never had (11 Dec 2026, the Ace Combat ranking: Whisper heard "missions." twice where the
     // voice said it once, the second over silence, and "Zero." in the last 60 ms of "Ustio."; a second listen to the same
     // seconds heard neither): its own five seconds are heard again and checked against the script's words there. Not heard
@@ -1067,7 +1176,7 @@ export async function relistenUnscripted(
  * more, is a note, not a stop; fewer words heard than meant ("21 missions." as nothing, "YF-22. Famitsu," as
  * "F -A -Mitsu,": the Ace Combat ranking, 11 Dec 2026, every take) is the voice's. Never counted: added words a second
  * listen did not hear again (unheard), and a lone figure heard where the script had nothing ("7.", "8."), which is
- * Whisper writing a breath or a cut-off syllable as a digit.
+ * Whisper writing a breath or a cut-off syllable as a digit, and words lost that a second listen heard as written (found).
  */
 export function wordFaults(
   issues: readonly NarrationIssue[],
@@ -1078,6 +1187,7 @@ export function wordFaults(
   // A whole re-voice shifts every take after the first by its own small differences: the window grows down the file.
   const near = (a: number, b: number) => Math.abs(a - b) <= Math.max(windowS, 0.03 * Math.max(a, b));
   return issues.filter((x) => {
+    if (!countsAgainst(x)) return false;
     if (!x.meant.trim()) return Boolean(x.confirmed) && !LONE_FIGURE.test(x.heard.trim());
     const meant = toks(x.meant);
     if (toks(x.heard).length >= meant.length) return false;
@@ -1090,11 +1200,17 @@ export function wordFaults(
   });
 }
 
-/** One line for logs and Discord. */
+/** The issues that count first, then those a second listen cleared (for logs and events that keep only the first few). */
+export function faultsFirst(issues: readonly NarrationIssue[]): NarrationIssue[] {
+  return [...issues.filter(countsAgainst), ...issues.filter((x) => !countsAgainst(x))];
+}
+
+/** One line for logs and Discord: the faults that count only (the alert digest reads each part as a fault). */
 export function narrationSummary(c: NarrationCheck): string {
   const mmss = (s: number) =>
     `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
   const parts = c.issues
+    .filter(countsAgainst)
     .slice(0, 6)
     .map(
       (x) =>

@@ -140,6 +140,15 @@ function bool(name: string, fallback: boolean): boolean {
   return ["1", "true", "yes", "on"].includes(raw.toLowerCase());
 }
 
+/** LONG_FOOTAGE_PRECHECK: "log" (or unset) logs, a true value drops, a false value is off (pure). */
+export function precheckMode(raw: string | undefined): "drop" | "log" | "off" {
+  const v = (raw ?? "").trim().toLowerCase();
+  if (v === "" || v === "log") return "log";
+  if (["1", "true", "yes", "on", "drop"].includes(v)) return "drop";
+  if (["0", "false", "no", "off"].includes(v)) return "off";
+  return "log";
+}
+
 /** The writers the friend pass runs for (src/editorial/friendpass.ts). */
 export type FriendPassFormat = "shorts" | "documentary";
 export const FRIEND_PASS_FORMATS: FriendPassFormat[] = ["shorts", "documentary"];
@@ -1971,9 +1980,16 @@ export interface Config {
    * recordings, archive.org longplays) as soon as its plan names them, and every long video is checked again before
    * it waits for the narrator; a topic projected under LONG_MOVING_MIN, or with more than LONG_FOOTAGE_BARE_MAX of its
    * entries bare, is dropped there (slot released, "long topic skipped: not enough footage") and left off the long
-   * pick for LONG_FOOTAGE_SKIP_DAYS. A single-game documentary is checked at its pick. Default on.
+   * pick for LONG_FOOTAGE_SKIP_DAYS. True when LONG_FOOTAGE_PRECHECK is "true" or "log" (see longFootagePrecheckMode).
    */
   longFootagePrecheck: boolean;
+  /**
+   * LONG_FOOTAGE_PRECHECK: "drop" (true: a video short of footage is dropped before the voice, the skip lists and the
+   * per-slot cap act), "log" (the default: measured once before the voice and recorded with would_drop, never dropped,
+   * no note, no skip list) or "off" (false). Log by default since 11 Dec 2026: the projection could not yet tell the
+   * videos that failed from the ones that went out (FFXIV published at 5.8%, Cyberpunk failed at 32%).
+   */
+  longFootagePrecheckMode: "drop" | "log" | "off";
   longFootageBareMax: number;
   longFootageSkipDays: number;
   /**
@@ -3120,7 +3136,8 @@ export function loadConfig(): Config {
     longMovingFill: bool("LONG_MOVING_FILL", true),
     longMovingMin: Math.min(0.95, Math.max(0, Number(str("LONG_MOVING_MIN", "0.6")) || 0)),
     longMovingRounds: Math.min(4, Math.max(0, int("LONG_MOVING_ROUNDS", 2))),
-    longFootagePrecheck: bool("LONG_FOOTAGE_PRECHECK", true),
+    longFootagePrecheck: precheckMode(process.env.LONG_FOOTAGE_PRECHECK) !== "off",
+    longFootagePrecheckMode: precheckMode(process.env.LONG_FOOTAGE_PRECHECK),
     longFootageBareMax: Math.min(1, Math.max(0, Number(str("LONG_FOOTAGE_BARE_MAX", "0.25")) || 0)),
     longFootageSkipDays: Math.min(90, Math.max(0, int("LONG_FOOTAGE_SKIP_DAYS", 14))),
     archiveLongplays: bool("ARCHIVE_LONGPLAYS", true),

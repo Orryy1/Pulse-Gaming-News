@@ -887,6 +887,7 @@ export function testConfig(
     longMovingRounds: 2,
     // Off in tests, like the moving gate: a test switches them on where it means to.
     longFootagePrecheck: false,
+    longFootagePrecheckMode: "drop",
     longFootageBareMax: 0.25,
     longFootagePrecheckMin: 0.5,
     longFootageSkipDays: 14,

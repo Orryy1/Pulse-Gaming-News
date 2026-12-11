@@ -615,3 +615,70 @@ test("the breakout picker, through the documentary pick, leaves out a subject dr
   assert.ok(again, "a documentary is picked");
   assert.notEqual(again, top, "not the subject dropped for footage");
 });
+
+// 11 Dec 2026: the projection could not yet tell failed videos from published ones, so "log" is the default mode.
+
+test("LONG_FOOTAGE_PRECHECK reads log (the default), true and false", async () => {
+  const { precheckMode, loadConfig } = await import("../src/config.ts");
+  for (const v of [undefined, "", "log", "LOG", "maybe"]) assert.equal(precheckMode(v), "log", String(v));
+  for (const v of ["true", "1", "yes", "on", "drop", "TRUE"]) assert.equal(precheckMode(v), "drop", v);
+  for (const v of ["false", "0", "no", "off"]) assert.equal(precheckMode(v), "off", v);
+  const keep = process.env.LONG_FOOTAGE_PRECHECK;
+  try {
+    delete process.env.LONG_FOOTAGE_PRECHECK;
+    assert.deepEqual([loadConfig().longFootagePrecheck, loadConfig().longFootagePrecheckMode], [true, "log"]);
+    process.env.LONG_FOOTAGE_PRECHECK = "false";
+    assert.deepEqual([loadConfig().longFootagePrecheck, loadConfig().longFootagePrecheckMode], [false, "off"]);
+    process.env.LONG_FOOTAGE_PRECHECK = "true";
+    assert.deepEqual([loadConfig().longFootagePrecheck, loadConfig().longFootagePrecheckMode], [true, "drop"]);
+  } finally {
+    if (keep === undefined) delete process.env.LONG_FOOTAGE_PRECHECK;
+    else process.env.LONG_FOOTAGE_PRECHECK = keep;
+  }
+});
+
+test("log mode never drops: it records the projection and would_drop once, with no note", async () => {
+  let asked = 0;
+  const { db, s, notes, voiced } = await rigVoice(async () => (asked++, undefined));
+  (s.cfg as { longFootagePrecheckMode: string }).longFootagePrecheckMode = "log";
+  await advance(s, (await getEpisode(db, "ep_long"))!);
+  assert.equal((await getEpisode(db, "ep_long"))!.status, "scripted", "not dropped");
+  assert.equal(voiced(), 1, "the narrator is asked");
+  const [ev] = await db.query<{ detail: { mode: string; would_drop: boolean; pass: boolean; share: number; entries: string[] } }>(
+    `SELECT detail FROM events WHERE kind = 'long_footage_check' AND episode_id = 'ep_long'`,
+  );
+  assert.deepEqual([ev!.detail.mode, ev!.detail.would_drop, ev!.detail.pass, ev!.detail.share], ["log", true, false, 0]);
+  assert.equal(ev!.detail.entries.length, 2, "per-entry counts");
+  assert.equal((await db.query(`SELECT 1 FROM events WHERE kind = 'long_footage_skipped'`)).length, 0, "no skip list entry");
+  assert.deepEqual(notes.filter((x) => /footage/i.test(x)), [], "no footage note");
+  const n = asked;
+  await advance(s, (await getEpisode(db, "ep_long"))!);
+  assert.equal(asked, n, "measured once per episode");
+  await db.close();
+});
+
+test("log mode: a planned film records would_drop false and no note", async () => {
+  const { db, s, notes } = await rigVoice(async () => undefined, async () => 0, { doc: true, fixed_slot: true, topic: { franchise: "Zelda" } });
+  (s.cfg as { longFootagePrecheckMode: string }).longFootagePrecheckMode = "log";
+  await advance(s, (await getEpisode(db, "ep_long"))!);
+  const [ev] = await db.query<{ detail: { would_drop: boolean; kept?: boolean } }>(`SELECT detail FROM events WHERE kind = 'long_footage_check'`);
+  assert.deepEqual([ev!.detail.would_drop, ev!.detail.kept], [false, undefined]);
+  assert.deepEqual(notes.filter((x) => /footage/i.test(x)), [], "no footage note");
+  await db.close();
+});
+
+test("log mode leaves the skip lists and the slot cap alone", async () => {
+  const { db, s, drop } = await rankingPick();
+  (s.cfg as { longFootagePrecheckMode: string }).longFootagePrecheckMode = "log";
+  for (let i = 0; i < FOOTAGE_DROPS_PER_SLOT; i++) await drop("2026-12-11T17:00:00.000Z");
+  await drop("2026-12-11T17:00:00.000Z", { theme: "Resident Evil" });
+  const id = await maybeSelectLongform(s);
+  assert.ok(id, "picked despite the drops at its slot and its theme's skip");
+  assert.equal((await db.query(`SELECT 1 FROM events WHERE kind = 'long_footage_slot_left'`)).length, 0);
+  await db.close();
+  // The same in drop mode: the slot is left.
+  const d = await rankingPick();
+  for (let i = 0; i < FOOTAGE_DROPS_PER_SLOT; i++) await d.drop("2026-12-11T17:00:00.000Z");
+  assert.equal(await maybeSelectLongform(d.s), undefined);
+  await d.db.close();
+});

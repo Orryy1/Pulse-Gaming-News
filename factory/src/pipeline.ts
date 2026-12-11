@@ -4694,7 +4694,7 @@ export async function maybeSelectDocumentary(
     const waiting = await longUnfinished(db, now);
     if (waiting) return quiet("a written long video is not finished yet", { waiting });
     // LONG_FOOTAGE_PRECHECK: a slot that has lost FOOTAGE_DROPS_PER_SLOT topics to footage is left empty.
-    if (cfg.longFootagePrecheck && (await footageSlotSpent(s, due)))
+    if (footageDrops(cfg) && (await footageSlotSpent(s, due)))
       return quiet("this slot has lost its topics to footage", { slot: due.toISOString() });
   }
   const covered = (
@@ -4708,7 +4708,7 @@ export async function maybeSelectDocumentary(
   // LONG_FOOTAGE_PRECHECK: a documentary dropped for want of footage stays off the pick for LONG_FOOTAGE_SKIP_DAYS,
   // the writer's lists and the breakout picker's alike.
   const footageSkipped: string[] = [];
-  if (cfg.longFootagePrecheck && cfg.longFootageSkipDays > 0)
+  if (footageDrops(cfg) && cfg.longFootageSkipDays > 0)
     for (const r of await db.query<{ theme: string | null }>(
       `SELECT detail->>'theme' AS theme FROM events WHERE kind = 'long_footage_skipped' AND detail->>'documentary' = 'true' AND created_at > $1::timestamptz - make_interval(days => ${Math.round(cfg.longFootageSkipDays)})`,
       [now],
@@ -6386,7 +6386,7 @@ export async function maybeSelectLongform(
   }
   // LONG_FOOTAGE_PRECHECK: a slot that has lost FOOTAGE_DROPS_PER_SLOT rankings to footage gets no more (a versus or a
   // guide above, never measured, may still take it).
-  if (cfg.longFootagePrecheck && (await footageSlotSpent(s, due)))
+  if (footageDrops(cfg) && (await footageSlotSpent(s, due)))
     return quiet("this slot has lost its topics to footage", { slot: due.toISOString() });
   const covered = (
     await db.query<{ headline: string }>(
@@ -6419,7 +6419,7 @@ export async function maybeSelectLongform(
     .filter(Boolean);
   // LONG_FOOTAGE_PRECHECK: a topic dropped for want of footage stays off the list longer (LONG_FOOTAGE_SKIP_DAYS):
   // the footage it lacked rarely appears in two days.
-  if (cfg.longFootagePrecheck && cfg.longFootageSkipDays > 0)
+  if (footageDrops(cfg) && cfg.longFootageSkipDays > 0)
     for (const r of await db.query<{ theme: string | null }>(
       // A documentary's theme is its franchise ("Final Fantasy"), which must not take a ranking of that series off.
       `SELECT detail->>'theme' AS theme FROM events WHERE kind = 'long_footage_skipped' AND detail->>'documentary' IS DISTINCT FROM 'true' AND created_at > $1::timestamptz - make_interval(days => ${Math.round(cfg.longFootageSkipDays)})`,
@@ -8864,7 +8864,8 @@ async function stepScriptLongform(s: Services, ep: Episode): Promise<void> {
   let feedback: string[] = [];
   let draft: import("./editorial/longform.ts").LongformScript | undefined;
   // LONG_FOOTAGE_PRECHECK: once per video, when the plan first names its games, before any entry is written.
-  let footageChecked = !s.cfg.longFootagePrecheck;
+  // Only when it may drop (LONG_FOOTAGE_PRECHECK=true): in log mode the check before the voice records the projection.
+  let footageChecked = !footageDrops(s.cfg);
   // The plan names the games; their Steam facts are looked up once and every entry is written with them.
   const lookup = async (
     entries: Array<{ game_title: string; steam_search_term: string; year?: number; platforms?: string }>,
@@ -11009,11 +11010,12 @@ async function stepVoice(s: Services, ep: Episode): Promise<void> {
     // Narration already made (takes from a try that failed, its voice file, a voice event) is never thrown away.
     !(await hasNarration(s, ep.id))
   ) {
-    // Measured once: a pass, a planned film already noted, or an inconclusive answer in the last 6 hours (a retry does
-    // not ask Steam again) is not measured again.
+    // Measured once: a pass, a planned film already noted, a log-mode answer (in log mode), or an inconclusive answer in
+    // the last 6 hours (a retry does not ask Steam again) is not measured again.
+    const logOnly = !footageDrops(s.cfg);
     const [measured] = await s.db.query<{ n: number }>(
-      `SELECT 1 AS n FROM events WHERE episode_id = $1 AND kind = 'long_footage_check' AND detail->>'stage' = 'voice' AND (detail->>'pass' = 'true' OR detail->>'kept' = 'true' OR (detail->>'inconclusive' = 'true' AND created_at > $2::timestamptz - interval '${FOOTAGE_INCONCLUSIVE_HOURS} hours')) LIMIT 1`,
-      [ep.id, s.now()],
+      `SELECT 1 AS n FROM events WHERE episode_id = $1 AND kind = 'long_footage_check' AND detail->>'stage' = 'voice' AND (detail->>'pass' = 'true' OR detail->>'kept' = 'true' OR (detail->>'logged' = 'true' AND $3::boolean) OR (detail->>'inconclusive' = 'true' AND created_at > $2::timestamptz - interval '${FOOTAGE_INCONCLUSIVE_HOURS} hours')) LIMIT 1`,
+      [ep.id, s.now(), logOnly],
     );
     if (!measured) {
       const p = await longFootageProjection(s, scriptSupplyEntries(ep.script_json), {
@@ -11023,12 +11025,17 @@ async function stepVoice(s: Services, ep: Episode): Promise<void> {
         return undefined;
       });
       if (p) {
-        // A planned film is never dropped (footageDropAllowed): it is noted once and goes on.
-        const kept = !p.pass && !p.inconclusive && !footageDropAllowed(ep.factcheck_json);
+        // What the check would decide: a planned film is never dropped (footageDropAllowed), it is noted once and goes on.
+        const wouldDrop = !p.pass && !p.inconclusive && footageDropAllowed(ep.factcheck_json);
+        const kept = !logOnly && !p.pass && !p.inconclusive && !wouldDrop;
         await logEvent(s.db, ep.id, "long_footage_check", {
           stage: "voice",
+          mode: logOnly ? "log" : "drop",
           pass: p.pass,
           inconclusive: p.inconclusive,
+          would_drop: wouldDrop,
+          // Log mode: recorded once, compared later with the render's real shares (slate_share, moving_share).
+          ...(logOnly && !p.inconclusive ? { logged: true } : {}),
           ...(kept ? { kept: true } : {}),
           share: p.share,
           bare: p.bare,
@@ -11037,6 +11044,13 @@ async function stepVoice(s: Services, ep: Episode): Promise<void> {
         });
         if (p.inconclusive)
           log("warn", "long footage precheck inconclusive: a lookup failed, so the video goes on", { id: ep.id, unknown: p.unknown });
+        else if (logOnly)
+          log("info", "long footage precheck (log only): projection recorded, the video goes on", {
+            id: ep.id,
+            share: p.share,
+            bare: p.bare,
+            would_drop: wouldDrop,
+          });
         else if (kept) {
           log("warn", "long footage precheck: a planned film is short of footage, made anyway", {
             id: ep.id,
@@ -14630,6 +14644,27 @@ export function footageDropAllowed(fc: unknown): boolean {
   return typeof f.topic.theme === "string";
 }
 
+/** LONG_FOOTAGE_PRECHECK=true: drops, skip lists and the slot cap act; "log" only measures and records. */
+export function footageDrops(cfg: Pick<Config, "longFootagePrecheck" | "longFootagePrecheckMode">): boolean {
+  return cfg.longFootagePrecheck && cfg.longFootagePrecheckMode === "drop";
+}
+
+/** The episode's last footage projection (long_footage_check), for the render's own shares to be compared with. */
+async function lastProjection(
+  db: Services["db"],
+  id: string,
+): Promise<{ stage: string; share: number; bare: number; would_drop?: boolean; pass: boolean } | undefined> {
+  const [row] = await db
+    .query<{ detail: { stage: string; share: number; bare: number; would_drop?: boolean; pass: boolean } }>(
+      `SELECT detail FROM events WHERE episode_id = $1 AND kind = 'long_footage_check' ORDER BY id DESC LIMIT 1`,
+      [id],
+    )
+    .catch(() => []);
+  if (!row) return undefined;
+  const d = row.detail;
+  return { stage: d.stage, share: d.share, bare: d.bare, pass: d.pass, ...(d.would_drop !== undefined ? { would_drop: d.would_drop } : {}) };
+}
+
 /** LONG_FOOTAGE_PRECHECK: footage drops one slot may take before it is left empty (review, 11 Dec 2026). */
 export const FOOTAGE_DROPS_PER_SLOT = 3;
 
@@ -15976,10 +16011,13 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
       quiet: assets.quietMoments,
       clips: assets.clips,
     });
+    const projected = await lastProjection(s.db, ep.id);
     await logEvent(s.db, ep.id, "slate_share", {
       share: Math.round(slate.share * 1000) / 1000,
       plate: Math.round(slate.plateShare * 1000) / 1000,
       footage: Math.round(slate.footageShare * 1000) / 1000,
+      // LONG_FOOTAGE_PRECHECK: the episode's last projection beside the real share, to be compared later.
+      ...(projected ? { projection: projected } : {}),
     });
     if (slate.share > s.cfg.planSlateMax) {
       const line = `${Math.round(slate.share * 100)}% of the video would sit on the empty slate (the most allowed is ${Math.round(s.cfg.planSlateMax * 100)}%)`;
@@ -15995,8 +16033,11 @@ async function stepRenderLong(s: Services, ep: Episode): Promise<void> {
   if (freshPlan) {
     // The plan's own clip list (its shots index it; assets.clips may hold clips the render leaves out).
     const ms = movingShare({ shots: plan.shots, fps: plan.fps, words, clips });
+    const projected = await lastProjection(s.db, ep.id);
     await logEvent(s.db, ep.id, "moving_share", {
       ...ms,
+      // LONG_FOOTAGE_PRECHECK: the episode's last projection beside the real moving share, to be compared later.
+      ...(projected ? { projection: projected } : {}),
       // What the planner did: LONG_MOVING_FIRST, or a ranking under LONG_MIN_MOVING_SHARE.
       movingFirst:
         s.cfg.longMovingFirst ||

@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  claudeEnv,
   DEFAULT_POLICY,
   buildPrompt,
   claudeArgs,
@@ -325,4 +326,31 @@ test("saveState retries a locked rename (EPERM/EBUSY), copies as a last resort a
   // Any other error still throws.
   assert.throws(() => renameWithRetry(file, file + "x", () => { throw Object.assign(new Error("gone"), { code: "ENOENT" }); }));
   fsm.rmSync(dir, { recursive: true, force: true });
+});
+
+test("fix sessions never inherit the factory's API key (11-12 Dec 2026)", () => {
+  const env = claudeEnv({
+    ANTHROPIC_API_KEY: "k",
+    ANTHROPIC_AUTH_TOKEN: "t",
+    ANTHROPIC_WORKSPACE_ID: "w",
+    ANTHROPIC_BASE_URL: "http://x",
+    anthropic_model: "m",
+    PATH: "p",
+    USERPROFILE: "u",
+  });
+  assert.equal(env.ANTHROPIC_API_KEY, undefined);
+  assert.equal(env.ANTHROPIC_AUTH_TOKEN, undefined);
+  assert.equal(env.ANTHROPIC_WORKSPACE_ID, undefined);
+  assert.equal(env.ANTHROPIC_BASE_URL, undefined);
+  assert.equal(env.anthropic_model, undefined);
+  assert.equal(env.PATH, "p");
+  assert.equal(env.USERPROFILE, "u");
+});
+
+test("every Claude spawn in the gate passes the stripped environment", () => {
+  const src = fs.readFileSync(new URL("../src/handsoff/gate.ts", import.meta.url), "utf8");
+  const spawns = src.match(/\bspawn(?:Sync)?\(\s*(?:exe|l\.exe)\b/g) ?? [];
+  const envs = src.match(/env: claudeEnv\(\)/g) ?? [];
+  assert.ok(spawns.length >= 3);
+  assert.equal(envs.length, spawns.length);
 });

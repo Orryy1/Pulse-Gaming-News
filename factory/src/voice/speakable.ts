@@ -389,6 +389,8 @@ export const SAID_AS_LETTERS = new Set(
     "MI UN UK US USA EU BBC CNN HBO ABC NBC CBS ESPN DC MC BMG MCM ASC ROG TGG SNK NIS IGDB SEO GOG NPD FIA " +
     // Added 12 Dec 2026 (engine): the voice spelled these out, which is right, but the audit logged them as unknown.
     "THQ DMCA NHK BBFC " +
+    // 12 Dec 2026 (Spyro ranking): the PlayStation's fan name, said as letters on purpose.
+    "PSX " +
     // Titles and series said as letters.
     "ODST GTAO DMZ MSX VG IOS MIA FF RE MW BO RDR CEO COO CFO CTO VP PR HR NDA MFA DJ PT TD RC FM AM PM ET PT GMT UTC ID BC"
   )
@@ -468,6 +470,13 @@ export function studioFigureSaid(fig: string): string[][] {
 
 const SAID_AS_WORDS: Array<[RegExp, Said]> = [
   ...DIGIT_STUDIOS,
+  // Ranks before a name are said in full (12 Dec 2026: "Sgt. Byrd" in the Spyro ranking came out "C to B Bird",
+  // "Jagd. Bird" and "Saldi" across three takes). "Lt." needs its full stop: "LT" alone is the trigger button.
+  // A rank that ends a sentence ("He retired a Capt. The next year...") keeps its full stop, so the sentence still ends.
+  [/\bSgt\.?(?=\s+(?!(?:The|He|She|It|They|We|You|I|In|On|At|But|And|So|This|That|After|When|Then)\b)[A-Z])/g, "Sergeant"],
+  [/\bCpl\.?(?=\s+(?!(?:The|He|She|It|They|We|You|I|In|On|At|But|And|So|This|That|After|When|Then)\b)[A-Z])/g, "Corporal"],
+  [/\bCapt\.?(?=\s+(?!(?:The|He|She|It|They|We|You|I|In|On|At|But|And|So|This|That|After|When|Then)\b)[A-Z])/g, "Captain"],
+  [/\bLt\.(?=\s+(?!(?:The|He|She|It|They|We|You|I|In|On|At|But|And|So|This|That|After|When|Then)\b)[A-Z])/g, "Lieutenant"],
   [/\bGOTYs\b/g, "Game of the Year awards"],
   [/\bGOTY\b/g, "Game of the Year"],
   [/\b1UP\b/g, "one-up"],

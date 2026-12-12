@@ -263,3 +263,18 @@ test("abbreviations the voice already spells right are not reported as unknown (
   const list = { THQ: entry("and THQ released"), DMCA: entry("sending DMCA takedown"), NHK: entry("2020 NHK fan"), BBFC: entry("to the BBFC,") };
   assert.equal(unknownDigestLine(list as never), undefined);
 });
+
+test("ranks before a name are said in full; PSX is said as letters (Spyro ranking, 12 Dec 2026)", async () => {
+  const { sayAbbreviations, SAID_AS_LETTERS } = await import("../src/voice/speakable.ts");
+  assert.equal(sayAbbreviations("Sgt. Byrd, Sparx and Hunter"), "Sergeant Byrd, Sparx and Hunter");
+  assert.equal(sayAbbreviations("Sgt. Byrd's jetpack"), "Sergeant Byrd's jetpack");
+  assert.equal(sayAbbreviations("Sgt Byrd"), "Sergeant Byrd");
+  assert.equal(sayAbbreviations("Cpl. Hicks and Capt. Price"), "Corporal Hicks and Captain Price");
+  assert.equal(sayAbbreviations("Lt. Surge"), "Lieutenant Surge");
+  // "LT" without a full stop is the trigger button and stays letters.
+  assert.equal(sayAbbreviations("hold LT to aim"), "hold LT to aim");
+  // A rank ending a sentence keeps its full stop: the next sentence opener is not a name.
+  assert.equal(sayAbbreviations("He retired a Capt. The next year he left."), "He retired a Capt. The next year he left.");
+  assert.equal(sayAbbreviations("promoted to Lt. In 1944 he"), "promoted to Lt. In 1944 he");
+  assert.ok(SAID_AS_LETTERS.has("PSX"));
+});

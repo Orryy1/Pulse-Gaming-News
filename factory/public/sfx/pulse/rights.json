@@ -1,0 +1,82 @@
+{
+  "schema": "pulse-audio-rights-v1",
+  "sfx": [
+    {
+      "file": "pulse/slice.mp3",
+      "sha256": "26a454dc9d1f5415e38c68b79c0030a4d0787d45a34e8f35725527d1d9fd0fce",
+      "origin": "Original procedural synthesis, src/tools/sfxlab/pulse.py",
+      "licence": "Pulse Gaming original. No external recordings or samples.",
+      "finishing": "48 kHz stereo, K-weighted level match, 256 kbps MP3"
+    },
+    {
+      "file": "pulse/open-D.mp3",
+      "sha256": "d292e3108383aca8b1070ea3ecf8dec74898038c4772a0351bd18628f5d60850",
+      "origin": "Original procedural synthesis, src/tools/sfxlab/pulse.py",
+      "licence": "Pulse Gaming original. No external recordings or samples.",
+      "finishing": "48 kHz stereo, K-weighted level match, 256 kbps MP3"
+    },
+    {
+      "file": "pulse/rank-D.mp3",
+      "sha256": "a2834bc9789543a7fbf52b5607ead52f3590febb1e7cdbf9363ddc8ef9d1f46f",
+      "origin": "Original procedural synthesis, src/tools/sfxlab/pulse.py",
+      "licence": "Pulse Gaming original. No external recordings or samples.",
+      "finishing": "48 kHz stereo, K-weighted level match, 256 kbps MP3"
+    },
+    {
+      "file": "pulse/chapter-D.mp3",
+      "sha256": "c92239fb56784d3f7c0d3664f4b6c81cc470ca12e337665af64a6e8337bc3c3a",
+      "origin": "Original procedural synthesis, src/tools/sfxlab/pulse.py",
+      "licence": "Pulse Gaming original. No external recordings or samples.",
+      "finishing": "48 kHz stereo, K-weighted level match, 256 kbps MP3"
+    },
+    {
+      "file": "pulse/win-D.mp3",
+      "sha256": "2c0f34a7ebe0f49b6f2ce63e4289d7a1f1a009e7bf186344b199bdde124943a7",
+      "origin": "Original procedural synthesis, src/tools/sfxlab/pulse.py",
+      "licence": "Pulse Gaming original. No external recordings or samples.",
+      "finishing": "48 kHz stereo, K-weighted level match, 256 kbps MP3"
+    },
+    {
+      "file": "pulse/rise-D.mp3",
+      "sha256": "5d355cadd01057894322aecda02917bce9528109f616beb61d63b57232bcdcca",
+      "origin": "Original procedural synthesis, src/tools/sfxlab/pulse.py",
+      "licence": "Pulse Gaming original. No external recordings or samples.",
+      "finishing": "48 kHz stereo, K-weighted level match, 256 kbps MP3"
+    },
+    {
+      "file": "pulse/open-E.mp3",
+      "sha256": "8945fc72c4c6a759e88a72f32c68d86bf9c286b34eb455544c212492be280a4b",
+      "origin": "Original procedural synthesis, src/tools/sfxlab/pulse.py",
+      "licence": "Pulse Gaming original. No external recordings or samples.",
+      "finishing": "48 kHz stereo, K-weighted level match, 256 kbps MP3"
+    },
+    {
+      "file": "pulse/rank-E.mp3",
+      "sha256": "a91b22f02b77685cbbba8b4ea4f5a5ab59ab8f9377d633809558aba3c36f00c8",
+      "origin": "Original procedural synthesis, src/tools/sfxlab/pulse.py",
+      "licence": "Pulse Gaming original. No external recordings or samples.",
+      "finishing": "48 kHz stereo, K-weighted level match, 256 kbps MP3"
+    },
+    {
+      "file": "pulse/chapter-E.mp3",
+      "sha256": "f1aa45a5e49665d6098d9f4d0a56ae9aa5436fb8c5c7ba32a958014ea39404ce",
+      "origin": "Original procedural synthesis, src/tools/sfxlab/pulse.py",
+      "licence": "Pulse Gaming original. No external recordings or samples.",
+      "finishing": "48 kHz stereo, K-weighted level match, 256 kbps MP3"
+    },
+    {
+      "file": "pulse/win-E.mp3",
+      "sha256": "8138e47cb5a3aa7caec0ac4c38005f37d226b5205472be29fa436a735905b569",
+      "origin": "Original procedural synthesis, src/tools/sfxlab/pulse.py",
+      "licence": "Pulse Gaming original. No external recordings or samples.",
+      "finishing": "48 kHz stereo, K-weighted level match, 256 kbps MP3"
+    },
+    {
+      "file": "pulse/rise-E.mp3",
+      "sha256": "f6120970fa46ecad79de3db6f185ef08c2a981f6ee8f0a5a8703f8c4cea7a72f",
+      "origin": "Original procedural synthesis, src/tools/sfxlab/pulse.py",
+      "licence": "Pulse Gaming original. No external recordings or samples.",
+      "finishing": "48 kHz stereo, K-weighted level match, 256 kbps MP3"
+    }
+  ]
+}

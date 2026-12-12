@@ -138,6 +138,7 @@ import {
   startGameWarmer,
   startSiteIndexNow,
 } from "./web/routes.ts";
+import { applyPublicHeaders } from "./web/public-headers.ts";
 import {
   releaseTransientSkips,
   replyToChannelComments,
@@ -322,6 +323,7 @@ export function createApp(
   state: { lastTick?: string; lastError?: string; lastLongTick?: string },
 ) {
   return async (req: http.IncomingMessage, res: http.ServerResponse) => {
+    applyPublicHeaders(res);
     const url = new URL(req.url ?? "/", "http://local");
     const send = (code: number, html: string) =>
       res

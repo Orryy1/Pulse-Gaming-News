@@ -60,6 +60,7 @@ async function metadata(args, consume) {
     diagnostic = (diagnostic + data).slice(-750);
   });
   const lines = createInterface({ input: job.stdout, crlfDelay: Infinity });
+  /** @type {Promise<void>} */
   const result = new Promise((resolve, reject) => {
     job.once("error", reject);
     job.once("close", (code) =>

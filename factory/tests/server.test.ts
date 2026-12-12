@@ -26,6 +26,8 @@ test("approve links need a valid token, show a confirmation on GET and act only 
     const t = signToken("approve:ep1", cfg.appSecret, 600);
     const get = await fetch(`${base}/episodes/ep1/approve?t=${t}`);
     assert.equal(get.status, 200);
+    assert.equal(get.headers.get("x-frame-options"), "SAMEORIGIN");
+    assert.match(get.headers.get("content-security-policy") ?? "", /frame-ancestors 'self'/);
     assert.match(await get.text(), /Approve and publish/);
     assert.equal((await getEpisode(db, "ep1"))!.status, "awaiting_approval", "GET never acts");
     const rejectToken = signToken("reject:ep1", cfg.appSecret, 600);
@@ -55,6 +57,7 @@ test("the heartbeat guard's two health routes answer 200 while the server is up 
     for (const p of ["/api/health/zero-stop", "/api/health/sla"]) {
       const r = await fetch(base + p);
       assert.equal(r.status, 200, p);
+      assert.equal(r.headers.get("x-content-type-options"), "nosniff");
       assert.equal(((await r.json()) as { ok: boolean }).ok, true);
     }
   } finally {

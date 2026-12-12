@@ -252,3 +252,14 @@ test("names the voice got wrong are respelt for it and shown as written", () => 
     "Technical director Obbuh Vermeij said so, and tohst fixed it.",
   );
 });
+
+test("abbreviations the voice already spells right are not reported as unknown (12 Dec 2026 audit)", async () => {
+  const { SAID_AS_LETTERS } = await import("../src/voice/speakable.ts");
+  const { unknownDigestLine } = await import("../src/voice/pronounce.ts");
+  for (const t of ["THQ", "DMCA", "NHK", "BBFC", "HDMI", "GPS", "GOG", "NPD", "FIA", "FAQ"]) {
+    assert.ok(SAID_AS_LETTERS.has(t), `${t} is said as letters`);
+  }
+  const entry = (heard: string) => ({ count: 1, first: "2026-12-10T00:00:00Z", last: "2026-12-10T00:00:00Z", episodes: ["ep_x"], heard });
+  const list = { THQ: entry("and THQ released"), DMCA: entry("sending DMCA takedown"), NHK: entry("2020 NHK fan"), BBFC: entry("to the BBFC,") };
+  assert.equal(unknownDigestLine(list as never), undefined);
+});

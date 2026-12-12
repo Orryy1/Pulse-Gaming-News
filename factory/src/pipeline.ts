@@ -2374,8 +2374,13 @@ export async function maybeSelect(s: Services): Promise<string | undefined> {
           })
         : undefined;
     if (seated) {
-      // WHY_PASS_FALLBACK: the seat may go to the slot's fallback Short (news, ranking or spare), said as such.
-      const [filled] = await db.query(`SELECT 1 FROM events WHERE episode_id = $1 AND kind = 'why_pass_fill'`, [seated]);
+      // WHY_PASS_FALLBACK: the seat may go to the slot's fallback Short (news or ranking), said as such.
+      // A ready spare moved into the slot is not in production: it takes no seat.
+      const [filled] = await db.query<{ kind: string | null }>(
+        `SELECT detail->>'kind' AS kind FROM events WHERE episode_id = $1 AND kind = 'why_pass_fill'`,
+        [seated],
+      );
+      if (filled?.kind === "spare") return seated;
       log("info", filled ? "why slot's fallback Short took the spare production seat" : "why slot took the spare production seat", {
         id: seated,
         producing,
@@ -3928,6 +3933,9 @@ export async function whyPassFill(
   const now = s.now();
   // Another lane took the slot meanwhile: nothing to fill.
   if ((await takenSlots(db)).some((t) => t.getTime() === due.getTime())) return undefined;
+  // A slot the 03:00 rule emptied on purpose for a breaking story stays empty.
+  const [bumped] = await db.query(`SELECT 1 FROM settings WHERE key = $1`, [`weekly_tried:bumped:${due.toISOString()}`]);
+  if (bumped) return undefined;
   if (await weeklyTried(db, `whyfill:${due.toISOString()}`)) return undefined;
   const empty = async (why: string): Promise<undefined> => {
     log("info", "why slot passed and the fallback found nothing fair; the slot stays empty", {

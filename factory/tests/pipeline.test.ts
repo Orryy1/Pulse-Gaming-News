@@ -2706,7 +2706,8 @@ test("WHY_PASS_FALLBACK: a ready run spare goes first; with no news, an evergree
   const spent = await passedWhySlot();
   for (const n of [1, 2, 3])
     await spent.db.query(
-      `INSERT INTO episodes (id, story_hash, status, story_json, lane) VALUES ($1, $2, 'rejected', '{"headline":"x","items":[],"gameHint":"Doom"}', 'news')`,
+      `INSERT INTO episodes (id, story_hash, status, story_json, lane, created_at)
+       VALUES ($1, $2, 'rejected', '{"headline":"x","items":[],"gameHint":"Doom"}', 'news', '2026-12-12T16:30:00Z')`,
       [`ep_drop${n}`, `why:drop-${n}`],
     );
   const filled = await maybeSelectWhy(spent.s);
@@ -2715,6 +2716,20 @@ test("WHY_PASS_FALLBACK: a ready run spare goes first; with no news, an evergree
   const [fill] = await spent.db.query<{ detail: { passed: string } }>(`SELECT detail FROM events WHERE kind = 'why_pass_fill'`);
   assert.match(fill!.detail.passed, /failed their checks 3 times/);
   await spent.db.close();
+
+  // A slot the 03:00 rule emptied for a breaking story stays empty, even once the Why retries are spent.
+  const bumped = await passedWhySlot();
+  await bumped.db.query(`INSERT INTO settings (key, value) VALUES ('weekly_tried:bumped:2026-12-12T18:30:00.000Z', 'yes')`);
+  for (const n of [1, 2, 3])
+    await bumped.db.query(
+      `INSERT INTO episodes (id, story_hash, status, story_json, lane, created_at)
+       VALUES ($1, $2, 'rejected', '{"headline":"x","items":[],"gameHint":"Doom"}', 'news', '2026-12-12T16:30:00Z')`,
+      [`ep_drop${n}`, `why:drop-${n}`],
+    );
+  assert.equal(await maybeSelectWhy(bumped.s), undefined);
+  assert.equal((await bumped.db.query(`SELECT 1 FROM episodes WHERE status <> 'rejected'`)).length, 0);
+  assert.equal(bumped.f.selections ?? 0, 0);
+  await bumped.db.close();
 });
 
 test("WHY_PASS_FALLBACK: a Why step that fails still falls back; WHY_PASS_FALLBACK=false keeps the old empty slot", async () => {

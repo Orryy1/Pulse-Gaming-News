@@ -3577,15 +3577,16 @@ export async function maybeSelectWhy(s: Services): Promise<string | undefined> {
   const tryKey = `why:${due.toISOString()}${dropped.length ? `:${dropped.length}` : ""}`;
   if (await weeklyTried(db, tryKey)) {
     // A slot already passed (by an earlier tick, or by the code before a restart) still gets its one fallback, read
-    // from its why_passed line; once that is tried, nothing more is read.
+    // from its why_passed line (or, for a retry after a dropped fallback pick, the reason that fallback carried);
+    // once every try is used, nothing more is read.
     if (!cfg.whyPassFallback) return undefined;
-    const [tried] = await db.query(`SELECT 1 FROM settings WHERE key = $1`, [
-      `weekly_tried:whyfill:${due.toISOString()}`,
-    ]);
+    const fillKey = await whyFillTryKey(db, due);
+    if (!fillKey) return undefined;
+    const [tried] = await db.query(`SELECT 1 FROM settings WHERE key = $1`, [`weekly_tried:${fillKey}`]);
     if (tried) return undefined;
     const [prior] = await db.query<{ reason: string | null }>(
-      `SELECT detail->>'reason' AS reason FROM events
-        WHERE kind = 'why_passed' AND created_at > $1::timestamptz - interval '1 day' AND detail->>'slot_at' = $2
+      `SELECT COALESCE(detail->>'reason', detail->>'passed') AS reason FROM events
+        WHERE kind IN ('why_passed','why_pass_fill') AND created_at > $1::timestamptz - interval '1 day' AND detail->>'slot_at' = $2
         ORDER BY created_at DESC LIMIT 1`,
       [now, due.toISOString()],
     );
@@ -3916,12 +3917,31 @@ async function whyForDueSlot(
 }
 
 /**
+ * WHY_FILL_RETRIES: a fallback Short dropped by its own checks (fact-check, word count) or failed frees the slot, and
+ * the slot gets one more fallback pick rather than go by empty (12 Dec 2026: the Armored Core fallback failed its
+ * fact-check at 17:13 and 18:30 was left empty). A fallback that reached YouTube (or began uploading) never frees
+ * its slot for another, so a slot is never doubled. Undefined once every retry is used.
+ */
+const WHY_FILL_RETRIES = 1;
+async function whyFillTryKey(db: Db, due: Date): Promise<string | undefined> {
+  const [row] = await db.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM events ev JOIN episodes e ON e.id = ev.episode_id
+      WHERE ev.kind = 'why_pass_fill' AND ev.detail->>'made' = 'true' AND ev.detail->>'slot_at' = $1
+        AND e.status IN ('failed','rejected') AND e.youtube_video_id IS NULL AND e.upload_session_uri IS NULL`,
+    [due.toISOString()],
+  );
+  const n = Number(row?.n ?? 0);
+  if (n > WHY_FILL_RETRIES) return undefined;
+  return `whyfill:${due.toISOString()}${n ? `:${n}` : ""}`;
+}
+
+/**
  * WHY_PASS_FALLBACK (on unless "false"): a due Why slot the Why steps left empty takes one Short from the usual
  * selection instead, so it goes out at the slot's time: first the news pick a news slot would make (fresh, corroborated
  * or an allowed rumour, not yet seen, not covered by a big story, ranked the same way), then an evergreen ranking. The
  * game day cap holds strictly here (a capped game's stories and topics are left out, never all kept), and the day's
- * Shorts target, SHORTS_PER_DAY_MAX and a big story's claim on filler slots still apply. Tried once per slot; with
- * nothing fair, the slot stays empty and one line says why.
+ * Shorts target, SHORTS_PER_DAY_MAX and a big story's claim on filler slots still apply. Tried once per slot (once
+ * more after a dropped pick, WHY_FILL_RETRIES); with nothing fair, the slot stays empty and one line says why.
  */
 export async function whyPassFill(
   s: Services,
@@ -3936,7 +3956,8 @@ export async function whyPassFill(
   // A slot the 03:00 rule emptied on purpose for a breaking story stays empty.
   const [bumped] = await db.query(`SELECT 1 FROM settings WHERE key = $1`, [`weekly_tried:bumped:${due.toISOString()}`]);
   if (bumped) return undefined;
-  if (await weeklyTried(db, `whyfill:${due.toISOString()}`)) return undefined;
+  const fillKey = await whyFillTryKey(db, due);
+  if (!fillKey || (await weeklyTried(db, fillKey))) return undefined;
   const empty = async (why: string): Promise<undefined> => {
     log("info", "why slot passed and the fallback found nothing fair; the slot stays empty", {
       slot: due.toISOString(),

@@ -23,7 +23,9 @@ test("public responses retain security headers and stricter route privacy", asyn
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   for (const path of ["/missing", "/private"]) {
-    const response = await fetch("http://127.0.0.1:" + address.port + path);
+    const response: Response = await fetch(
+      "http://127.0.0.1:" + address.port + path,
+    );
     const headers = response.headers;
     assert.equal(await response.text(), "test");
     assert.equal(response.status, path === "/missing" ? 404 : 200);

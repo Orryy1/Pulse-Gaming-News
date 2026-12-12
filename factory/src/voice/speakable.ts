@@ -387,6 +387,8 @@ export const SAID_AS_LETTERS = new Set(
     // Companies, studios, outlets and bodies said as letters.
     "GTA EA IGN CJ DMA CDPR WB SIE MS AMD NBA NFL NHL UFC WWE MLB GDC CES BAFTA ESRB VGC IWGB SAG STJV KGB FBI CIA " +
     "MI UN UK US USA EU BBC CNN HBO ABC NBC CBS ESPN DC MC BMG MCM ASC ROG TGG SNK NIS IGDB SEO GOG NPD FIA " +
+    // Added 12 Dec 2026 (engine): the voice spelled these out, which is right, but the audit logged them as unknown.
+    "THQ DMCA NHK BBFC " +
     // Titles and series said as letters.
     "ODST GTAO DMZ MSX VG IOS MIA FF RE MW BO RDR CEO COO CFO CTO VP PR HR NDA MFA DJ PT TD RC FM AM PM ET PT GMT UTC ID BC"
   )

@@ -2611,6 +2611,64 @@ test("WHY_PASS_FALLBACK: a Why slot the editor passes on takes the usual news pi
   await db.close();
 });
 
+test("WHY_FILL_RETRIES: a fallback pick that fails its own checks frees the slot for one more pick, then no more", async () => {
+  const { db, s, setClock } = await passedWhySlot({ evergreenEnabled: true });
+  // With the one fresh news story used, the retry falls to an evergreen ranking.
+  (s as unknown as { discoverEvergreen: unknown }).discoverEvergreen = async () => [
+    { name: "Resident Evil", source: "franchise seed" },
+  ];
+  const llm = s.llm;
+  (s as unknown as { llm: unknown }).llm = {
+    ...llm,
+    structured: async (o: Parameters<typeof llm.structured>[0]) =>
+      o.site !== "evergreen.topic"
+        ? llm.structured(o)
+        : {
+            candidate_index: 0,
+            format: "ranking",
+            theme: "Resident Evil",
+            title_idea: "Every Resident Evil Ranked",
+            criterion: "How well each one scares",
+            reason: "loved series",
+          },
+  };
+  const first = await maybeSelectWhy(s);
+  assert.ok(first, "the passed slot takes a fallback Short");
+  // 12 Dec 2026: the Armored Core fallback failed its fact-check twice and was dropped, leaving 18:30 empty.
+  await db.query(`UPDATE episodes SET status = 'rejected' WHERE id = $1`, [first]);
+  setClock(new Date("2026-12-12T17:15:00Z"));
+  const second = await maybeSelectWhy(s);
+  assert.ok(second, "the freed slot gets one more fallback pick");
+  assert.notEqual(second, first);
+  assert.equal(new Date((await getEpisode(db, second!))!.slot_at!).toISOString(), "2026-12-12T18:30:00.000Z");
+  const fills = await db.query<{ detail: { made: boolean; passed: string } }>(
+    `SELECT detail FROM events WHERE kind = 'why_pass_fill' ORDER BY created_at`,
+  );
+  assert.equal(fills.length, 2);
+  assert.ok(fills.every((f) => f.detail.made));
+  assert.equal(fills[1]!.detail.passed, fills[0]!.detail.passed, "the retry carries the original pass reason");
+  // While the retry is still in production, nothing more is picked.
+  setClock(new Date("2026-12-12T17:20:00Z"));
+  assert.equal(await maybeSelectWhy(s), undefined);
+  // The retry is dropped too: the slot's retries are used and it stays empty.
+  await db.query(`UPDATE episodes SET status = 'failed' WHERE id = $1`, [second]);
+  setClock(new Date("2026-12-12T17:25:00Z"));
+  assert.equal(await maybeSelectWhy(s), undefined);
+  assert.equal((await db.query(`SELECT 1 FROM events WHERE kind = 'why_pass_fill'`)).length, 2);
+  await db.close();
+});
+
+test("WHY_FILL_RETRIES: a fallback that reached YouTube never frees its slot for another, even once failed", async () => {
+  const { db, s, setClock } = await passedWhySlot({ evergreenEnabled: true });
+  const first = await maybeSelectWhy(s);
+  assert.ok(first);
+  await db.query(`UPDATE episodes SET status = 'failed', youtube_video_id = 'YTFILL1' WHERE id = $1`, [first]);
+  setClock(new Date("2026-12-12T17:15:00Z"));
+  assert.equal(await maybeSelectWhy(s), undefined, "no second Short for a slot YouTube may still publish");
+  assert.equal((await db.query(`SELECT 1 FROM events WHERE kind = 'why_pass_fill'`)).length, 1);
+  await db.close();
+});
+
 test("WHY_PASS_FALLBACK: a slot passed before a restart (no fallback tried yet) still gets its one fallback", async () => {
   const { db, f, s } = await passedWhySlot();
   // The code before the deploy passed the 18:30 slot: its try is spent and its why_passed line written.

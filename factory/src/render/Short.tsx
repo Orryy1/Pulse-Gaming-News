@@ -23,7 +23,7 @@ import {
   Finish,
   focusPosition,
   Scrim,
-  TurnFlash,
+  TurnWipe,
 } from "./components/Background.tsx";
 import {
   Captions,
@@ -60,7 +60,8 @@ import { storyYearOf } from "./components/vertical/pulse/map.ts";
 import { VFiller, VFreezeLabel } from "./components/vertical/craft.tsx";
 import { HOUSE, SHORT_TRACK_FRAMES, cardData, spanWindow } from "./shortcraft.ts";
 import { arbitrate, keptSpan, OPENING_LABEL_FRAMES, overlaySpans, shelfStepsBack, shortLayout, yieldingSpans } from "./cleanframe.ts";
-import { lowerLineSize, silenceDipAt } from "./untemplate.ts";
+import { lowerLineSize, LOWER_WIDTH, silenceDipAt } from "./untemplate.ts";
+import { lowerTitleSize } from "./shortTypography.ts";
 import { peopleGroups } from "./people.ts";
 import { PeopleRow, TracklistCard } from "./components/PeopleInsets.tsx";
 import { MentionCompanionView, MentionInsetView } from "./components/MentionInsets.tsx";
@@ -79,7 +80,7 @@ import { musicDipAt } from "./gamebed.ts";
 import { BoardMarks, BoardMode } from "./components/EvidenceStyle.tsx";
 import { LiveProofBadge } from "./components/LiveProofBadge.tsx";
 import { PressCollage } from "./components/PressCollage.tsx";
-import { planMotionSfxCues } from "./motionSfx.ts";
+import { shortMix } from "./pulseMix.ts";
 
 /** Bare names are brand files in public/; anything else is a full URL. */
 /** Frames the new-look motif sting lasts after the hook (0.47s crisp frosted wipe, zero 1s blackout dip). */
@@ -157,12 +158,12 @@ const ThenYear: React.FC<{ year: string; accent: string }> = ({ year, accent }) 
  */
 const LowerLine: React.FC<{ text: string; accent: string; frames: number }> = ({ text, accent, frames }) => {
   const frame = useCurrentFrame();
-  const size = lowerLineSize(text) ?? 52;
+  const size = lowerTitleSize(text, lowerLineSize(text) ?? 52, LOWER_WIDTH);
   const o = interpolate(frame, [0, 6, Math.max(7, frames - 8), Math.max(8, frames)], [0, 1, 1, 0], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
-  const x = interpolate(frame, [0, 8], [-40, 0], { extrapolateRight: "clamp" });
+  const x = interpolate(frame, [0, 8], [-40, 8], { extrapolateRight: "clamp" });
   return (
     <div
       style={{
@@ -177,21 +178,22 @@ const LowerLine: React.FC<{ text: string; accent: string; frames: number }> = ({
         pointerEvents: "none",
       }}
     >
-      <div style={{ width: 10, background: accent }} />
+      <div style={{ width: 14, marginRight: 6, background: accent, transform: "skewX(-7deg)" }} />
       <div
         style={{
-          background: "rgba(5,5,7,0.78)",
+          position: "relative",
           padding: "14px 22px 12px",
           fontFamily: DISPLAY,
+          fontKerning: "none",
           fontSize: size,
           lineHeight: 1.05,
-          color: "#fff",
+          color: COLOUR.paper,
           whiteSpace: "nowrap",
           textTransform: "uppercase",
-          letterSpacing: 0.5,
         }}
       >
-        {text}
+        <div style={{ position: "absolute", inset: 0, background: "rgba(9,10,14,0.9)", transform: "skewX(-7deg)" }} />
+        <span style={{ position: "relative" }}>{text}</span>
       </div>
     </div>
   );
@@ -669,6 +671,11 @@ export const Short: React.FC<ShortProps> = (props) => {
   // label comes back on every close as on the card's (the rumour flag must show).
   const openShape = props.shape?.open ?? "card";
   const closeShape = props.shape?.close ?? "card";
+  // The series strip occupies the rail's row only on an actual poster.
+  const stripOn = poster && props.seriesCover && (
+    (openShape === "card" && frame < posterEnd && !headlineAside) ||
+    (closeShape === "card" && frame >= Math.max(loopStart, durationInFrames - 2 * fps))
+  );
   const labelOpacity = !clean
     ? 1
     : frame >= layout.loopFrom
@@ -822,6 +829,7 @@ export const Short: React.FC<ShortProps> = (props) => {
           )}
         </Sequence>
       ))}
+      <TurnWipe turns={plan.turns} accent={accent} />
       {scenes.map((x, k) => (
         <Sequence key={`scene${k}`} from={x.from} durationInFrames={x.to - x.from} layout="none">
           <CodeSceneView
@@ -1136,7 +1144,7 @@ export const Short: React.FC<ShortProps> = (props) => {
           above, the hero picture, the captions and the right-hand rail. Only at his two or three moments
           (src/render/mascot.ts): the reveal, the joke or twist and the verdict; he never talks. */}
       {pipShown.length ? <PipReactions moments={pipShown} /> : null}
-      {clean ? null : (
+      {clean || stripOn ? null : (
         <ProgressRail
           segments={props.segments}
           accent={accent}
@@ -1159,7 +1167,6 @@ export const Short: React.FC<ShortProps> = (props) => {
             : undefined
         }
       />}
-      <TurnFlash turns={plan.turns} accent={accent} />
       {props.reply && replyFrames > 0 ? (
         <Sequence from={0} durationInFrames={replyFrames} layout="none">
           <CommentCard handle={props.reply.handle} text={props.reply.text} frames={replyFrames} accent={accent} />
@@ -1186,21 +1193,25 @@ export const Short: React.FC<ShortProps> = (props) => {
         </Sequence>
       ) : null}
 
-      {/* The soundscape (src/render/soundscape.ts) + Wave 17 motion-synced v4 SFX (src/render/motionSfx.ts). */}
-      {[
-        ...plan.sfx,
-        ...planMotionSfxCues({
-          fps,
-          durationInFrames,
-          existingCues: plan.sfx,
-          pressCollages: props.pressCollages,
-          showLiveProofBadge: Boolean(props.ownWork && !props.mascot),
-          cameraMoveFrames: (plan.craft?.moves ?? []).map((m) => Math.round(m.at * fps)),
-          statCardFrames: props.segments
-            .filter((s) => s.visual && ["stat", "score", "price", "compare", "bar"].includes(s.visual.kind))
-            .map((s) => Math.round(s.start * fps)),
+      {shortMix({
+        fps,
+        durationInFrames,
+        turns: plan.turns,
+        soundPlan: plan.soundPlan,
+        existingCues: plan.sfx,
+        quiet: [
+          ...quoteSpans.map(q => ({ from: q.from, to: q.from + q.frames })),
+          ...(plan.silences ?? []),
+        ],
+        pressCollages: props.pressCollages,
+        showLiveProofBadge: Boolean(props.ownWork && !props.mascot),
+        cameraMoveFrames: (plan.craft?.moves ?? []).map(m => m.at),
+        statCardFrames: props.segments.flatMap((s, i) => {
+          if (!s.visual || !["stat", "score", "price", "compare", "bar"].includes(s.visual.kind)) return [];
+          const card = cardAt(i);
+          return card && card.len > 0 ? [card.from] : [];
         }),
-      ].map((cue, i) => (
+      }).map((cue, i) => (
         <Sequence
           key={`sfx${i}`}
           from={cue.frame}
@@ -1233,7 +1244,7 @@ export const Short: React.FC<ShortProps> = (props) => {
       {/* GAME_AUDIO_BED: the footage's own sound, already ducked, cut and faded (src/assets/gameaudio.ts). */}
       {props.gameBed ? <Audio src={props.gameBed.src} /> : null}
       {props.musicSrc ? (
-        <Audio src={resolveSrc(props.musicSrc)!} volume={musicVolume} loop />
+        <Audio src={resolveSrc(props.musicSrc)!} volume={musicVolume} loop loopVolumeCurveBehavior="extend" />
       ) : null}
       <span style={{ display: "none" }}>{frame}</span>
     </AbsoluteFill>

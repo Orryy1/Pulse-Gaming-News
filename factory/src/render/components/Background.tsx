@@ -19,6 +19,7 @@ import {
   creditFade,
   cutPunch,
   moveTransform,
+  turnSweep,
   type MovePreset,
 } from "../motion.ts";
 import { BANDS, CREDIT_TOP, SAFE, WIDTH } from "../layout.ts";
@@ -553,24 +554,26 @@ export const Finish: React.FC<{ grainSrc: string; vignette?: number; bright?: bo
   );
 };
 
-/** Three-frame accent flash at the two turns of the story. */
-export const TurnFlash: React.FC<{ turns: number[]; accent: string }> = ({
+/** A short rake across the picture at the hook and verdict cuts, behind all text. */
+export const TurnWipe: React.FC<{ turns: number[]; accent: string }> = ({
   turns,
   accent,
 }) => {
   const frame = useCurrentFrame();
-  const last = turns.filter((c) => c > 0 && c <= frame).at(-1);
-  if (last === undefined) return null;
-  const d = frame - last;
-  if (d > 3) return null;
-  const o = interpolate(d, [0, 3], [0.18, 0]);
+  const p = turnSweep(turns, frame);
+  if (p === undefined) return null;
+  const x = interpolate(p, [0, 1], [-240, WIDTH + 240]);
   return (
-    <AbsoluteFill
-      style={{
-        background: `linear-gradient(180deg, ${accent} 0%, rgba(255,255,255,0.9) 100%)`,
-        opacity: o,
-        mixBlendMode: "screen",
-      }}
-    />
+    <AbsoluteFill style={{ overflow: "hidden", pointerEvents: "none" }}>
+      <div style={{
+        position: "absolute", insetBlock: 0, width: 194, left: x - 97,
+        transform: "skewX(-7deg)", opacity: Math.sin(p * Math.PI) * 0.9,
+        background: `linear-gradient(90deg, transparent, ${COLOUR.ink}AB 40%, transparent 40%)`,
+      }}>
+        <div style={{ position: "absolute", insetBlock: 0, left: 78, width: 12, background: COLOUR.paper }} />
+        <div style={{ position: "absolute", insetBlock: 0, left: 98, width: 64, background: accent }} />
+        <div style={{ position: "absolute", insetBlock: 0, left: 170, width: 6, background: accent }} />
+      </div>
+    </AbsoluteFill>
   );
 };

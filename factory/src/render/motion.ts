@@ -30,6 +30,12 @@ export const ease = {
   in: Easing.in(Easing.quad),
 } as const;
 
+/** The picture wipe meets the cut at its midpoint. No edge flash on frame zero. */
+export function turnSweep(turns: number[], frame: number): number | undefined {
+  const at = turns.find((f) => f >= 6 && Math.abs(f - frame) < 6);
+  return at === undefined ? undefined : (frame - at + 6) / 12;
+}
+
 export type MovePreset =
   | "pushIn"
   | "pullBack"

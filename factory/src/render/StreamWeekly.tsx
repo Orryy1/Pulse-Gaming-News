@@ -18,6 +18,7 @@ import {
 import { COLOUR } from "./brand.ts";
 import { BODY, DISPLAY } from "./components/fonts.ts";
 import { SPRING } from "./motion.ts";
+import { IntroTitle, CutMark } from "./components/WideGraphics.tsx";
 import { ChapterInterlude } from "./Long.tsx";
 import { EndCard, type EndCardNext } from "./components/EndCard.tsx";
 
@@ -96,9 +97,13 @@ export function clipVolume(
   c: { len: number; ducked: Span[]; muted: Span[]; fadeOut?: boolean },
   duck: number,
 ): number {
-  if (c.muted.some((m) => t >= m.from && t < m.to)) return 0;
   const ramp = 0.3;
   let v = 1;
+  // The ramp lives outside the blocked interval. No muted samples can bleed into a fade.
+  for (const m of c.muted) {
+    const distance = Math.max(m.from - t, t - m.to, 0);
+    v = Math.min(v, distance / 0.08);
+  }
   for (const d of c.ducked) {
     if (t >= d.from && t <= d.to) v = Math.min(v, duck);
     else if (t > d.to && t < d.to + ramp)
@@ -128,10 +133,10 @@ const Label: React.FC<{ tag: string; text: string; frames: number }> = ({
           bottom: 110,
           opacity: out,
           transform: `translateX(${(1 - enter) * -60}px)`,
-          background: "rgba(11,11,14,0.86)",
+          background: "linear-gradient(105deg,rgba(10,12,17,.97),rgba(10,12,17,.81))",
           borderLeft: `8px solid ${COLOUR.amber}`,
-          borderRadius: 6,
-          padding: "16px 30px 18px 26px",
+          clipPath: "polygon(0 0,100% 0,calc(100% - 42px) 100%,0 100%)",
+          padding: "18px 84px 22px 32px",
           maxWidth: 1100,
           boxShadow: "0 12px 40px rgba(0,0,0,0.45)",
         }}
@@ -145,7 +150,9 @@ const Label: React.FC<{ tag: string; text: string; frames: number }> = ({
             color: COLOUR.amber,
           }}
         >
-          {tag}
+          <span style={{ display: "flex", alignItems: "center", gap: 18 }}>
+            <CutMark frame={frame} />{tag}
+          </span>
         </div>
         <div
           style={{
@@ -212,65 +219,16 @@ const TitleCard: React.FC<{ text: string; sub: string; frames: number }> = ({
   sub,
   frames,
 }) => {
-  const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
-  const head = spring({ frame: frame - 4, fps, config: SPRING.ENTER });
-  const subIn = spring({ frame: frame - 14, fps, config: SPRING.ENTER });
-  const out = interpolate(frame, [frames - 12, frames], [1, 0], clamp);
-  return (
-    <AbsoluteFill
-      style={{
-        alignItems: "center",
-        justifyContent: "center",
-        opacity: out,
-        background: `radial-gradient(80% 70% at 50% 50%, rgba(11,11,14,0.35), rgba(11,11,14,0.75))`,
-      }}
-    >
-      <div style={{ textAlign: "center" }}>
-        <div
-          style={{
-            fontFamily: DISPLAY,
-            fontSize: 170,
-            color: COLOUR.paper,
-            lineHeight: 0.95,
-            transform: `translateY(${(1 - head) * 60}px)`,
-            opacity: head,
-            filter: "drop-shadow(0 12px 40px rgba(0,0,0,0.65))",
-          }}
-        >
-          {text}
-        </div>
-        <div
-          style={{
-            margin: "26px auto 0",
-            height: 6,
-            width: 260 * subIn,
-            background: COLOUR.amber,
-            borderRadius: 3,
-          }}
-        />
-        <div
-          style={{
-            marginTop: 22,
-            fontFamily: BODY,
-            fontWeight: 800,
-            fontSize: 34,
-            letterSpacing: 6,
-            color: "rgba(245,245,242,0.9)",
-            opacity: subIn,
-          }}
-        >
-          {sub}
-        </div>
-      </div>
-    </AbsoluteFill>
-  );
+  return <IntroTitle title={text} kicker={sub} durationFrames={Math.max(16, frames)} />;
 };
 
 /** The bed's level at a second (pure): low under the game, lower still under the narrator, faded in and out. */
 export function bedVolume(t: number, total: number, voices: Array<{ at: number; len: number }>): number {
-  const speaking = voices.some((v) => t >= v.at - 0.3 && t <= v.at + v.len + 0.3);
-  const base = speaking ? 0.06 : 0.11;
+  let base = 0.11;
+  for (const v of voices) {
+    const x = Math.min(1, Math.max(0, (v.at - t) / .32, (t - v.at - v.len - .12) / .75));
+    base = Math.min(base, .06 + .05 * x * x * (3 - 2 * x));
+  }
   return base * Math.min(1, t / 1.5) * Math.min(1, Math.max(0, total - t) / 3);
 }
 
@@ -296,7 +254,7 @@ export const StreamWeekly: React.FC<StreamWeeklyProps> = (p) => {
           </AbsoluteFill>
         </Sequence>
       ))}
-      {p.bedSrc ? <Audio src={resolveSrc(p.bedSrc)!} loop volume={(fr) => bedVolume(fr / fps, p.durationSeconds, p.voices)} /> : null}
+      {p.bedSrc ? <Audio src={resolveSrc(p.bedSrc)!} loop loopVolumeCurveBehavior="extend" volume={(fr) => bedVolume(fr / fps, p.durationSeconds, p.voices)} /> : null}
       {p.voices.map((v) => (
         <Sequence
           key={`v-${v.key}`}

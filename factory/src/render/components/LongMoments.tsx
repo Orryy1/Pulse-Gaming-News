@@ -27,8 +27,8 @@ import { TextureBackground, type BackgroundKind } from "./Backgrounds.tsx";
 import { fitBlock, fitSize, textWidth, LOWER_THIRD } from "./packs/fit.ts";
 
 /**
- * The top of an entry's full lower third (src/render/Long.tsx EntryCard, bottom-aligned at 72 px): its tallest part is
- * the text column beside the cover, a two-line 92 px title, the meta line and a verdict chip, about 290 px.
+ * Reserved height including the 72px bottom margin. The entryLayout function fits the title,
+ * year, platforms and verdict to the remaining 290px beside the cover.
  */
 export const ENTRY_CARD_TOP = 72 + 290;
 
@@ -1431,7 +1431,7 @@ export const GrainVignette: React.FC = () => {
       <AbsoluteFill
         style={{
           background:
-            "radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(0,0,0,0.55) 100%)",
+            "radial-gradient(ellipse at center, transparent 58%, rgba(6,8,13,.31) 100%)",
         }}
       />
       <svg
@@ -1440,7 +1440,7 @@ export const GrainVignette: React.FC = () => {
         style={{
           position: "absolute",
           inset: 0,
-          opacity: 0.07,
+          opacity: 0.045,
           mixBlendMode: "overlay",
         }}
       >

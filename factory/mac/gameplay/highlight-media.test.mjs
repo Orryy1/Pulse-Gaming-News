@@ -11,6 +11,8 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { clipSound } from "./find-highlights.mjs";
+import { tagsPerSecond } from "./soundtags.mjs";
 import {
   probe,
   loudnessPerSecond,
@@ -24,6 +26,21 @@ import {
   existingClip,
   deliverClip,
 } from "./highlight-media.mjs";
+
+test("Apple speech tags and spans use the cut duration for both long and whole recordings", () => {
+  const windows = [8, 48, 58].map((t) => ({ t, d: 4, top: [["speech", 0.9]] }));
+  const tags = tagsPerSecond(windows, 90);
+  assert.deepEqual(clipSound(windows, tags, { start: 10 }, 90), {
+    tags: { speech: 2 },
+    speech: [{ from: 0, to: 1 }, { from: 39, to: 40 }],
+    speech_share: 0.05,
+  });
+  assert.deepEqual(clipSound(windows, tags, { start: 0, whole: true }, 12), {
+    tags: { speech: 2 },
+    speech: [{ from: 9, to: 11 }],
+    speech_share: 0.17,
+  });
+});
 
 async function temp(t) {
   const dir = await mkdtemp(path.join(tmpdir(), "pulse-review-fixture-"));

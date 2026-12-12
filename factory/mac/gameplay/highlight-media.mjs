@@ -7,7 +7,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 const exec = promisify(execFile);
-const LENGTH = 40;
+export const CLIP_SECONDS = 40;
 const MIN_GAP = 90;
 const clamp = (x, low, high) => Math.min(high, Math.max(low, x));
 
@@ -213,7 +213,7 @@ export function excitement(loud, motion, bonus, tags) {
 }
 
 export function pickWindows(score, duration, taken = []) {
-  if (duration < LENGTH) return [];
+  if (duration < CLIP_SECONDS) return [];
   const want = clamp(Math.round(duration / 720), 2, 12);
   const starts = new Map();
   const sums = [0];
@@ -226,14 +226,14 @@ export function pickWindows(score, duration, taken = []) {
       peak < (score[peakAt + 1] ?? 0)
     )
       continue;
-    const start = clamp(peakAt - 14, 0, duration - LENGTH);
+    const start = clamp(peakAt - 14, 0, duration - CLIP_SECONDS);
     if (
-      taken.some(([from, to]) => start < to + 30 && start + LENGTH > from - 30)
+      taken.some(([from, to]) => start < to + 30 && start + CLIP_SECONDS > from - 30)
     )
       continue;
     const first = Math.floor(start),
-      end = Math.min(score.length, first + LENGTH);
-    const mean = (sums[end] - sums[first]) / LENGTH;
+      end = Math.min(score.length, first + CLIP_SECONDS);
+    const mean = (sums[end] - sums[first]) / CLIP_SECONDS;
     const value = peak * 0.6 + mean * 0.4;
     if (value >= 0.6 && value > (starts.get(start)?.value ?? -1))
       starts.set(start, { start, peakAt, peak, mean, value });
@@ -292,7 +292,7 @@ export async function prepareClip(
   const framesDir = path.join(dir, "frames");
   await fs.mkdir(framesDir, { recursive: true });
   const whole = window.whole;
-  const length = whole ? info.seconds : LENGTH;
+  const length = whole ? info.seconds : CLIP_SECONDS;
   const passThrough =
     whole &&
     info.video.codec_name === "h264" &&

@@ -17,6 +17,7 @@
 // The Pulse Factory lane reads the inbox; see INBOX-CONTRACT.md.
 import { pathToFileURL } from "node:url";
 import {
+  CLIP_SECONDS,
   probe,
   loudnessPerSecond,
   motionPerSecond,
@@ -83,7 +84,7 @@ async function liveTaken(file) {
 }
 
 // What a cut clip sounds like (APPLE_SOUND_TAGS): its tags by seconds heard, and its spoken lines, in clip time.
-function clipSound(windows, tags, w, duration) {
+export function clipSound(windows, tags, w, duration) {
   const from = w.start;
   const seconds = w.whole ? Math.round(duration) : CLIP_SECONDS;
   const heard = {};
@@ -246,7 +247,7 @@ async function scoreRecording(f, state) {
           file: "clip.mp4",
           start_in_source: w.start,
           peak_in_clip: w.whole ? null : w.peakAt - w.start,
-          seconds: w.whole ? Math.round(duration) : 40,
+          seconds: w.whole ? Math.round(duration) : CLIP_SECONDS,
         },
         score: Number(w.value.toFixed(3)),
         ...(sound ? { sound: clipSound(sound, tags, w, duration) } : {}),

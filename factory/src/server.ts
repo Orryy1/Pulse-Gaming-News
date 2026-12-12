@@ -68,6 +68,7 @@ import {
   TIKTOK_SAFE_MIN_GAP_MINUTES,
 } from "./social/roiGuard.ts";
 import { COVER_FILE, SOCIAL_FILE } from "./social/cover.ts";
+import { pollOptions } from "./social/poll-result.ts";
 import { pollPlan, recordPollResult } from "./social/poll.ts";
 import fs from "node:fs";
 import { spawn } from "node:child_process";
@@ -851,17 +852,8 @@ document.getElementById("copy").onclick=async(e)=>{e.preventDefault();await copy
       if (!fs.existsSync(file))
         return send(404, page("No result", "<h1>No result</h1>"));
       try {
-        const raw = JSON.parse(fs.readFileSync(file, "utf8")) as {
-          options?: Array<{ name?: unknown; percent?: unknown }>;
-        };
-        const options = (raw.options ?? [])
-          .map((o) => ({
-            name: String(o.name ?? "").slice(0, 40),
-            percent: Math.max(0, Math.min(100, Number(o.percent) || 0)),
-          }))
-          .filter((o) => o.name)
-          .slice(0, 5);
-        if (!options.length) throw new Error("no options in poll_result.json");
+        if (fs.statSync(file).size > 8000) throw new Error("poll result too long");
+        const options = pollOptions(fs.readFileSync(file, "utf8"));
         await recordPollResult(db, { at: new Date().toISOString(), options });
         fs.rmSync(file, { force: true });
         await logEvent(db, null, "poll_result", { options });

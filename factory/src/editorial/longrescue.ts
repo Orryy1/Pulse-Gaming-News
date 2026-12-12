@@ -4,7 +4,7 @@
 // The pure decisions live here so they are tested without a model or a database.
 import type { EvergreenCandidate, EvergreenTopic } from "./evergreen.ts";
 import type { OpenLoop } from "./openloops.ts";
-import type { PollResult } from "../social/poll.ts";
+import { rankedPoll, type PollResult } from "../social/poll-result.ts";
 
 // ------------------------------------------------------------------ a chapter that can't be written
 
@@ -77,8 +77,6 @@ export function loopsWithoutChapter(
 
 // ------------------------------------------------------------------ the viewer poll and the ranking's topic
 
-const POLL_DAYS = 14;
-
 const norm = (t: string | null | undefined) =>
   (t ?? "")
     .toLowerCase()
@@ -101,13 +99,7 @@ export function pollWinnerOf(
   r: PollResult | undefined,
   now: Date,
 ): { name: string; percent: number } | undefined {
-  if (!r?.options.length) return undefined;
-  if (now.getTime() - new Date(r.at).getTime() > POLL_DAYS * 86_400_000)
-    return undefined;
-  const top = [...r.options].sort((a, b) => b.percent - a.percent)[0]!;
-  const name = top.name.trim().replace(/\s+/g, " ");
-  if (!name || name.length > 80 || !(top.percent > 0)) return undefined;
-  return { name, percent: top.percent };
+  return rankedPoll(r, now)?.[0];
 }
 
 /**

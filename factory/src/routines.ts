@@ -29,6 +29,7 @@ import { withArchiveTargets } from "./levers/archives.ts";
 import { planGameTitles, planShortsSeries } from "./levers/studio.ts";
 import { GTA_DAILY_PLAYLIST } from "./gtadaily.ts";
 import { errorMessage, log } from "./lib/util.ts";
+import { pollOptions } from "./social/poll-result.ts";
 import { pollPlan, readPoll, recordPollResult } from "./social/poll.ts";
 import { recordTikTokStats, tiktokStatus } from "./social/metrics.ts";
 import { markPremiereSet, premieresToSet, readPremieres } from "./premiere.ts";
@@ -419,29 +420,7 @@ export function clearRelatedCache(): void {
 
 // ------------------------------------------------------------------ poll results
 
-/** A poll result as the routine read it off the Posts tab: 2 to 5 named options with percentages. */
-export function pollOptions(
-  data: string,
-): Array<{ name: string; percent: number }> {
-  if (data.length > 2000) throw new Error("poll result too long");
-  const raw = JSON.parse(data) as { options?: unknown };
-  if (!Array.isArray(raw?.options))
-    throw new Error('expected {"options":[...]}');
-  const options = raw.options.map(
-    (o: { name?: unknown; percent?: unknown }) => {
-      const name = typeof o?.name === "string" ? o.name.trim() : "";
-      const percent = Number(o?.percent);
-      if (!name || name.length > 40 || /\p{C}/u.test(name))
-        throw new Error("bad option name");
-      if (!Number.isFinite(percent) || percent < 0 || percent > 100)
-        throw new Error("bad option percent");
-      return { name, percent };
-    },
-  );
-  if (options.length < 2 || options.length > 5)
-    throw new Error("a poll has 2 to 5 options");
-  return options;
-}
+export { pollOptions };
 
 // ------------------------------------------------------------------ files for the PC's browser
 
@@ -914,7 +893,8 @@ export async function handleRoutine(
         const last = await readPoll(db);
         const same =
           last &&
-          now.getTime() - new Date(last.at).getTime() < 7 * 86_400_000 &&
+          now.getTime() >= Date.parse(last.at) &&
+          now.getTime() - Date.parse(last.at) < 7 * 86_400_000 &&
           JSON.stringify(last.options) === JSON.stringify(options);
         if (!same) {
           await recordPollResult(db, { at: now.toISOString(), options });

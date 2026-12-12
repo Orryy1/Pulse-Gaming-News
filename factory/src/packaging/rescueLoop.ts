@@ -9,6 +9,7 @@ import path from "node:path";
 import type { Db } from "../db.ts";
 import { log } from "../lib/util.ts";
 import { scorePackagingConcept } from "./titleFirst.ts";
+import { titleArrangements } from "./titleVariants.ts";
 
 export interface RescueCandidate {
   episodeId: string;
@@ -90,45 +91,28 @@ export function craftRescueTitle(currentTitle: string, game: string): {
   thumbnailText: string;
 } {
   const cleanGame = cleanGameLabel(game);
-  const stripped = currentTitle
-    .replace(/\s*[-|:]\s*(explained|review|breakdown|news|update).*$/i, "")
-    .replace(/^(breaking|news|official)\s*:\s*/i, "")
-    .trim();
-
-  const candidates = [
-    `Why ${cleanGame} Just Changed Everything`,
-    `The Real Reason ${cleanGame} Fans Are Furious`,
-    `What Nobody Noticed About ${stripped.slice(0, 34)}`,
-    `How ${cleanGame} Secretly Broke Its Own Rules`,
-  ].map((t) => (t.length > 62 ? `${t.slice(0, 59).trim()}...` : t));
-
-  let bestTitle = candidates[0]!;
+  const candidates = titleArrangements(currentTitle, cleanGame);
+  let bestTitle = currentTitle;
   let bestScore = -1;
-  let bestThumb = cleanGame.split(/\s+/).slice(0, 3).join(" ").toUpperCase();
+  const thumb = cleanGame.split(/\s+/).slice(0, 3).join(" ").toUpperCase();
 
   for (const candidate of candidates) {
     if (candidate.toLowerCase() === currentTitle.trim().toLowerCase()) continue;
-    const thumb =
-      candidate.includes("Furious")
-        ? "THEY LIED"
-        : candidate.includes("Secretly")
-          ? "HIDDEN TRUTH"
-          : "BIG SHIFT";
     const audit = scorePackagingConcept({
       title: candidate,
       thumbText: thumb,
       visualHook: `${cleanGame} key hero frame with stark contrast`,
-      angle: candidate.includes("Furious") ? "conflict" : "curiosity",
+      angle: "curiosity",
     });
+    if (!audit.pass) continue;
     const score100 = Math.round(audit.score * 10);
     if (score100 > bestScore) {
       bestScore = score100;
       bestTitle = candidate;
-      bestThumb = thumb;
     }
   }
 
-  return { title: bestTitle, score: Math.max(0, bestScore), thumbnailText: bestThumb };
+  return { title: bestTitle, score: Math.max(0, bestScore), thumbnailText: thumb };
 }
 
 /** Runs 72h packaging rescue audit + 28d closed-loop attribution from Postgres/PGlite. */

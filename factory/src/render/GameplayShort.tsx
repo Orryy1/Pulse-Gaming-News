@@ -7,6 +7,7 @@ import {
   AbsoluteFill,
   Audio,
   OffthreadVideo,
+  Sequence,
   interpolate,
   spring,
   staticFile,
@@ -14,6 +15,8 @@ import {
   useVideoConfig,
 } from "remotion";
 import { COLOUR } from "./brand.ts";
+import { ReviewOverlay } from "./ReviewOverlay.tsx";
+import type { ReviewCut } from "./gameplay-review.ts";
 import { BODY, DISPLAY } from "./components/fonts.ts";
 import { Captions } from "./components/Overlays.tsx";
 import { displayWords, pageCaptions } from "./timeline.ts";
@@ -36,6 +39,8 @@ export type GameplayShortProps = {
   /** The narrator's stretches, where the game's sound drops under the voice. */
   voiced: Array<{ start: number; end: number }>;
   accent: string;
+  /** Optional game audio only edit. The score occupies the upper centre. */
+  review?: ReviewCut;
   /** GTA 6 Day N (HUD_PIN, HUD_TICKER, HUD_END_MAP): the location pin, wanted ticker and end map, when measured. */
   hud?: HudOverlayProps;
   /** A challenge episode (CHALLENGE_SERIES, src/challenge.ts): the episode, the rule and the measured running count. */
@@ -105,22 +110,41 @@ export const GameplayShort: React.FC<GameplayShortProps> = (props) => {
   });
   const hookSize =
     props.hook.length > 34 ? 86 : props.hook.length > 22 ? 100 : 118;
+  const picture = props.videoSrc ? (
+    <OffthreadVideo
+      src={resolveSrc(props.videoSrc)}
+      volume={(f) => gameVolume(f / fps, props.voiced)}
+      style={{
+        position: "absolute",
+        inset: 0,
+        width: "100%",
+        height: "100%",
+        objectFit: "cover",
+        transform: props.review ? undefined : `scale(${push})`,
+      }}
+    />
+  ) : null;
+  if (props.review) {
+    return (
+      <AbsoluteFill style={{ backgroundColor: COLOUR.ink }}>
+        {picture}
+        {props.review.teaser && (
+          <Sequence durationInFrames={Math.round(props.review.teaser.seconds * fps)}>
+            <OffthreadVideo
+              src={resolveSrc(props.videoSrc)}
+              muted
+              trimBefore={Math.round(props.review.teaser.at * fps)}
+              style={{ width: "100%", height: "100%", objectFit: "cover" }}
+            />
+          </Sequence>
+        )}
+        <ReviewOverlay review={props.review} timing={props} accent={props.accent} />
+      </AbsoluteFill>
+    );
+  }
   return (
     <AbsoluteFill style={{ backgroundColor: COLOUR.ink }}>
-      {props.videoSrc ? (
-        <OffthreadVideo
-          src={resolveSrc(props.videoSrc)}
-          volume={(f) => gameVolume(f / fps, props.voiced)}
-          style={{
-            position: "absolute",
-            inset: 0,
-            width: "100%",
-            height: "100%",
-            objectFit: "cover",
-            transform: `scale(${push})`,
-          }}
-        />
-      ) : null}
+      {picture}
       {props.voiceSrc ? <Audio src={resolveSrc(props.voiceSrc)} /> : null}
       {t < props.hookEnd ? (
         <div

@@ -37,6 +37,12 @@ export const AI_LINE =
 export function disclosureLine(
   script: Pick<Script, "gameplay" | "game_title">,
 ): string {
+  if (script.gameplay?.credit) {
+    const voice = script.gameplay.direct
+      ? "The narration uses an AI-generated synthetic voice."
+      : "No AI voice-over.";
+    return `${script.gameplay.credit.trim()}\n${voice}`;
+  }
   if (script.gameplay?.direct)
     return `Gameplay recorded by Pulse Gaming on Xbox Series X from our own copy of ${script.game_title}. ${AI_LINE}`;
   if (script.gameplay)

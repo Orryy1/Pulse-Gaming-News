@@ -314,6 +314,7 @@ export interface PageOpts {
   body: string;
   jsonLd?: object | object[];
   image?: string;
+  imageAlt?: string;
   type?: "article" | "website" | "video.other";
   noindex?: boolean;
   path?: string; // for the current nav item
@@ -333,7 +334,8 @@ export function shell(opts: PageOpts): string {
 <title>${esc(opts.title)}</title><meta name="description" content="${esc(opts.description)}"><link rel="canonical" href="${esc(opts.canonical)}">
 ${opts.noindex ? '<meta name="robots" content="noindex,follow">' : '<meta name="robots" content="max-image-preview:large">'}
 <meta property="og:site_name" content="${BRAND}"><meta property="og:title" content="${esc(opts.title)}"><meta property="og:description" content="${esc(opts.description)}"><meta property="og:type" content="${opts.type ?? "website"}"><meta property="og:url" content="${esc(opts.canonical)}">
-${opts.image ? `<meta property="og:image" content="${esc(opts.image)}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="${esc(opts.image)}">` : '<meta name="twitter:card" content="summary">'}
+<meta name="twitter:title" content="${esc(opts.title)}"><meta name="twitter:description" content="${esc(opts.description)}">
+${opts.image ? `<meta property="og:image" content="${esc(opts.image)}"><meta property="og:image:alt" content="${esc(opts.imageAlt || opts.title)}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="${esc(opts.image)}"><meta name="twitter:image:alt" content="${esc(opts.imageAlt || opts.title)}">` : '<meta name="twitter:card" content="summary">'}
 <meta name="theme-color" content="#0b0b0e"><link rel="icon" href="/assets/icon-64.png" type="image/png"><link rel="apple-touch-icon" href="/assets/icon-180.png">
 <link rel="preload" href="/assets/fonts/anton-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="alternate" type="application/rss+xml" title="${BRAND} News" href="/rss.xml">${ld}
@@ -411,6 +413,7 @@ ${ctaBlock}`;
     canonical: `${base}/`,
     path: "/",
     image: lead ? `${base}${picOf(lead)}` : undefined,
+    imageAlt: lead ? polishTitle(lead.script_json) : undefined,
     body,
     jsonLd: [
       orgLd(base),
@@ -523,6 +526,7 @@ ${ctaBlock}`;
     description: articleParagraphs(s)[0]?.slice(0, 160) ?? title,
     canonical: url,
     image,
+    imageAlt: title,
     type: "article",
     path: "/news",
     body,
@@ -691,6 +695,7 @@ ${ctaBlock}`;
     ).slice(0, 160),
     canonical: `${base}/games/${hub.slug}`,
     image: card?.header ?? `${base}${picOf(hub.episodes[0]!)}`,
+    imageAlt: card?.header ? name : polishTitle(hub.episodes[0]!.script_json),
     noindex: !hubIndexable(hub, card),
     path: "/games",
     body,

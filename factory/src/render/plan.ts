@@ -588,6 +588,20 @@ export function planShots(
   // Frames of each clip already shown: under footage first a clip is spent by the frame, not by the shot.
   const clipPos = clips.map(() => 0);
   const clipLeft = (i: number) => clipFrames[i]! - clipPos[i]!;
+  let beatCount = 0;
+  const beatsBeforeSegment = segments.map((seg) => {
+    const count = beatCount;
+    if (seg.kind === "beat") beatCount++;
+    return count;
+  });
+  // Reject a cut that would force a sub-minimum still before choosing its preferred clip.
+  const fitsCut = (i: number, n: number, c: { start: number; end: number; segment: number }) => {
+    const left = clipLeft(i);
+    const extra = c.end - c.start - left;
+    const next = cuts[n + 1];
+    return left >= MIN_SHOT && (extra <= FREEZE_TOLERANCE || extra >= MIN_SHOT ||
+      (!!next && next.segment === c.segment && next.end - (c.start + left) <= MAX_SHOT));
+  };
   // Located moments first, then the liveliest; with the game sound on, a clip that can be heard counts a little more.
   const clipOrder = clips
     .map((c, i) => i)
@@ -793,15 +807,7 @@ export function planShots(
     const want = new Set(wordsOf(clips[i]?.forWords ?? ""));
     if (!want.size || clipLeft(i) < MIN_SHOT) return undefined;
     if (clipPos[i] !== (prev.media.trimFrom ?? 0) + (prev.end - prev.start)) return undefined;
-    // Only when it fits the cut as takeFootage would cut it; else the line's other footage is tried as before.
-    const len = c.end - c.start;
-    const left = clipLeft(i);
-    const next = cuts[n + 1];
-    const fits =
-      left >= len - FREEZE_TOLERANCE ||
-      len - left >= MIN_SHOT ||
-      (!!next && next.segment === c.segment && next.end - (c.start + left) <= MAX_SHOT);
-    if (!fits) return undefined;
+    if (!fitsCut(i, n, c)) return undefined;
     const said = saidIn(input.words, c);
     return said.size && [...said].every((w) => want.has(w)) ? i : undefined;
   };
@@ -816,7 +822,7 @@ export function planShots(
     calm: boolean,
     ownOnly: boolean,
   ): PlanMedia | undefined => {
-    const open = clipOrder.filter((i) => clipLeft(i) >= MIN_SHOT);
+    const open = clipOrder.filter((i) => fitsCut(i, n, c));
     if (!open.length) return undefined;
     const fresh = (xs: number[]) => {
       const located = xs.filter((i) => clips[i]!.cutsceneMatch?.targetKey);
@@ -828,9 +834,7 @@ export function planShots(
       (i) => clips[i]!.beatIndex === undefined && clips[i]!.role === undefined && !clips[i]!.cutsceneMatch?.targetKey &&
         !wordsElsewhere(clips[i]!, input.words, c),
     );
-    const beatsBefore = segments
-      .slice(0, c.segment)
-      .filter((s) => s.kind === "beat").length;
+    const beatsBefore = beatsBeforeSegment[c.segment]!;
     const passed = open.filter((i) => {
       const cl = clips[i]!;
       return !cl.cutsceneMatch?.targetKey && !wordsElsewhere(cl, input.words, c) && (
@@ -923,7 +927,7 @@ export function planShots(
     const kind = seg.visual?.kind ?? "none";
     const beatIndex =
       seg.kind === "beat"
-        ? segments.slice(0, c.segment).filter((s) => s.kind === "beat").length
+        ? beatsBeforeSegment[c.segment]!
         : undefined;
     let media: PlanMedia | undefined;
     let framed = false;
@@ -944,7 +948,7 @@ export function planShots(
     // A picture the editor chose for these very words comes first, whatever else this line would do.
     const wordClip =
       footageFirst && !c.then && !isOpening
-        ? (carryClip(n, c) ?? clipForWords(clips, clipOrder.filter((i) => clipLeft(i) >= MIN_SHOT), input.words, c))
+        ? (carryClip(n, c) ?? clipForWords(clips, clipOrder.filter((i) => fitsCut(i, n, c)), input.words, c))
         : undefined;
     const chosen = c.then || isOpening || isClosing || wordClip !== undefined ? undefined : pictureForWords(images, input.words, c, stillUses, last);
     if (chosen !== undefined) {
@@ -1129,7 +1133,7 @@ export function planShots(
   // Nothing to show at all: the brand plate carries the whole Short.
   if (!images.length && !clips.length)
     for (const s of shots) s.media = { type: "plate", index: 0 };
-  return footageFirst ? spendLeftoverClips(shots, input, clipLeft, clipPos) : shots;
+  return footageFirst ? spendLeftoverClips(shots, input, clipLeft, clipPos, beatsBeforeSegment) : shots;
 }
 
 /**
@@ -1142,17 +1146,19 @@ function spendLeftoverClips(
   input: PlanInput,
   clipLeft: (i: number) => number,
   clipPos: number[],
+  beatsBefore: number[],
 ): Shot[] {
   const { clips, images, segments } = input;
   const ranking = segments.some(
     (x) => x.kind === "beat" && x.visual?.kind === "rank",
   );
-  const beatOf = (segment: number) =>
-    segments.slice(0, segment).filter((s) => s.kind === "beat").length;
+  const lastUse = new Map<number, number>();
+  shots.forEach(({media}, n) => { if (media.type === "clip") lastUse.set(media.index, n); });
   const out: Shot[] = [];
   for (const [n, s] of shots.entries()) {
     const seg = segments[s.segment]!;
-    const beat = seg.kind === "beat" ? beatOf(s.segment) : undefined;
+    const beat = seg.kind === "beat" ? beatsBefore[s.segment] : undefined;
+    const nextBeat = beatsBefore[s.segment]! + (seg.kind === "beat" ? 1 : 0);
     const im = s.media.type === "image" ? images[s.media.index] : undefined;
     const prev = out.at(-1);
     const isLast = n === shots.length - 1;
@@ -1169,6 +1175,8 @@ function spendLeftoverClips(
                 clipLeft(i) >= MIN_SHOT &&
                 !wordsElsewhere(clips[i]!, input.words, s) &&
                 !(prev?.media.type === "clip" && prev.media.index === i) &&
+                (lastUse.get(i) ?? -1) < n &&
+                (clips[i]!.beatIndex === undefined || clips[i]!.beatIndex! < nextBeat) &&
                 (!clips[i]!.cutsceneMatch?.targetKey ||
                   (beat !== undefined
                     ? clips[i]!.cutsceneMatch!.targetKey === `beat:${beat}` || clips[i]!.cutsceneMatch!.targetKey!.startsWith(`beat:${beat}#`)
@@ -1190,7 +1198,10 @@ function spendLeftoverClips(
       out.push(s);
       continue;
     }
-    const take = Math.min(len, clipLeft(pick));
+    // A near-fit may hold the last frame within the normal tolerance.
+    // Cutting back to the still for a few frames creates a visible flash.
+    const consumed = Math.min(len, clipLeft(pick));
+    const take = len - consumed <= FREEZE_TOLERANCE ? len : consumed;
     out.push({
       ...s,
       end: s.start + take,
@@ -1198,7 +1209,7 @@ function spendLeftoverClips(
       framed: false,
       luma: clips[pick]!.luma ?? 128,
     });
-    clipPos[pick]! += take;
+    clipPos[pick]! += consumed;
     if (take < len) out.push({ ...s, start: s.start + take });
   }
   return out;
@@ -1438,9 +1449,32 @@ export function buildPlan(input: PlanInput): RenderPlan {
   const boosted = input.retentionBoost
     ? applyRetentionBoost(withScenes, input.segments, input.clips, input.images).plan
     : withScenes;
-  return input.loopSeam
+  const final = input.loopSeam
     ? applyLoopSeamAndOverlayTake(boosted, input.segments, input.clips).plan
     : boosted;
+  if (input.footageFirst && (input.retentionBoost || input.loopSeam)) {
+    // Late overlays can put a source's unused tail before an earlier take of the same clip.
+    // Repack only inverted sources, leaving timeline, media ownership and other trims untouched.
+    const cursors = new Map<number, number>();
+    const inverted = new Set<number>();
+    for (const shot of final.shots) {
+      if (shot.media.type !== "clip") continue;
+      const { index, trimFrom = 0 } = shot.media;
+      if (trimFrom < (cursors.get(index) ?? 0)) inverted.add(index);
+      cursors.set(index, trimFrom + shot.end - shot.start);
+    }
+    if (inverted.size) {
+      cursors.clear();
+      for (const shot of final.shots) {
+        if (shot.media.type !== "clip" || !inverted.has(shot.media.index)) continue;
+        const index = shot.media.index;
+        const trimFrom = cursors.get(index) ?? 0;
+        shot.media = { ...shot.media, trimFrom };
+        cursors.set(index, trimFrom + shot.end - shot.start);
+      }
+    }
+  }
+  return final;
 }
 
 /** The shot on screen at a frame. */

@@ -3,6 +3,8 @@
 // into one seamless 25-55 minute broadcast-mastered 1080p MP4 (-14 LUFS loudness normalised,
 // 30fps CFR, exact chapter timestamps + upload-ready metadata.json) at $0 cloud cost.
 
+import { randomUUID } from "node:crypto";
+import { normaliseLoudness } from "../qa/media.ts";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { execFile as execFileCb } from "node:child_process";
@@ -33,6 +35,7 @@ export function compilationSlug(franchise: string, dateIso = new Date().toISOStr
 export function buildCompilationFfmpegArgs(
   inputFiles: readonly string[],
   outputPath: string,
+  intermediate = false,
 ): string[] {
   const args: string[] = ["-y", "-loglevel", "error"];
   for (const f of inputFiles) {
@@ -52,7 +55,7 @@ export function buildCompilationFfmpegArgs(
   vFilters.push(
     `${concatInputs.join("")}concat=n=${inputFiles.length}:v=1:a=1[vout][araw]`,
   );
-  vFilters.push(`[araw]loudnorm=I=-14:TP=-1.5:LRA=11[aout]`);
+  if (!intermediate) vFilters.push(`[araw]loudnorm=I=-14:TP=-1.5:LRA=11[aout]`);
 
   args.push(
     "-filter_complex",
@@ -60,7 +63,7 @@ export function buildCompilationFfmpegArgs(
     "-map",
     "[vout]",
     "-map",
-    "[aout]",
+    intermediate ? "[araw]" : "[aout]",
     "-c:v",
     "libx264",
     "-preset",
@@ -70,9 +73,7 @@ export function buildCompilationFfmpegArgs(
     "-movflags",
     "+faststart",
     "-c:a",
-    "aac",
-    "-b:a",
-    "192k",
+    ...(intermediate ? ["alac"] : ["aac", "-b:a", "256k", "-ar", "48000"]),
     outputPath,
   );
   return args;
@@ -105,12 +106,17 @@ export async function renderMegaCompilation(opts: {
   const videoPath = path.join(targetDir, `${slug}.mp4`);
   const metadataPath = path.join(targetDir, "metadata.json");
 
-  const args = buildCompilationFfmpegArgs(inputs, videoPath);
   const bin = opts.ffmpegBin || "ffmpeg";
   if (opts.runFfmpeg) {
-    await opts.runFfmpeg(bin, args);
+    await opts.runFfmpeg(bin, buildCompilationFfmpegArgs(inputs, videoPath));
   } else {
-    await execFile(bin, args, { timeout: 30 * 60_000 });
+    const raw = path.join(targetDir, ".assembly-" + randomUUID() + ".mp4");
+    try {
+      await execFile(bin, buildCompilationFfmpegArgs(inputs, raw, true), { timeout: 30 * 60_000 });
+      await normaliseLoudness(raw, videoPath, -14);
+    } finally {
+      await fs.rm(raw, { force: true });
+    }
   }
 
   const stat = await fs.stat(videoPath).catch(() => ({ size: 0 }));

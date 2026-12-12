@@ -319,26 +319,26 @@ export async function technicalQa(
 export async function normaliseLoudness(
   input: string,
   output: string,
+  target: -16 | -14 = -16,
 ): Promise<void> {
   if (path.relative(input, output) === "") throw new Error("Master output must differ from input");
   const { dir, ext } = path.parse(output);
   const candidate = path.join(dir, ".master-" + randomUUID() + ext);
   try {
-    await masterCandidate(input, candidate);
+    await masterCandidate(input, candidate, target);
     await fs.rename(candidate, output);
   } finally {
     await fs.rm(candidate, { force: true });
   }
 }
 
-async function masterCandidate(input: string, output: string) {
+async function masterCandidate(input: string, output: string, target: number) {
   const clean = ["aformat=sample_fmts=fltp:sample_rates=48000", "highpass=f=28"];
   const source = await measureAudio(input, true, clean);
   // Same silence threshold as the Mac render handoff. Never boost a failed mix.
   if (!Number.isFinite(source.lufs) || source.lufs < -40 || !Number.isFinite(source.peakDbtp)) {
     throw new Error("Unusable programme audio: " + source.lufs + " LUFS, " + source.peakDbtp + " dBTP");
   }
-  const target = -16;
   let gain = target - source.lufs;
   let ceiling = -2;
   // Lossy encoding can overshoot. Check the actual decoded AAC and allow one

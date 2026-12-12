@@ -3,7 +3,9 @@
 // each entry that collapses to a tag, an intro title, the pick as the outro
 // and a quiet end card. No burned captions: the SRT track carries them.
 
-import { safeScale } from "./safetransform.ts";
+import { entryMix } from "./pulseMix.ts";
+import { entryFoldEnd } from "./widegraphics.ts";
+import { IntroTitle, EntryCard, WideTitle } from "./components/WideGraphics.tsx";
 import {
   BEDS,
   ERA_BEDS,
@@ -77,7 +79,6 @@ import {
   momentKeys,
   momentWindows,
   personOnScreen,
-  titleLines,
   gameSoundVolume,
   type LongPlan,
   type LongShot,
@@ -90,6 +91,7 @@ import { plateArt } from "./plateart.ts";
 import {
   FlashPunch,
   GrainVignette,
+  ENTRY_CARD_TOP,
   KineticCaption,
   MomentGraphicCard,
   NameTag,
@@ -223,7 +225,7 @@ import { CompareWipe, DepthType, ScreenshotWall } from "./components/BoldIdeas.t
 import { KitOverlay } from "./components/GtaKit.tsx";
 import { LONG_KIT_GAP, LONG_KIT_MAX, planGtaKit, voicedLines, type KitSpan } from "./gtakit.ts";
 import { compareWipePlan, depthTypePlan, wallPictures } from "./boldideas.ts";
-import { Box3D, BoxReveal } from "./components/Box3D.tsx";
+import { BoxReveal } from "./components/Box3D.tsx";
 import { PopOut } from "./components/PopOut.tsx";
 import { popPicture } from "./popout.ts";
 import { launchBeats } from "./boxart.ts";
@@ -489,15 +491,13 @@ type OldDevice = { device: Device | "tv"; label: string; green: boolean };
 /** How far a punch-in jumps: a tenth closer, the editor's cut-in on a key word. */
 const PUNCH = 1.1;
 const clamp = { extrapolateLeft: "clamp", extrapolateRight: "clamp" } as const;
-const CARD_HOLD = 240; // frames the full lower third stays before collapsing to a tag
-
 /** Whether a moment from `from` for `len` frames shares the screen with an entry's full lower third. Pure. */
 export function underFullCard(from: number, len: number, cards: ReadonlyArray<readonly [number, number]>): boolean {
   return cards.some(([a, z]) => from < z && from + len > a);
 }
 /** When an entry's full lower third (EntryCard) is up, before it collapses to its tag: [first frame, end). Pure. */
 export function fullCardSpan(from: number, frames: number): [number, number] {
-  return [from, from + Math.min(CARD_HOLD, Math.max(60, frames - 30)) + 14];
+  return [from, from + entryFoldEnd(frames)];
 }
 
 export const SAMPLE_LONG_PROPS: LongProps = {
@@ -1070,7 +1070,7 @@ const DetailCallout: React.FC<{
 };
 
 /**
- * How a chapter or entry arrives (top channels' signature transitions): a warm light sweep, a film-burn
+ * How a chapter or entry arrives: a cut of ink and amber, a film-burn
  * bloom, or a short digital glitch, chosen by the game's era so the 1990s chapters feel of their time.
  */
 type TransitionKind = "sweep" | "burn" | "glitch";
@@ -1088,28 +1088,24 @@ export function transitionFor(
 const ChapterTransition: React.FC<{ kind: TransitionKind }> = ({ kind }) => {
   const frame = useCurrentFrame();
   if (kind === "sweep") {
-    const x = interpolate(frame, [0, 16], [-40, 140], {
-      extrapolateLeft: "clamp",
-      extrapolateRight: "clamp",
-    });
-    const o = interpolate(frame, [0, 3, 14, 21], [0, 1, 1, 0], {
-      extrapolateLeft: "clamp",
-      extrapolateRight: "clamp",
-    });
+    // The same cut as the tag. Its lead edge crosses frame centre at
+    // frame 7 and leaves the lower third clear as the text lands.
+    const x = interpolate(frame, [0, 7, 17], [-610, 730, 2190], clamp);
     return (
-      <AbsoluteFill
-        style={{ pointerEvents: "none", opacity: o, mixBlendMode: "screen" }}
-      >
-        <AbsoluteFill
-          style={{
-            background: `linear-gradient(105deg, transparent ${x - 22}%, rgba(255,170,90,0.55) ${x - 6}%, rgba(255,245,225,0.95) ${x}%, rgba(255,170,90,0.55) ${x + 6}%, transparent ${x + 22}%)`,
-          }}
-        />
+      <AbsoluteFill style={{ pointerEvents: "none", overflow: "hidden" }}>
+        <div style={{
+          position: "absolute", top: -24, height: 1128, width: 400, left: x,
+          display: "flex", gap: 14, transform: "skewX(-17deg)",
+        }}>
+          <div style={{ width: 210, background: COLOUR.ink, opacity: 0.76 }} />
+          <div style={{ width: 76, background: COLOUR.amber }} />
+          <div style={{ width: 12, background: COLOUR.paper }} />
+        </div>
       </AbsoluteFill>
     );
   }
   if (kind === "burn") {
-    const o = interpolate(frame, [0, 3, 10, 21], [0, 0.95, 0.6, 0], {
+    const o = interpolate(frame, [0, 3, 10, 21], [0, 0.67, 0.38, 0], {
       extrapolateLeft: "clamp",
       extrapolateRight: "clamp",
     });
@@ -1195,7 +1191,9 @@ const Descriptor: React.FC<{
       style={{
         position: "absolute",
         right: 96,
-        bottom: 64,
+        bottom: 72,
+        maxWidth: 440,
+        textAlign: "right",
         display: "flex",
         alignItems: "center",
         gap: 12,
@@ -1203,21 +1201,22 @@ const Descriptor: React.FC<{
         fontFamily: BODY,
         fontWeight: 800,
         fontSize: 20,
-        letterSpacing: 2.5,
-        color: "rgba(245,245,242,0.9)",
+        letterSpacing: 1,
+        color: COLOUR.paper,
         textTransform: "uppercase",
-        textShadow: "0 2px 12px rgba(0,0,0,0.8)",
+        textShadow: "0 2px 6px rgba(0,0,0,.96),0 3px 12px rgba(0,0,0,.8)",
       }}
     >
       <span
         style={{
+          flexShrink: 0,
           width: 22,
           height: 3,
           background: COLOUR.amber,
           borderRadius: 2,
         }}
       />
-      {text}
+      <span style={{ overflowWrap: "anywhere", textWrap: "balance" }}>{text}</span>
     </div>
   );
 };
@@ -1272,16 +1271,6 @@ const FadeIn: React.FC<{ frames: number; children: React.ReactNode }> = ({
       : 1;
   return <AbsoluteFill style={{ opacity: o }}>{children}</AbsoluteFill>;
 };
-
-const TitleLines: React.FC<{ text: string }> = ({ text }) => (
-  <>
-    {titleLines(text).map((l, k) => (
-      <div key={k} style={{ whiteSpace: "nowrap" }}>
-        {l}
-      </div>
-    ))}
-  </>
-);
 
 /** Each picture's word, as the shot label and the sketch treatments' caption use it. */
 const KIND_WORD: Record<string, string> = {
@@ -1720,9 +1709,10 @@ const Scrim: React.FC = () => (
         left: 0,
         right: 0,
         bottom: 0,
-        height: 520,
+        // Only tint the edge. Expanded titles now carry their own local contrast.
+        height: 228,
         background:
-          "linear-gradient(180deg, rgba(11,11,14,0) 0%, rgba(11,11,14,0.55) 45%, rgba(11,11,14,0.9) 100%)",
+          "linear-gradient(180deg, transparent, rgba(11,11,14,0.18) 45%, rgba(11,11,14,0.54))",
       }}
     />
     <div
@@ -1756,7 +1746,9 @@ const Brand: React.FC<{
           top: 0,
           height: 6,
           display: "flex",
-          gap: 4,
+          gap: 6,
+          transform: "skewX(-17deg)",
+          background: "rgba(11,11,14,.36)",
         }}
       >
         {[0, ...marks, 1].slice(0, -1).map((a, i, arr) => {
@@ -1778,6 +1770,7 @@ const Brand: React.FC<{
                 style={{
                   width: `${fill * 100}%`,
                   height: 6,
+                  boxShadow: fill > 0 && fill < 1 ? "inset -9px 0 " + COLOUR.paper : undefined,
                   background: COLOUR.amber,
                 }}
               />
@@ -1822,6 +1815,7 @@ const Brand: React.FC<{
           fontFamily: DISPLAY,
           fontSize: LOGO_BUG.long.font,
           color: COLOUR.paper,
+          textShadow: "0 2px 8px rgba(0,0,0,.85)",
           letterSpacing: 2,
           lineHeight: 1,
         }}
@@ -1830,14 +1824,14 @@ const Brand: React.FC<{
       </div>
       <div
         style={{
-          padding: "7px 14px",
+          padding: "7px 24px",
+          clipPath: "polygon(11px 0,100% 0,calc(100% - 11px) 100%,0 100%)",
           background: COLOUR.amber,
           color: COLOUR.ink,
           fontFamily: BODY,
           fontWeight: 900,
           fontSize: 20,
           letterSpacing: 2,
-          borderRadius: 7,
         }}
       >
         {chip}
@@ -1846,353 +1840,13 @@ const Brand: React.FC<{
   </AbsoluteFill>
 );
 
-const IntroTitle: React.FC<{
-  title: string;
-  kicker: string;
-  criterion: string;
-  durationFrames: number;
-  spoilers?: boolean;
-}> = ({ title, kicker, criterion, durationFrames, spoilers }) => {
-  const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
-  const inProg = spring({ frame, fps, config: SPRING.ENTER });
-  const out = interpolate(
-    frame,
-    [durationFrames - 18, durationFrames - 2],
-    [1, 0],
-    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-  );
-  const big = title.length > 30;
-  return (
-    <AbsoluteFill style={{ pointerEvents: "none", opacity: out }}>
-      <div
-        style={{
-          position: "absolute",
-          left: SAFE_X,
-          bottom: 150,
-          width: 1400,
-          transform: `translateY(${(1 - inProg) * 40}px)`,
-          opacity: inProg,
-        }}
-      >
-        {spoilers ? (
-          <div
-            style={{
-              display: "inline-block",
-              marginBottom: 22,
-              padding: "8px 16px",
-              background: "#FF3B3B",
-              color: COLOUR.paper,
-              fontFamily: BODY,
-              fontWeight: 900,
-              fontSize: 30,
-              letterSpacing: 3,
-              borderRadius: 8,
-            }}
-          >
-            SPOILERS AHEAD
-          </div>
-        ) : null}
-        <div
-          style={{
-            width: 120,
-            height: 8,
-            background: COLOUR.amber,
-            marginBottom: 26,
-          }}
-        />
-        <div
-          style={{
-            fontFamily: DISPLAY,
-            fontSize: big ? 112 : 136,
-            lineHeight: 0.98,
-            color: COLOUR.paper,
-            textTransform: "uppercase",
-            textShadow: "0 10px 50px rgba(0,0,0,0.7)",
-          }}
-        >
-          <TitleLines text={title} />
-        </div>
-        <div
-          style={{
-            marginTop: 22,
-            fontFamily: BODY,
-            fontWeight: 800,
-            fontSize: 36,
-            color: COLOUR.amber,
-            letterSpacing: 1,
-          }}
-        >
-          {kicker}
-        </div>
-        <div
-          style={{
-            marginTop: 10,
-            fontFamily: BODY,
-            fontWeight: 600,
-            fontSize: 28,
-            color: COLOUR.muted,
-            letterSpacing: 1,
-            textTransform: "uppercase",
-          }}
-        >
-          {criterion ? `Criterion · ${criterion}` : ""}
-        </div>
-      </div>
-    </AbsoluteFill>
-  );
-};
-
-const EntryCard: React.FC<{
-  rank: number;
-  total: number;
-  title: string;
-  verdict: string;
-  year?: string;
-  platforms?: string;
-  capsuleSrc: string | null;
-  durationFrames: number;
-  chapter?: string; // documentary: the game, shown in the meta line; the badge reads CHAPTER
-  /** The game's 3D box in place of the flat cover (src/render/boxart.ts): its cover, or key art for a made front. */
-  box?: { src: string; portrait: boolean } | null;
-}> = ({
-  rank,
-  total,
-  title,
-  verdict,
-  year,
-  platforms,
-  capsuleSrc,
-  durationFrames,
-  chapter,
-  box,
-}) => {
-  const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
-  const badge = spring({ frame, fps, config: SPRING.POP });
-  const card = spring({ frame: frame - 5, fps, config: SPRING.ENTER });
-  const chip = spring({ frame: frame - 18, fps, config: SPRING.SNAP });
-  const collapseAt = Math.min(CARD_HOLD, Math.max(60, durationFrames - 30));
-  const collapse = interpolate(frame, [collapseAt, collapseAt + 14], [0, 1], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-  });
-  const top = rank === 1 && chapter === undefined;
-  const meta = [chapter, year, platforms].filter(Boolean).join(" · ");
-  return (
-    <AbsoluteFill style={{ pointerEvents: "none" }}>
-      {/* The full lower third */}
-      <div
-        style={{
-          position: "absolute",
-          left: SAFE_X,
-          bottom: SAFE_BOTTOM,
-          display: "flex",
-          alignItems: "flex-end",
-          gap: 28,
-          opacity: 1 - collapse,
-          transform: `translateY(${collapse * 40}px)`,
-        }}
-      >
-        <div
-          style={{
-            position: "relative",
-            width: 150,
-            height: 150,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            transform: `scale(${safeScale(badge)})`,
-          }}
-        >
-          <div
-            style={{
-              position: "absolute",
-              inset: 0,
-              borderRadius: 30,
-              background: top ? COLOUR.amber : "rgba(11,11,14,0.85)",
-              border: `4px solid ${COLOUR.amber}`,
-              boxShadow: top
-                ? `0 0 40px ${COLOUR.amber}88`
-                : "0 20px 60px rgba(0,0,0,0.5)",
-            }}
-          />
-          <div
-            style={{
-              position: "relative",
-              fontFamily: DISPLAY,
-              fontSize: rank >= 10 ? 72 : 92,
-              color: top ? COLOUR.ink : COLOUR.paper,
-              lineHeight: 1,
-            }}
-          >
-            {rank}
-          </div>
-          <div
-            style={{
-              position: "absolute",
-              bottom: -32,
-              fontFamily: BODY,
-              fontWeight: 800,
-              fontSize: 20,
-              letterSpacing: 2,
-              color: COLOUR.muted,
-            }}
-          >
-            {chapter !== undefined ? "CHAPTER" : `OF ${total}`}
-          </div>
-        </div>
-        {box ? (
-          <div
-            style={{
-              opacity: card,
-              transform: `translateY(${(1 - card) * 20}px)`,
-              marginBottom: -12,
-            }}
-          >
-            <Box3D
-              src={box.src}
-              portrait={box.portrait}
-              title={chapter ?? title}
-              year={year}
-              platforms={platforms}
-              height={236}
-              len={durationFrames}
-              startAt={5}
-            />
-          </div>
-        ) : capsuleSrc ? (
-          <div
-            style={{
-              width: 140,
-              height: 210,
-              borderRadius: 10,
-              overflow: "hidden",
-              boxShadow: "0 20px 60px rgba(0,0,0,0.6)",
-              opacity: card,
-              transform: `translateY(${(1 - card) * 20}px)`,
-            }}
-          >
-            <Img
-              src={capsuleSrc}
-              style={{ width: "100%", height: "100%", objectFit: "cover" }}
-            />
-          </div>
-        ) : null}
-        <div
-          style={{
-            maxWidth: 1180,
-            opacity: card,
-            transform: `translateX(${(1 - card) * 24}px)`,
-          }}
-        >
-          <div
-            style={{
-              fontFamily: DISPLAY,
-              fontSize: title.length > 24 ? 72 : 92,
-              lineHeight: 1,
-              color: COLOUR.paper,
-              textTransform: "uppercase",
-              textShadow: "0 8px 40px rgba(0,0,0,0.7)",
-            }}
-          >
-            <TitleLines text={title} />
-          </div>
-          {meta ? (
-            <div
-              style={{
-                marginTop: 10,
-                fontFamily: BODY,
-                fontWeight: 800,
-                fontSize: 26,
-                letterSpacing: 2,
-                color: COLOUR.muted,
-                textTransform: "uppercase",
-                whiteSpace: "nowrap",
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                maxWidth: 1180,
-              }}
-            >
-              {meta}
-            </div>
-          ) : null}
-          {verdict ? (
-            <div
-              style={{
-                display: "inline-block",
-                marginTop: 14,
-                padding: "8px 18px",
-                background: COLOUR.amber,
-                color: COLOUR.ink,
-                fontFamily: BODY,
-                fontWeight: 900,
-                fontSize: 28,
-                letterSpacing: 2.5,
-                borderRadius: 8,
-                transform: `scale(${safeScale(chip)})`,
-                transformOrigin: "left center",
-                textTransform: "uppercase",
-              }}
-            >
-              {verdict}
-            </div>
-          ) : null}
-        </div>
-      </div>
-      {/* The compact tag that stays */}
-      <div
-        style={{
-          position: "absolute",
-          left: SAFE_X,
-          bottom: SAFE_BOTTOM,
-          display: "flex",
-          alignItems: "center",
-          gap: 14,
-          opacity: collapse,
-          transform: `translateY(${(1 - collapse) * 30}px)`,
-        }}
-      >
-        <div
-          style={{
-            padding: "8px 16px",
-            background: top ? COLOUR.amber : "rgba(11,11,14,0.8)",
-            border: `3px solid ${COLOUR.amber}`,
-            borderRadius: 12,
-            fontFamily: DISPLAY,
-            fontSize: 40,
-            color: top ? COLOUR.ink : COLOUR.paper,
-            lineHeight: 1,
-          }}
-        >
-          {chapter !== undefined ? `CH ${rank}` : `#${rank}`}
-        </div>
-        <div
-          style={{
-            padding: "10px 18px",
-            background: "rgba(11,11,14,0.72)",
-            borderRadius: 10,
-            fontFamily: BODY,
-            fontWeight: 800,
-            fontSize: 30,
-            letterSpacing: 1.5,
-            color: COLOUR.paper,
-            textTransform: "uppercase",
-          }}
-        >
-          {title}
-        </div>
-      </div>
-    </AbsoluteFill>
-  );
-};
-
 const CalloutCard: React.FC<{
   kind: "quote" | "stat" | "date";
   primary: string;
   secondary: string;
   durationFrames: number;
-}> = ({ kind, primary, secondary, durationFrames }) => {
+  overCard: boolean;
+}> = ({ kind, primary, secondary, durationFrames, overCard }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const showFor = Math.min(330, Math.max(60, durationFrames - 12));
@@ -2208,7 +1862,7 @@ const CalloutCard: React.FC<{
         style={{
           position: "absolute",
           left: SAFE_X,
-          bottom: SAFE_BOTTOM + 96,
+          bottom: overCard ? ENTRY_CARD_TOP + 24 : SAFE_BOTTOM + 96,
           maxWidth: 1180,
           padding: "26px 34px",
           background: "rgba(11,11,14,0.8)",
@@ -2494,6 +2148,7 @@ const OutroCard: React.FC<{
           left: SAFE_X,
           bottom: SAFE_BOTTOM + 20,
           width: 1200,
+          textShadow: "0 2px 12px rgba(0,0,0,.7)",
           // Gone before the end line lands (31 Oct 2026: the recap's QA saw the two drawn over each other).
           opacity:
             inProg *
@@ -2509,46 +2164,38 @@ const OutroCard: React.FC<{
             display: "inline-block",
             padding: "8px 18px",
             background: COLOUR.ink,
-            border: `3px solid ${COLOUR.amber}`,
+            borderLeft: `7px solid ${COLOUR.amber}`,
+            clipPath: "polygon(0 0,100% 0,calc(100% - 14px) 100%,0 100%)",
+            paddingRight: 30,
             color: COLOUR.paper,
             fontFamily: BODY,
             fontWeight: 900,
             fontSize: 26,
             letterSpacing: 3,
-            borderRadius: 8,
           }}
         >
           {label}
         </div>
-        <div
-          style={{
-            marginTop: 18,
-            fontFamily: DISPLAY,
-            fontSize: 108,
-            lineHeight: 0.98,
-            color: COLOUR.paper,
-            textTransform: "uppercase",
-            textShadow: "0 10px 50px rgba(0,0,0,0.7)",
-          }}
-        >
-          <TitleLines text={winner} />
+        <div style={{ marginTop: 18 }}>
+          <WideTitle title={winner} role="winner" frame={frame + 2} />
         </div>
-        <div
+        {onScreen ? <div
           style={{
             marginTop: 16,
             display: "inline-block",
-            padding: "12px 22px",
+            padding: "12px 46px 12px 22px",
+            textShadow: "none",
             background: COLOUR.amber,
             color: COLOUR.ink,
             fontFamily: BODY,
             fontWeight: 900,
             fontSize: 34,
             letterSpacing: 1,
-            borderRadius: 10,
+            clipPath: "polygon(0 0,100% 0,calc(100% - 20px) 100%,0 100%)",
           }}
         >
           {onScreen}
-        </div>
+        </div> : null}
       </div>
       {/* Quiet end card on the right during the tail */}
       <div
@@ -2599,9 +2246,12 @@ const Credit: React.FC<{ text: string }> = ({ text }) =>
         position: "absolute",
         right: SAFE_X,
         top: 52,
-        padding: "6px 12px",
-        background: "rgba(11,11,14,0.6)",
-        borderRadius: 6,
+        padding: "7px 15px 7px 24px",
+        maxWidth: 930,
+        textAlign: "right",
+        overflowWrap: "anywhere",
+        background: "rgba(11,11,14,0.74)",
+        clipPath: "polygon(14px 0,100% 0,100% 100%,0 100%)",
         fontFamily: BODY,
         fontWeight: 700,
         fontSize: 18,
@@ -4645,6 +4295,24 @@ export const Long: React.FC<LongProps> = (props) => {
         ).map((b, n) => [entryFrames[n]!, b] as const)
       : [],
   );
+  // One pair per entry. The proof log and the audio tracks use this exact plan.
+  const entrySounds = props.segments.flatMap((s, i) => {
+    const v = s.visual;
+    if (!i || s.kind !== "beat" || (v?.kind !== "rank" && v?.kind !== "chapter")) return [];
+    const start = starts[i]!;
+    const button = buttonAt.get(start);
+    const at = button ?? start;
+    const mix = entryMix(v.kind, v.value_a, button !== undefined);
+    const tune = bedAt(button === undefined ? at : Math.max(0, at - 1));
+    return [
+      { name: mix.swell, volume: LEVEL.swellLong, seconds: 1.4 },
+      { name: mix.land, volume: mix.landVolume, seconds: 1.8 },
+    ].flatMap(({ name, volume, seconds }) => {
+      const from = at - leadFrames(name, fps);
+      if (from < 0 || quoteSpans.some(q => from < q.from + q.frames && from + fps * seconds > q.from)) return [];
+      return [{ at, from, volume, name: inKey(name, tune) }];
+    });
+  });
   // Where each bed plays and fades; with SOUND_PHRASE_EDITS a change lands on the outgoing bed's bar line.
   const bedSlots = bedSchedule(beds, fps, MUSIC_XFADE, craft.phrase, (src) =>
     bedGridOf(src),
@@ -4663,12 +4331,7 @@ export const Long: React.FC<LongProps> = (props) => {
             .filter((c) => momentSounds.has(c.key) && !richSoundAt.has(c.key))
             .map((c) => ({ frame: c.frame, sound: momentSounds.get(c.key)! })),
           ...[...foley].map(([k, s]) => ({ frame: foleyAt.get(k)!, sound: s })),
-          ...entryFrames.flatMap((e) => [
-            { frame: e, sound: "v3/swell" },
-            buttonAt.has(e)
-              ? { frame: buttonAt.get(e)!, sound: "foley/button" }
-              : { frame: e, sound: "v3/land" },
-          ]),
+          ...entrySounds.map(c => ({ frame: c.at, sound: c.name })),
           ...[...jl].map(([i, c]) => ({
             frame: plan.shots[i]!.start,
             sound: `jl lead ${c.lead} tail ${c.tail} (clip ${plan.shots[i]!.media.index})`,
@@ -5260,6 +4923,7 @@ export const Long: React.FC<LongProps> = (props) => {
                 primary={displayText(s.visual.primary)}
                 secondary={displayText(s.visual.secondary)}
                 durationFrames={len}
+                overCard={underFullCard(starts[i]!, len, fullCards)}
               />
             </Sequence>
           );
@@ -5447,8 +5111,12 @@ export const Long: React.FC<LongProps> = (props) => {
                 )}
               </>
             ) : null}
-            {nameTag
-              ? React.createElement(
+            {nameTag ? (
+              <AbsoluteFill style={{
+                translate: underFullCard(from, len, fullCards)
+                  ? "0 -" + (ENTRY_CARD_TOP + 24 - 300) + "px" : undefined,
+              }}>
+                {React.createElement(
                   NAMETAG_STYLES[
                     (firstMentionOrder.get(`${w.entry}|${w.moment}`) ?? 0) %
                       NAMETAG_STYLES.length
@@ -5460,8 +5128,9 @@ export const Long: React.FC<LongProps> = (props) => {
                     photo: portraits[nameTag.name.toLowerCase()],
                     variant: props.variant + k,
                   },
-                )
-              : null}
+                )}
+              </AbsoluteFill>
+            ) : null}
             {showPop ? (
               <Sequence
                 from={anchored ? 0 : Math.min(30, Math.max(0, len - 90))}
@@ -5585,7 +5254,7 @@ export const Long: React.FC<LongProps> = (props) => {
           )}
         </Sequence>
       ))}
-      {/* A white punch as each entry lands. */}
+      {/* The era-specific transition as each entry lands. */}
       {props.segments.map((s, i) =>
         s.kind === "beat" &&
         (s.visual?.kind === "rank" || s.visual?.kind === "chapter") &&
@@ -5606,62 +5275,11 @@ export const Long: React.FC<LongProps> = (props) => {
           </Sequence>
         ) : null,
       )}
-      {/* Each new entry: a swell whose peak meets a warm low hit as the rank card arrives, both in the music's key. */}
-      {props.segments.map((s, i) =>
-        s.kind === "beat" &&
-        (s.visual?.kind === "rank" || s.visual?.kind === "chapter") &&
-        i > 0 ? (
-          <React.Fragment key={`snd${i}`}>
-            {/* With SOUND_CHAPTER_BUTTONS the swell peaks on the chapter's last word, into its closing hit. */}
-            <Sequence
-              from={Math.max(
-                0,
-                (buttonAt.get(starts[i]!) ?? starts[i]!) -
-                  leadFrames(SFX.swell, fps),
-              )}
-              durationInFrames={60}
-              layout="none"
-            >
-              <Sfx
-                name={inKey(SFX.swell, bedAt(starts[i]!))}
-                volume={LEVEL.swellLong}
-              />
-            </Sequence>
-            {buttonAt.has(starts[i]!) ? (
-              <Sequence
-                from={Math.max(
-                  0,
-                  buttonAt.get(starts[i]!)! - leadFrames("foley/button", fps),
-                )}
-                durationInFrames={60}
-                layout="none"
-              >
-                <Sfx
-                  name={inKey(
-                    "foley/button",
-                    bedAt(Math.max(0, buttonAt.get(starts[i]!)! - 1)),
-                  )}
-                  volume={LEVEL.buttonLong}
-                />
-              </Sequence>
-            ) : (
-            <Sequence
-              from={Math.max(0, starts[i]! - leadFrames(SFX.land[0], fps))}
-              durationInFrames={75}
-              layout="none"
-            >
-              <Sfx
-                  name={inKey(
-                    SFX.land[i % SFX.land.length]!,
-                    bedAt(starts[i]!),
-                  )}
-                volume={LEVEL.landLong}
-              />
-            </Sequence>
-            )}
-          </React.Fragment>
-        ) : null,
-      )}
+      {entrySounds.map(({ from, name, volume }, i) => (
+        <Sequence key={`entry-sound-${i}`} from={from} durationInFrames={Math.ceil(fps * 2.5)} layout="none">
+          <Sfx name={name} volume={volume} />
+        </Sequence>
+      ))}
       {/* A documentary's launch beats: the game's box turns in beside the picture as the narrator says it came out. */}
       {boxBeats.map((bb) => (
         <Sequence
@@ -5809,7 +5427,7 @@ export const Long: React.FC<LongProps> = (props) => {
           plays after the narrator has finished, with nothing to mask it, so it sits 3 dB lower. */}
       <Sequence from={0} durationInFrames={75} layout="none">
         <Sfx
-          name={props.signature?.sting ?? inKey(SFX.sting, props.musicSrc)}
+          name={props.signature?.sting ?? inKey("pulse/open", props.musicSrc)}
           volume={LEVEL.sting * 0.8}
         />
       </Sequence>

@@ -19,7 +19,7 @@ import {
 } from "remotion";
 import { COLOUR } from "../brand.ts";
 import { BODY, DISPLAY } from "./fonts.ts";
-import { titleLines } from "../longplan.ts";
+import { IntroTitle } from "./WideGraphics.tsx";
 import { displayText } from "../timeline.ts";
 import {
   indexAt,
@@ -37,77 +37,9 @@ export const TitleDrop: React.FC<{
   kicker: string;
   len: number;
   landAt: number;
-}> = ({ title, kicker, len, landAt }) => {
-  const frame = useCurrentFrame();
-  // The picture sinks under ink in the frames before the title lands, then everything fades at the end.
-  const sink = interpolate(frame, [0, Math.max(1, landAt)], [0, 0.86], clamp);
-  const out = interpolate(frame, [len - 12, len - 1], [1, 0], clamp);
-  const t = interpolate(frame, [landAt, landAt + 20], [0, 1], clamp);
-  const ease = 1 - (1 - t) ** 3;
-  const rule = interpolate(frame, [landAt + 8, landAt + 26], [0, 1], clamp);
-  const kick = interpolate(frame, [landAt + 16, landAt + 30], [0, 1], clamp);
-  const lines = titleLines(displayText(title));
-  const big = title.length > 30;
-  return (
-    <AbsoluteFill style={{ pointerEvents: "none", opacity: out }}>
-      <AbsoluteFill style={{ background: COLOUR.ink, opacity: sink }} />
-      <AbsoluteFill
-        style={{
-          background:
-            "radial-gradient(ellipse at center, rgba(11,11,14,0) 40%, rgba(11,11,14,0.7) 100%)",
-          opacity: sink,
-        }}
-      />
-      <AbsoluteFill
-        style={{ justifyContent: "center", alignItems: "center", gap: 30 }}
-      >
-        <div
-          style={{
-            fontFamily: DISPLAY,
-            fontSize: big ? 118 : 140,
-            lineHeight: 1.0,
-            color: COLOUR.paper,
-            textTransform: "uppercase",
-            textAlign: "center",
-            maxWidth: 1600,
-            opacity: ease,
-            letterSpacing: `${0.02 + (1 - ease) * 0.3}em`,
-            filter: `blur(${(1 - ease) * 6}px)`,
-            textShadow: "0 12px 60px rgba(0,0,0,0.75)",
-          }}
-        >
-          {lines.map((l, i) => (
-            <div key={i}>{l}</div>
-          ))}
-        </div>
-        <div
-          style={{
-            width: 240 * rule,
-            height: 6,
-            background: COLOUR.amber,
-            borderRadius: 3,
-          }}
-        />
-        {kicker ? (
-          <div
-            style={{
-              fontFamily: BODY,
-              fontWeight: 800,
-              fontSize: 34,
-              letterSpacing: 3,
-              color: COLOUR.amber,
-              textTransform: "uppercase",
-              opacity: kick,
-              transform: `translateY(${(1 - kick) * 12}px)`,
-            }}
-          >
-            {displayText(kicker)}
-          </div>
-        ) : null}
-      </AbsoluteFill>
-    </AbsoluteFill>
-  );
-};
+}> = ({ title, kicker, len, landAt }) => (
+  <IntroTitle title={title} kicker={kicker} durationFrames={len} landAt={landAt} />
+);
 
 /** The persistent chapter index, drawn for the whole video (it hides itself where indexAt says). */
 export const ChapterIndex: React.FC<{
@@ -117,6 +49,9 @@ export const ChapterIndex: React.FC<{
   const frame = useCurrentFrame();
   const { current, opacity } = indexAt(marks, frame, endFrom);
   if (current < 0 || opacity <= 0 || marks.length < 2) return null;
+  // On very long countdowns, keep the current entry and its neighbours in
+  // the left column. The thin programme bar still shows the entire running time.
+  const first = Math.max(0, Math.min(current - 4, marks.length - 9));
   return (
     <div
       style={{
@@ -135,22 +70,22 @@ export const ChapterIndex: React.FC<{
         textShadow: "0 2px 10px rgba(0,0,0,0.8)",
       }}
     >
-      {marks.map((m, i) => (
+      {marks.slice(first, first + 9).map((m, i) => (
         <div
-          key={i}
+          key={first + i}
           style={{
             minWidth: 34,
             padding: "4px 6px",
             textAlign: "center",
-            borderRadius: 5,
+            clipPath: "polygon(5px 0,100% 0,calc(100% - 5px) 100%,0 100%)",
             color:
-              i === current
+              first + i === current
                 ? COLOUR.ink
-                : i < current
+                : first + i < current
                   ? "rgba(245,245,242,0.82)"
                   : "rgba(245,245,242,0.34)",
-            background: i === current ? COLOUR.amber : "rgba(11,11,14,0.45)",
-            textShadow: i === current ? "none" : undefined,
+            background: first + i === current ? COLOUR.amber : "rgba(11,11,14,0.66)",
+            textShadow: first + i === current ? "none" : undefined,
           }}
         >
           {String(m.number).padStart(2, "0")}
@@ -180,9 +115,10 @@ export const YearCounter: React.FC<{
         alignItems: "center",
         gap: 10,
         padding: "6px 14px 6px 12px",
-        background: "rgba(11,11,14,0.55)",
-        borderRadius: 8,
-        borderLeft: `4px solid ${COLOUR.amber}`,
+        background: "rgba(11,11,14,0.76)",
+        paddingRight: 24,
+        clipPath: "polygon(0 0,100% 0,calc(100% - 12px) 100%,0 100%)",
+        borderLeft: `5px solid ${COLOUR.amber}`,
         opacity: y.opacity,
         pointerEvents: "none",
       }}

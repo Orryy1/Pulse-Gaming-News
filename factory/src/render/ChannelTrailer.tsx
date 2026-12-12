@@ -728,15 +728,15 @@ export const ChannelTrailer: React.FC = () => {
       <Sequence from={f(0)} layout="none">
         <Audio src={staticFile("trailer/voice.mp3")} volume={1} />
       </Sequence>
-      {sfx("punch-deep.mp3", 0.0, 0.45)}
-      {sfx("whoosh-short.mp3", 6.3, 0.4)}
-      {sfx("whoosh-short.mp3", 11.9, 0.35)}
+      {sfx("pulse/open-D.mp3", 0.0, 0.36)}
+      {sfx("pulse/slice.mp3", 6.1, 0.4)}
+      {sfx("pulse/slice.mp3", 11.7, 0.35)}
       {sfx("punch-deep.mp3", 14.6, 0.4)}
       {sfx("punch-deep.mp3", 16.0, 0.4)}
       {sfx("punch-deep.mp3", 17.4, 0.4)}
-      {sfx("whoosh-short.mp3", 24.9, 0.4)}
-      {sfx("whoosh-short.mp3", 36.9, 0.35)}
-      {sfx("whoosh-short.mp3", 43.4, 0.35)}
+      {sfx("pulse/slice.mp3", 24.7, 0.4)}
+      {sfx("pulse/slice.mp3", 36.7, 0.35)}
+      {sfx("pulse/slice.mp3", 43.2, 0.35)}
       {sfx("sting.mp3", 46.4, 0.35)}
     </AbsoluteFill>
   );

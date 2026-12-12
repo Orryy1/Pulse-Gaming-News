@@ -18393,7 +18393,7 @@ async function stepRender(s: Services, ep: Episode): Promise<void> {
   if (s.cfg.appleSmartCrop)
     for (const c of assets.clips ?? [])
       if (!c.crop) {
-        const crop = await smartCrop(path.join(dir, c.file));
+        const crop = await smartCrop(path.join(dir, c.file), s.cfg.faceTopCrop);
         if (crop) c.crop = crop;
       }
   // The same for wide stills with no subject found yet (library, press and store pictures): the upright crop sits

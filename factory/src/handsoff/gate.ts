@@ -507,6 +507,20 @@ export function claudeArgs(
 }
 
 /**
+ * The environment a Claude Code child runs in: this process's, minus the factory's own API settings. The watch imports
+ * src/config.ts (through the spend cap), which loads the factory .env, so ANTHROPIC_API_KEY sat in process.env and every
+ * fix session and sign-in probe used that workspace key instead of the PC's sign-in: "This API key is not scoped to a
+ * workspace" on every launch, 11-12 Dec 2026. Fix sessions must use the owner's Claude sign-in, never the factory key.
+ */
+export function claudeEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  // Every ANTHROPIC_* setting, any case (the same rule as maxplan's cliEnv): a key, workspace, model or base URL from
+  // the factory .env must never steer the owner's signed-in Claude.
+  const out: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(env)) if (!/^ANTHROPIC_/i.test(k)) out[k] = v;
+  return out;
+}
+
+/**
  * Starts a detached headless Claude session; its output goes to outFile. Resolves to its pid and start time once
  * the process has started, or rejects if it could not start (a missing exe, a bad argument), so a failed launch is
  * never counted as a session.
@@ -523,6 +537,7 @@ export function launchClaude(
       detached: true,
       stdio: [input, out, out],
       windowsHide: true,
+      env: claudeEnv(),
     });
     const close = () => {
       fs.closeSync(out);
@@ -591,6 +606,7 @@ export function probeProblem(out: string): string | undefined {
 export function checkSignIn(exe: string): string | undefined {
   const r = spawnSync(exe, ["auth", "status"], {
     encoding: "utf8",
+    env: claudeEnv(),
     timeout: 30_000,
     windowsHide: true,
   });
@@ -612,6 +628,7 @@ export function checkSignIn(exe: string): string | undefined {
     cwd: os.tmpdir(),
     input: "Reply with the single word: ready",
     encoding: "utf8",
+    env: claudeEnv(),
     timeout: 120_000,
     windowsHide: true,
     },

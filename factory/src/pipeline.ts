@@ -2374,8 +2374,14 @@ export async function maybeSelect(s: Services): Promise<string | undefined> {
           })
         : undefined;
     if (seated) {
-      log("info", "why slot took the spare production seat", { id: seated, producing, max: cfg.maxProducing });
-      await logEvent(db, seated, "why_seat", { producing, max: cfg.maxProducing });
+      // WHY_PASS_FALLBACK: the seat may go to the slot's fallback Short (news, ranking or spare), said as such.
+      const [filled] = await db.query(`SELECT 1 FROM events WHERE episode_id = $1 AND kind = 'why_pass_fill'`, [seated]);
+      log("info", filled ? "why slot's fallback Short took the spare production seat" : "why slot took the spare production seat", {
+        id: seated,
+        producing,
+        max: cfg.maxProducing,
+      });
+      await logEvent(db, seated, "why_seat", { producing, max: cfg.maxProducing, ...(filled ? { fallback: true } : {}) });
       return seated;
     }
     // 4 Dec 2026: the 22:00 slot went by with the seats taken for five hours and no record of by what.
@@ -3388,6 +3394,21 @@ export async function fillSpareGaps(s: Services): Promise<string | undefined> {
     )
     .sort((a, b) => a.getTime() - b.getTime())[0];
   if (!gap) return undefined;
+  return spareForSlot(s, gap);
+}
+
+/**
+ * The first ready run spare that fits the slot's day goes out in it (fillSpareGaps, and a passed Why slot's fallback
+ * first, so a Short already rendered and approved is never passed over for a fresh one). `capped`: GAME_DAY_CAP, a
+ * spare naming a game whose Shorts for the day are used up is left for another day.
+ */
+async function spareForSlot(
+  s: Services,
+  gap: Date,
+  capped?: (text: string) => boolean,
+): Promise<string | undefined> {
+  const { db, cfg } = s;
+  if (!cfg.shortRunFile) return undefined;
   // A slot the 03:00 rule emptied on purpose stays empty.
   const [bumped] = await db.query(`SELECT 1 FROM settings WHERE key = $1`, [
     `weekly_tried:bumped:${gap.toISOString()}`,
@@ -3398,7 +3419,11 @@ export async function fillSpareGaps(s: Services): Promise<string | undefined> {
       ORDER BY created_at ASC`,
   );
   const day = dayKey(gap, cfg.timezone);
-  const pick = ready.find((e) => spareFits(e.story_json.spare ?? {}, day));
+  const pick = ready.find(
+    (e) =>
+      spareFits(e.story_json.spare ?? {}, day) &&
+      !capped?.(`${e.script_json?.youtube.title ?? ""} ${e.story_json.headline} ${e.story_json.gameHint ?? ""}`),
+  );
   if (!pick) return undefined;
   const [moved] = await db.query<{ id: string }>(
     `UPDATE episodes SET slot_at = $2, next_attempt_at = NULL WHERE id = $1 AND slot_at IS NULL RETURNING id`,
@@ -3539,7 +3564,11 @@ export async function maybeSelectWhy(s: Services): Promise<string | undefined> {
         AND created_at > $1::timestamptz - interval '3 hours'`,
     [now],
   );
-  if (dropped.length > WHY_DROP_RETRIES) return undefined;
+  // Every retry used: the slot falls back once to the usual selection (WHY_PASS_FALLBACK) rather than go by empty.
+  if (dropped.length > WHY_DROP_RETRIES)
+    return cfg.whyPassFallback
+      ? whyPassFill(s, due, `the Why picks failed their checks ${dropped.length} times.`)
+      : undefined;
   const tryKey = `why:${due.toISOString()}${dropped.length ? `:${dropped.length}` : ""}`;
   if (await weeklyTried(db, tryKey)) {
     // A slot already passed (by an earlier tick, or by the code before a restart) still gets its one fallback, read
@@ -3924,18 +3953,38 @@ export async function whyPassFill(
       })
     : undefined;
   const capped = (text: string) => !!capCounts && !!fullCap(cfg.gameDayCap, capCounts, text);
+  // 1. A run spare already rendered, checked and approved (fillSpareGaps' own pick; it says so itself).
+  let kind = "spare";
+  let id = await spareForSlot(s, due, capped);
+  // 2. The news pick a news slot would make, with its premise test split keyed on this slot.
   const { eligible } = await slotStories(s);
   const ranked = rankForSlot(cfg, now, eligible);
   const uncapped = ranked.filter((c) => !capped(`${c.headline} ${c.gameHint ?? ""}`));
-  let kind = "news";
-  let id = uncapped.length
-    ? await createFromChoice(
-        s,
-        uncapped.slice(0, 12),
-        { lane: "news", priority: LANE_PRIORITY.news, slotAt: due },
-        `why slot fallback ${due.toISOString()}`,
-      )
-    : undefined;
+  if (!id && uncapped.length) {
+    kind = "news";
+    const pool = uncapped.slice(0, 12);
+    const premiseArm =
+      cfg.storyPremiseGateShare > 0
+        ? premiseArmFor(unitHash(`premise:${due.toISOString()}`), cfg.storyPremiseGateShare)
+        : undefined;
+    const gated = premiseArm ? gateCandidates(pool, premiseArm) : undefined;
+    id = await createFromChoice(
+      s,
+      gated?.kept ?? pool,
+      { lane: "news", priority: LANE_PRIORITY.news, slotAt: due },
+      `why slot fallback ${due.toISOString()}`,
+    );
+    if (premiseArm && gated)
+      await logEvent(db, id ?? null, "premise_gate", {
+        arm: premiseArm,
+        slot: due.toISOString(),
+        dropped: gated.dropped,
+        allFlagged: gated.allFlagged,
+        candidates: pool.length,
+        why_fallback: true,
+      }).catch(() => undefined);
+  }
+  // 3. An evergreen ranking, its capped games left out.
   if (!id && cfg.evergreenEnabled && !(await bumpFiller(db, cfg, "evergreen", now))) {
     kind = "evergreen";
     id = await createEvergreen(s, due, false, capped);
@@ -3948,10 +3997,10 @@ export async function whyPassFill(
           : ranked.length
             ? `every fresh news story names a game whose Shorts for today are used up (${ranked.length} held)`
             : "no fresh news story is waiting"
-      }${cfg.evergreenEnabled ? ", and no ranking topic was picked" : ""}`,
+      }${cfg.evergreenEnabled ? ", and no ranking topic was picked" : ""}${cfg.shortRunFile ? "; no ready spare fits" : ""}`,
     );
   const ep = await getEpisode(db, id);
-  const title = ep?.story_json.headline ?? id;
+  const title = ep?.script_json?.youtube.title ?? ep?.story_json.headline ?? id;
   await logEvent(db, id, "why_pass_fill", { slot_at: due.toISOString(), passed, made: true, kind });
   log("info", "a passed Why slot takes a Short from the usual selection", {
     id,
@@ -3959,12 +4008,13 @@ export async function whyPassFill(
     slot: due.toISOString(),
     passed,
   });
-  await s
-    .notify({
-      level: "info",
-      content: `The Why editor left the ${slotLabel(due, cfg.timezone)} slot empty (${passed.slice(0, 200)}), so ${kind === "news" ? "the news story" : "the ranking"} "${title}" goes out in it instead.`,
-    })
-    .catch(() => undefined);
+  if (kind !== "spare")
+    await s
+      .notify({
+        level: "info",
+        content: `The Why editor left the ${slotLabel(due, cfg.timezone)} slot empty (${passed.slice(0, 200)}), so ${kind === "news" ? "the news story" : "the ranking"} "${title}" goes out in it instead.`,
+      })
+      .catch(() => undefined);
   return id;
 }
 

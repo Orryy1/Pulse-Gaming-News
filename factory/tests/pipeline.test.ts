@@ -2627,6 +2627,96 @@ test("WHY_PASS_FALLBACK: a slot passed before a restart (no fallback tried yet) 
   await db.close();
 });
 
+test("WHY_PASS_FALLBACK through the tick's selection: the chain path and the Why seat both give the passed slot the news pick", async () => {
+  // The chain path: no news slot due at 17:00, so the Why lane runs and falls back.
+  const chain = await passedWhySlot({ breakingEnabled: false });
+  const id = await maybeSelectNews(chain.s);
+  assert.ok(id);
+  const ep = (await getEpisode(chain.db, id!))!;
+  assert.equal(new Date(ep.slot_at!).toISOString(), "2026-12-12T18:30:00.000Z");
+  assert.equal((await chain.db.query(`SELECT 1 FROM events WHERE kind = 'why_pass_fill'`)).length, 1);
+  await chain.db.close();
+  // The Why seat: both seats taken, the slot's one spare seat goes to its fallback Short and says so.
+  const seat = await passedWhySlot({ breakingEnabled: false, whySlotSeat: true, maxProducing: 2 });
+  for (const n of [1, 2])
+    await seat.db.query(
+      `INSERT INTO episodes (id, story_hash, status, story_json, lane) VALUES ($1, $2, 'scripted', '{"headline":"x","items":[]}', 'news')`,
+      [`ep_busy${n}`, `busy:${n}`],
+    );
+  const seated = await maybeSelectNews(seat.s);
+  assert.ok(seated);
+  assert.equal(new Date((await getEpisode(seat.db, seated!))!.slot_at!).toISOString(), "2026-12-12T18:30:00.000Z");
+  const [ev] = await seat.db.query<{ detail: { fallback?: boolean } }>(
+    `SELECT detail FROM events WHERE kind = 'why_seat' AND episode_id = $1`,
+    [seated],
+  );
+  assert.equal(ev?.detail.fallback, true);
+  await seat.db.close();
+});
+
+test("WHY_PASS_FALLBACK: a ready run spare goes first; with no news, an evergreen ranking without the capped game; spent retries fall back too", async () => {
+  // A run spare, rendered and approved with no slot, takes the passed slot before any fresh Short is started.
+  const dir = await tmpDir();
+  const runFile = path.join(dir, "run.json");
+  await fs.writeFile(runFile, "[]");
+  const spare = await passedWhySlot({ shortRunFile: runFile });
+  await spare.db.query(
+    `INSERT INTO episodes (id, story_hash, status, story_json, lane) VALUES ('ep_spare', 'spare:ten', 'approved', $1, 'news')`,
+    [JSON.stringify({ headline: "Ten facts about Hollow Knight", items: [], spare: { from: "2026-12-01" } })],
+  );
+  assert.equal(await maybeSelectWhy(spare.s), "ep_spare");
+  assert.equal(new Date((await getEpisode(spare.db, "ep_spare"))!.slot_at!).toISOString(), "2026-12-12T18:30:00.000Z");
+  assert.equal(spare.f.selections ?? 0, 0, "no fresh news pick");
+  await spare.db.close();
+
+  // The news editor passes too: an evergreen ranking, with the capped game never offered.
+  const ever = await passedWhySlot({ evergreenEnabled: true, gameDayCap: gameDayCapFor("Grand Theft Auto|GTA=0") });
+  ever.f.pick = -1;
+  (ever.s as unknown as { discoverEvergreen: unknown }).discoverEvergreen = async () => [
+    { name: "Grand Theft Auto", source: "franchise seed" },
+    { name: "Resident Evil", source: "franchise seed" },
+  ];
+  const offered: string[] = [];
+  const llm = ever.s.llm;
+  (ever.s as unknown as { llm: unknown }).llm = {
+    ...llm,
+    structured: async (o: Parameters<typeof llm.structured>[0]) => {
+      if (o.site !== "evergreen.topic") return llm.structured(o);
+      offered.push(String(o.content));
+      return {
+        candidate_index: 0,
+        format: "ranking",
+        theme: "Resident Evil",
+        title_idea: "Every Resident Evil Ranked",
+        criterion: "How well each one scares",
+        reason: "loved series",
+      };
+    },
+  };
+  const ranking = await maybeSelectWhy(ever.s);
+  assert.ok(ranking);
+  const rep = (await getEpisode(ever.db, ranking!))!;
+  assert.equal(rep.lane, "evergreen");
+  assert.equal(new Date(rep.slot_at!).toISOString(), "2026-12-12T18:30:00.000Z");
+  assert.equal(offered.length, 1);
+  assert.doesNotMatch(offered[0]!.split("Covered")[0]!, /Grand Theft Auto/);
+  await ever.db.close();
+
+  // Every Why retry spent on picks that failed their checks: the slot still falls back once.
+  const spent = await passedWhySlot();
+  for (const n of [1, 2, 3])
+    await spent.db.query(
+      `INSERT INTO episodes (id, story_hash, status, story_json, lane) VALUES ($1, $2, 'rejected', '{"headline":"x","items":[],"gameHint":"Doom"}', 'news')`,
+      [`ep_drop${n}`, `why:drop-${n}`],
+    );
+  const filled = await maybeSelectWhy(spent.s);
+  assert.ok(filled);
+  assert.equal(spent.f.whyPrompts?.length ?? 0, 0, "no more Why editor calls");
+  const [fill] = await spent.db.query<{ detail: { passed: string } }>(`SELECT detail FROM events WHERE kind = 'why_pass_fill'`);
+  assert.match(fill!.detail.passed, /failed their checks 3 times/);
+  await spent.db.close();
+});
+
 test("WHY_PASS_FALLBACK: a Why step that fails still falls back; WHY_PASS_FALLBACK=false keeps the old empty slot", async () => {
   const failing = await passedWhySlot();
   (failing.s as unknown as { discoverEvergreen: unknown }).discoverEvergreen = async () => {

@@ -2611,7 +2611,7 @@ test("WHY_PASS_FALLBACK: a Why slot the editor passes on takes the usual news pi
   await db.close();
 });
 
-test("WHY_FILL_RETRIES: a fallback pick that fails its own checks frees the slot for one more pick, then no more", async () => {
+test("WHY_FILL_RETRIES: a fallback pick that fails its own checks frees the slot for up to two more picks, then no more", async () => {
   const { db, s, setClock } = await passedWhySlot({ evergreenEnabled: true });
   // With the one fresh news story used, the retry falls to an evergreen ranking.
   (s as unknown as { discoverEvergreen: unknown }).discoverEvergreen = async () => [
@@ -2650,11 +2650,15 @@ test("WHY_FILL_RETRIES: a fallback pick that fails its own checks frees the slot
   // While the retry is still in production, nothing more is picked.
   setClock(new Date("2026-12-12T17:20:00Z"));
   assert.equal(await maybeSelectWhy(s), undefined);
-  // The retry is dropped too: the slot's retries are used and it stays empty.
+  // The retry is dropped too: one last pick (WHY_FILL_RETRIES = 2), made or not, then the slot stays empty.
   await db.query(`UPDATE episodes SET status = 'failed' WHERE id = $1`, [second]);
   setClock(new Date("2026-12-12T17:25:00Z"));
+  const third = await maybeSelectWhy(s);
+  assert.equal((await db.query(`SELECT 1 FROM events WHERE kind = 'why_pass_fill'`)).length, 3);
+  if (third) await db.query(`UPDATE episodes SET status = 'rejected' WHERE id = $1`, [third]);
+  setClock(new Date("2026-12-12T17:30:00Z"));
   assert.equal(await maybeSelectWhy(s), undefined);
-  assert.equal((await db.query(`SELECT 1 FROM events WHERE kind = 'why_pass_fill'`)).length, 2);
+  assert.equal((await db.query(`SELECT 1 FROM events WHERE kind = 'why_pass_fill'`)).length, 3);
   await db.close();
 });
 

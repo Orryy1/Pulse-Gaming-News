@@ -3918,11 +3918,11 @@ async function whyForDueSlot(
 
 /**
  * WHY_FILL_RETRIES: a fallback Short dropped by its own checks (fact-check, word count) or failed frees the slot, and
- * the slot gets one more fallback pick rather than go by empty (12 Dec 2026: the Armored Core fallback failed its
- * fact-check at 17:13 and 18:30 was left empty). A fallback that reached YouTube (or began uploading) never frees
+ * the slot gets another fallback pick, up to two more, rather than go by empty (12 Dec 2026: the Armored Core fallback
+ * failed its fact-check at 17:13, then the Witcher 4 retry at 17:30, and 18:30 was left empty). A fallback that reached YouTube (or began uploading) never frees
  * its slot for another, so a slot is never doubled. Undefined once every retry is used.
  */
-const WHY_FILL_RETRIES = 1;
+const WHY_FILL_RETRIES = 2;
 async function whyFillTryKey(db: Db, due: Date): Promise<string | undefined> {
   const [row] = await db.query<{ n: number }>(
     `SELECT count(*)::int AS n FROM events ev JOIN episodes e ON e.id = ev.episode_id
@@ -3940,8 +3940,8 @@ async function whyFillTryKey(db: Db, due: Date): Promise<string | undefined> {
  * selection instead, so it goes out at the slot's time: first the news pick a news slot would make (fresh, corroborated
  * or an allowed rumour, not yet seen, not covered by a big story, ranked the same way), then an evergreen ranking. The
  * game day cap holds strictly here (a capped game's stories and topics are left out, never all kept), and the day's
- * Shorts target, SHORTS_PER_DAY_MAX and a big story's claim on filler slots still apply. Tried once per slot (once
- * more after a dropped pick, WHY_FILL_RETRIES); with nothing fair, the slot stays empty and one line says why.
+ * Shorts target, SHORTS_PER_DAY_MAX and a big story's claim on filler slots still apply. Tried once per slot (up to
+ * twice more after dropped picks, WHY_FILL_RETRIES); with nothing fair, the slot stays empty and one line says why.
  */
 export async function whyPassFill(
   s: Services,

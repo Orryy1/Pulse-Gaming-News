@@ -104,3 +104,10 @@ Daily record of the 30-day growth sprint (21 Nov to 20 Dec 2026), written by the
 - OWNER: Amazon US Associates account written to the inbox (50).
 - Carried from earlier days, not reached: Facebook step 1, the 14-day Facebook test, LIVE_CLIPS stream-moment Shorts, the GTA history compilation plan (due to publish Sat 12 Dec; not built).
 - Fault work: watch sessions still dead (the 10 Dec guard missed the API-key form); real-call check built and live. Card source notes now go back to the writer. See the fault ledger, 11 Dec.
+
+## Sat 12 Dec (daily review, about 09:40-11:00 UK)
+
+- Factory: publish the GTA history compilation: NOT DONE. Its "Me: plan" step (9 Dec) was never done, and /admin/mega-compilations only lists candidates (GTA 6: 33 Shorts, 54 minutes); nothing builds or uploads a compilation, and a stack of re-posted Shorts risks a reused-content flag. Carried: plan it in tomorrow's mid-sprint review against the lever ranks, or drop it there.
+- OWNER, Xbox stream: owner's own step, nothing to write.
+- Carried, not reached: Facebook step 1, the 14-day Facebook test, LIVE_CLIPS stream-moment Shorts, the vidIQ weekly task (folder last written 19 Nov).
+- Fault work: the watch fix sessions' API-key error traced to the factory .env leaking into Claude; fixed and live (see the fault ledger, 12 Dec). The PC sign-in itself has ended: owner step inbox 51/51b. Game Awards night lost the Hit & Run remake and GTA 6 GOTY Shorts at the final picture check; queued.

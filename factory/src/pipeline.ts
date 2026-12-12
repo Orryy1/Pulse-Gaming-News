@@ -11410,6 +11410,8 @@ async function stepVoice(s: Services, ep: Episode): Promise<void> {
       await transition(s.db, ep.id, "scripted", "rejected", {
         last_error: `not voiced, too little media: ${why}`,
       });
+      // Logged as well as sent to Discord (12 Dec 2026: a Why-slot fallback was dropped here at 17:48 and the log watchers saw nothing).
+      log("info", "story dropped: too little media before the voice", { episode: ep.id, headline: ep.story_json.headline, why });
       await s.notify({
         level: "info",
         content: `Dropped before the voice, no credit spent: "${ep.story_json.headline}". ${why}, even after looking for more. The slot goes to the next story.`,

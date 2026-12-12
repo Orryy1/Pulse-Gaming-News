@@ -6,13 +6,10 @@ import type { Db } from "../db.ts";
 import type { Config } from "../config.ts";
 import type { EvergreenCandidate } from "../editorial/evergreen.ts";
 import { readRequests } from "./requests.ts";
+import { checkedPoll, rankedPoll, type PollResult } from "./poll-result.ts";
+export type { PollResult } from "./poll-result.ts";
 
 const KEY = "poll_result";
-
-export interface PollResult {
-  at: string;
-  options: Array<{ name: string; percent: number }>;
-}
 
 /** Four series for this week's poll: what viewers asked for, then the channel focus, then the topic seeds; never one ranked lately. */
 export async function pollPlan(
@@ -70,7 +67,7 @@ export async function recordPollResult(
 ): Promise<void> {
   await db.query(
     `INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
-    [KEY, JSON.stringify(result)],
+    [KEY, JSON.stringify(checkedPoll(result))],
   );
 }
 
@@ -80,7 +77,7 @@ export async function readPoll(db: Db): Promise<PollResult | undefined> {
     [KEY],
   );
   try {
-    return row ? (JSON.parse(row.value) as PollResult) : undefined;
+    return row ? checkedPoll(JSON.parse(row.value)) : undefined;
   } catch {
     return undefined;
   }
@@ -88,11 +85,7 @@ export async function readPoll(db: Db): Promise<PollResult | undefined> {
 
 /** The line the ranking topic pickers read: the latest poll's winner, for two weeks. */
 export function pollBlock(r: PollResult | undefined, now: Date): string {
-  if (
-    !r?.options.length ||
-    now.getTime() - new Date(r.at).getTime() > 14 * 86_400_000
-  )
-    return "";
-  const sorted = [...r.options].sort((a, b) => b.percent - a.percent);
+  const sorted = rankedPoll(r, now);
+  if (!sorted) return "";
   return `Our viewers voted on what to rank next: ${sorted.map((o) => `${o.name} ${o.percent}%`).join(", ")}. Pick the winner for the next long ranking unless it is impossible to rank well.`;
 }

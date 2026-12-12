@@ -158,25 +158,7 @@ export const VhsLook: React.FC<{
             opacity: frame < 45 || Math.floor(frame / 6) % 2 === 0 ? 1 : 0,
           }}
         >
-          PLAY {"▶"}
-        </div>
-      ) : null}
-      {osd ? (
-        <div
-          style={{
-            position: "absolute",
-            right: 90,
-            bottom: 70,
-            fontFamily: MONO,
-            fontWeight: 700,
-            fontSize: 40,
-            letterSpacing: 4,
-            color: "rgba(242,242,242,0.85)",
-            textShadow:
-              "2px 0 rgba(255,40,80,0.5), -2px 0 rgba(40,220,255,0.5)",
-          }}
-        >
-          SP
+          PLAY {"▶"} <span style={{ fontSize: 40, opacity: 0.85 }}>SP</span>
         </div>
       ) : null}
     </AbsoluteFill>

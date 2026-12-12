@@ -1,40 +1,16 @@
 // A Short's opening as a thumbnail (owner, 27 Oct 2026: "we could almost by proxy set custom Shorts
 // thumbnails by making the first frame ultra appealing"). Frame 0 is what YouTube most often shows for a
 // Short and what a viewer meets first, so on the new-look Shorts it is built like a thumbnail: the hero art
-// graded hard, its subject cut out with a white rim and a glow, and the headline as heavy outlined type with
-// the game's words in the accent, all in the middle band that survives the feeds' 3:2 and tile crops. It
-// returns pixel for pixel when the Short loops.
+// graded for contrast, with a separate foreground subject where available. The opening and the
+// return to the same picture share the footage headline and its type geometry.
 
 import React from "react";
 import { AbsoluteFill, Img, interpolate, useCurrentFrame } from "remotion";
-import { COLOUR } from "../brand.ts";
-import { DISPLAY } from "./fonts.ts";
+import { HookHeadline } from "./Overlays.tsx";
 import { CONTENT_WIDTH, SAFE } from "../layout.ts";
 import { ease, exitProgress } from "../motion.ts";
 import { SeriesStrip } from "./SeriesStrip.tsx";
 import { STRIP_HEIGHT, STRIP_TOP, type SeriesCover } from "../seriesstrip.ts";
-
-/** The biggest size at which the words wrap into at most three lines across the content width. */
-function posterSize(words: string[]): number {
-  for (const size of [168, 150, 134, 120, 108, 96, 84]) {
-    const per = size * 0.47; // Anton's average capital, with the gap
-    let lines = 1;
-    let used = 0;
-    for (const w of words) {
-      const wd = w.length * per + size * 0.2;
-      if (wd > CONTENT_WIDTH) {
-        lines = 99;
-        break;
-      }
-      if (used + wd > CONTENT_WIDTH) {
-        lines++;
-        used = wd;
-      } else used += wd;
-    }
-    if (lines <= 3) return size;
-  }
-  return 84;
-}
 
 export const HookPoster: React.FC<{
   headline: string;
@@ -52,13 +28,6 @@ export const HookPoster: React.FC<{
   series?: SeriesCover;
 }> = ({ headline, accent, gameTitle, heroSrc, cutSrc, cutX, durationInFrames, vivid, heroPosition, series }) => {
   const frame = useCurrentFrame();
-  const words = headline.toUpperCase().split(/\s+/).filter(Boolean);
-  const gameWords = new Set(
-    gameTitle
-      .toUpperCase()
-      .split(/\s+/)
-      .map((w) => w.replace(/[^A-Z0-9]/g, "")),
-  );
   const out = exitProgress(frame, durationInFrames);
   // A slow push so the opening is never a still poster; frame 0 is the thumbnail, fully drawn. The art sits
   // lower so faces land under the headline.
@@ -66,10 +35,7 @@ export const HookPoster: React.FC<{
     extrapolateRight: "clamp",
     easing: ease.out,
   });
-  const size = Math.min(150, posterSize(words));
   const crop = `${Math.round((cutX ?? 0.5) * 100)}% 40%`;
-  const lit = (w: string) =>
-    gameWords.has(w.replace(/[^A-Z0-9]/g, "")) || /\d/.test(w);
   return (
     <AbsoluteFill style={{ overflow: "hidden", opacity: out }}>
       <AbsoluteFill style={{ transform: `translateY(11%) scale(${push * 1.25})` }}>
@@ -120,36 +86,12 @@ export const HookPoster: React.FC<{
             "linear-gradient(180deg, rgba(5,5,7,0.7) 0%, rgba(5,5,7,0.35) 30%, rgba(5,5,7,0) 50%, rgba(5,5,7,0.82) 80%, rgba(5,5,7,0.92) 100%)",
         }}
       />
-      {/* The words high, above the subject's face. */}
-      <div
-        style={{
-          position: "absolute",
-          left: SAFE.left,
-          width: CONTENT_WIDTH,
-          top: 420,
-          display: "flex",
-          flexWrap: "wrap",
-          gap: "0 20px",
-          lineHeight: 0.98,
-        }}
-      >
-        {words.map((w, i) => (
-          <span
-            key={i}
-            style={{
-              fontFamily: DISPLAY,
-              fontSize: size,
-              color: lit(w) ? accent : COLOUR.paper,
-              WebkitTextStroke: `${Math.round(size / 22)}px #050507`,
-              paintOrder: "stroke fill",
-              textShadow: `0 ${Math.round(size / 16)}px ${Math.round(size / 4)}px rgba(0,0,0,0.8)`,
-              display: "inline-block",
-            }}
-          >
-            {w}
-          </span>
-        ))}
-      </div>
+      <HookHeadline
+        headline={headline}
+        gameTitle={gameTitle}
+        accent={accent}
+        durationInFrames={Number.POSITIVE_INFINITY}
+      />
       {series ? (
         <SeriesStrip
           cover={series}

@@ -19,11 +19,9 @@ import {
   SAFE,
   CONTENT_WIDTH,
   LOW_WIDTH,
-  fitHeadline,
   sourceLine,
 } from "../layout.ts";
 import {
-  captionGrow,
   FRAMES,
   SPRING,
   ease,
@@ -31,6 +29,7 @@ import {
   ruleThenContent,
 } from "../motion.ts";
 import { DISPLAY, BODY } from "./fonts.ts";
+import { captionAt, shortTitle } from "../shortTypography.ts";
 import { LOGO_BUG } from "../logokeepout.ts";
 import { Timeline } from "./cards/Timeline.tsx";
 import { PriceTag } from "./cards/PriceTag.tsx";
@@ -137,15 +136,16 @@ export const TopBar: React.FC<{
         <div
           style={{
             opacity: labelOpacity,
-            marginLeft: 4,
-            padding: "8px 18px",
+            marginLeft: 6,
+            padding: "8px 24px",
             background: isRumour ? COLOUR.alert : accent,
             color: COLOUR.ink,
             fontFamily: BODY,
             fontWeight: 900,
             fontSize: TYPE.chip,
-            letterSpacing: 2,
-            borderRadius: 8,
+            whiteSpace: "nowrap",
+            letterSpacing: 1,
+            clipPath: "polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%)",
             lineHeight: 1.1,
           }}
         >
@@ -256,76 +256,51 @@ export const ProgressRail: React.FC<{
   );
 };
 
-/** Opening headline: fully rendered from frame 0 (it is the thumbnail), exits over the last eight frames. */
+/** Both the poster and the footage opening keep the complete title on frame 0.
+ * The type settles by a few pixels while two offset strokes extend from the focus line. */
 export const HookHeadline: React.FC<{
   headline: string;
   accent: string;
   gameTitle: string;
   durationInFrames: number;
 }> = ({ headline, accent, gameTitle, durationInFrames }) => {
-  const words = headline.toUpperCase().split(/\s+/);
-  const gameWords = new Set(
-    gameTitle
-      .toUpperCase()
-      .split(/\s+/)
-      .map((w) => w.replace(/[^A-Z0-9]/g, "")),
-  );
   const frame = useCurrentFrame();
-  const settle = interpolate(frame, [0, 12], [1.02, 1], {
-    extrapolateRight: "clamp",
-    easing: ease.out,
-  });
+  const { top, size, lines, lineHeight, focus } = React.useMemo(
+    () => shortTitle(headline, gameTitle), [headline, gameTitle],
+  );
+  if (!size || !headline.trim()) return null;
   const out = exitProgress(frame, durationInFrames);
-  // The largest size whose lines stay inside the hero band, so a long word never pushes into the shelf.
-  const size = fitHeadline(words, [
-    TYPE.headline,
-    TYPE.headlineLong,
-    96,
-    84,
-    72,
-  ]);
+  const settle = interpolate(frame, [0, 14], [0, 1], { extrapolateRight: "clamp", easing: ease.out });
+  const skew = "skewX(-7deg)";
   return (
-    <AbsoluteFill
-      style={{
-        justifyContent: "flex-start",
-        alignItems: "flex-start",
-        padding: `${HERO_TOP}px ${SAFE.left}px 0`,
-      }}
-    >
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          gap: "0 22px",
-          width: CONTENT_WIDTH,
-          transform: `scale(${settle}) translateY(${(1 - out) * 24}px)`,
-          transformOrigin: "left top",
-          opacity: out,
-        }}
-      >
-        {words.map((w, i) => {
-          const hot = gameWords.has(w.replace(/[^A-Z0-9]/g, ""));
-          return (
-            <span
-              key={i}
-              style={{
-                fontFamily: DISPLAY,
-                fontSize: size,
-                lineHeight: 1.02,
-                color: hot ? accent : COLOUR.paper,
-                WebkitTextStroke: "3px rgba(0,0,0,0.88)",
-                paintOrder: "stroke fill",
-                textShadow:
-                  "0 3px 0 rgba(0,0,0,0.92), 0 8px 34px rgba(0,0,0,0.82)",
-                display: "inline-block",
-              }}
-            >
-              {w}
-            </span>
-          );
-        })}
-      </div>
-    </AbsoluteFill>
+    <div style={{
+      position: "absolute", left: SAFE.left, top, opacity: out,
+      fontFamily: DISPLAY, fontSize: size, fontKerning: "none",
+      lineHeight: `${lineHeight}px`, whiteSpace: "nowrap",
+    }}>
+      {lines.map((line, i) => {
+        const hot = i === focus;
+        return (
+          <div key={i} style={{
+            position: "relative", width: "max-content", paddingInline: 22,
+            transform: `translateX(${12 + (1 - settle) * (hot ? 9 : 2) - (1 - out) * (i + 1) * 14}px)`,
+          }}>
+            <div style={{
+              position: "absolute", inset: "2px 0", background: hot ? accent : "rgba(9,10,14,0.88)",
+              transform: skew, boxShadow: "0 5px 16px rgba(0,0,0,0.25)",
+            }} />
+            {hot ? (
+              <div style={{
+                position: "absolute", top: 2, bottom: 2, left: "100%", width: 20,
+                borderLeft: `10px solid ${COLOUR.paper}`, borderRight: `5px solid ${accent}`,
+                boxSizing: "border-box", transform: `translateX(${5 + 5 * settle}px) ${skew}`,
+              }} />
+            ) : null}
+            <span style={{ position: "relative", color: hot ? COLOUR.ink : COLOUR.paper }}>{line}</span>
+          </div>
+        );
+      })}
+    </div>
   );
 };
 
@@ -988,124 +963,73 @@ export const FactCard: React.FC<{
 
 const EMPHASIS = /^(£|\$|€)?\d[\d,.]*(%|k|m|bn)?$|^(19|20)\d\d$/i;
 
-/** Word-by-word captions centred on y 1320: the spoken word in accent, numbers and names stay lit. */
+/** Rows keep their positions while the accent passes between spoken words.
+ * The dark underlay holds contrast across cuts, including very bright gameplay. */
 export const Captions: React.FC<{
   pages: CaptionPage[];
   accent: string;
   emphasis: Set<string>;
   blankFromFrame: number;
-  /** Where the caption line sits, when a layout moves it (a gameplay Short's taller picture). */
   centre?: number;
-  /** The desk partner's question: its seconds, captioned in gold under a "Your question" tag (name kept for the record). */
   desk?: { start: number; end: number; name: string };
-}> = ({
-  pages,
-  accent,
-  emphasis,
-  blankFromFrame,
-  centre = CAPTION_CENTRE,
-  desk,
-}) => {
+}> = ({ pages, accent, emphasis, blankFromFrame, centre = CAPTION_CENTRE, desk }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   if (frame >= blankFromFrame) return null;
   const t = frame / fps;
-  const page = pages.find((p) => t >= p.start - 0.05 && t < p.end + 0.05);
-  if (!page) return null;
-  const pageFrame = frame - Math.round(page.start * fps);
-  const pop = spring({ frame: pageFrame, fps, config: SPRING.POP });
-  const asking =
-    !!desk && page.start >= desk.start - 0.05 && page.end <= desk.end + 0.3;
+  const caption = captionAt(pages, t);
+  if (!caption) return null;
+  const { page, active, rows, size, lineHeight, pad, gap } = caption;
+  const asking = !!desk && page.start >= desk.start - 0.05 && page.end <= desk.end + 0.3;
   const wordColour = asking ? COLOUR.gold : accent;
+  // A taller cutdown leaves exactly 180 px between the video and the lower safe edge.
+  const rise = interpolate(frame - page.start * fps, [0, 5], [centre > CAPTION_CENTRE ? 0 : 6, 0], {
+    extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: ease.out,
+  });
   return (
-    <div
-      style={{
-        position: "absolute",
-        left: SAFE.left,
-        width: LOW_WIDTH,
-        top: centre - 100,
-        height: 200,
-        display: "flex",
-        flexWrap: "wrap",
-        alignContent: "center",
-        justifyContent: "center",
-        // A long word beside a short one read as one ("MOUTHWASHINGIS", "CO-FOUNDERDAN") at 24 px.
-        gap: "0 36px",
-        transform: `scale(${interpolate(pop, [0, 1], [0.92, 1])})`,
-      }}
-    >
+    <div style={{
+      position: "absolute", left: SAFE.left, width: LOW_WIDTH,
+      top: centre - rows.length * lineHeight / 2, transform: `translateY(${rise}px)`,
+      display: "flex", flexDirection: "column", alignItems: "center",
+      fontFamily: BODY, fontWeight: 900, fontSize: size, fontKerning: "none",
+      lineHeight: `${lineHeight}px`, whiteSpace: "nowrap",
+    }}>
       {asking ? (
-        <span
-          style={{
-            position: "absolute",
-            top: -46,
-            left: 0,
-            width: "100%",
-            textAlign: "center",
-            fontFamily: BODY,
-            fontWeight: 900,
-            fontSize: 26,
-            letterSpacing: 3,
-            color: COLOUR.gold,
-            textShadow: "0 4px 16px rgba(0,0,0,0.85)",
-            textTransform: "uppercase",
-          }}
-        >
-          {/* The viewer's own question, not a presenter's name nobody knows (owner, 26 Oct 2026). */}
+        <span style={{
+          position: "absolute", top: -42, fontSize: 26, lineHeight: "38px",
+          letterSpacing: 3, color: COLOUR.gold, background: COLOUR.ink,
+          paddingInline: 14, textTransform: "uppercase",
+        }}>
           Your question
         </span>
       ) : null}
-      {page.words.map((w, i) => {
-        const active = t >= w.start - 0.03 && t < w.end + 0.08;
-        const spoken = t >= w.start - 0.03;
-        // An achievement's name is spoken in quotes; the marks are for the voice, not the caption.
-        const shown = w.text
-          .replace(/^["\u201c\u201d]+/, "")
-          .replace(/["\u201c\u201d.,;:!?]+$/, "");
-        const lit =
-          spoken && (EMPHASIS.test(shown) || emphasis.has(shown.toLowerCase()));
-        const activeScale = active
-          ? interpolate(
-              frame - Math.round(w.start * fps),
-              [0, 4],
-              [1, captionGrow(shown.length, TYPE.caption)],
-              {
-                extrapolateLeft: "clamp",
-                extrapolateRight: "clamp",
-                easing: ease.out,
-              },
-            )
-          : 1;
-        return (
-          <span
-            key={i}
-            style={{
-              fontFamily: BODY,
-              fontWeight: 900,
-              fontSize: TYPE.caption,
-              lineHeight: 1.12,
-              // The spoken word in the story's accent (the desk partner's in gold); numbers and names that have been said stay gold.
-              color: active
-                ? wordColour
-                : lit
-                  ? COLOUR.gold
-                  : spoken
-                    ? COLOUR.paper
-                    : "rgba(245,245,242,0.55)",
-              WebkitTextStroke: "4px rgba(0,0,0,0.9)",
-              paintOrder: "stroke fill",
-              textShadow: active
-                ? `0 6px 24px rgba(0,0,0,0.9), 0 0 18px ${wordColour}55`
-                : "0 6px 24px rgba(0,0,0,0.85)",
-              transform: `translateY(${active ? -4 : 0}px) scale(${activeScale})`,
-              display: "inline-block",
-              textTransform: "uppercase",
-            }}
-          >
-            {shown}
-          </span>
-        );
-      })}
+      {rows.map((row, index) => (
+        <div key={index} style={{ position: "relative", display: "flex", gap, paddingInline: pad }}>
+          <div style={{
+            position: "absolute", inset: "1px 0", background: "rgba(8,10,15,0.87)",
+            clipPath: "polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%)",
+          }} />
+          {row.map((word, i) => {
+            const spoken = t >= word.start - 0.03;
+            const lit = spoken && (EMPHASIS.test(word.text) || emphasis.has(word.text.toLowerCase()));
+            const current = word === active;
+            const lift = current ? interpolate(frame - word.start * fps, [0, 3], [0.85, 1], {
+              extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: ease.out,
+            }) : 1;
+            return (
+              <span key={i} style={{
+                position: "relative", color: current ? COLOUR.ink : lit ? COLOUR.gold : spoken ? COLOUR.paper : "#CCD0D7",
+              }}>
+                {current ? <span style={{
+                  position: "absolute", inset: "1px -13px", background: wordColour,
+                  transform: `skewX(-6deg) scaleY(${safeScale(lift)})`,
+                }} /> : null}
+                <span style={{ position: "relative" }}>{word.text}</span>
+              </span>
+            );
+          })}
+        </div>
+      ))}
     </div>
   );
 };

@@ -223,6 +223,7 @@ const MUSIC_KEY: Record<string, "D" | "E"> = {
   ...Object.fromEntries(ACE_LIBRARY.beds.map((b) => [b.file.split("/").pop()!, b.key])),
 };
 const TUNED = new Set<string>([
+  "pulse/open", "pulse/rise", "pulse/chapter", "pulse/rank", "pulse/win",
   SFX.sting,
   SFX.swell,
   ...SFX.land,
@@ -252,6 +253,11 @@ export function inKey(
 
 /** Seconds from a sound's start to its loudest moment: cues start this early so the peak lands on the event. */
 const PEAK: Record<string, number> = {
+  "pulse/slice": 0.20,
+  "pulse/rise": 0.80,
+  "pulse/chapter": 0.155,
+  "pulse/rank": 0.155,
+  "pulse/win": 0.155,
   "v3/air-1": 0.12,
   "v3/air-2": 0.105,
   "v3/air-3": 0.005,

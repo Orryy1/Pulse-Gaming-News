@@ -1,6 +1,7 @@
 // Technical QA with ffprobe/ffmpeg. Any failure here blocks upload.
 
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -53,23 +54,26 @@ export async function imageAspect(file: string): Promise<number> {
 }
 
 export async function loudness(file: string): Promise<number> {
-  const { stderr } = await run(
-    FFMPEG,
-    [
-      "-hide_banner",
-      "-nostats",
-      "-i",
-      file,
-      "-af",
-      "ebur128",
-      "-f",
-      "null",
-      "-",
-    ],
-    { maxBuffer: 64 * 1024 * 1024 },
-  );
+  try {
+    return (await measureAudio(file, false)).lufs;
+  } catch (error) {
+    // A picture-only render still needs the worker's structured "no audio" verdict.
+    const media = await probe(file).catch(() => undefined);
+    if (media && !media.hasAudio) return Number.NaN;
+    throw error;
+  }
+}
+
+// Decode audio only. Suppressing the meter's 10 Hz trace bounds log size for documentaries.
+async function measureAudio(file: string, truePeak: boolean, filters: string[] = []) {
+  const meter = "ebur128=framelog=verbose" + (truePeak ? ":peak=true" : "");
+  const { stderr } = await run(FFMPEG, [
+    "-hide_banner", "-nostats", "-nostdin", "-xerror", "-i", file, "-map", "0:a:0",
+    "-af", [...filters, meter].join(","), "-f", "null", "-",
+  ]);
   const m = stderr.match(/Integrated loudness:\s*\n\s*I:\s*(-?[\d.]+) LUFS/);
-  return m ? Number(m[1]) : Number.NaN;
+  const p = stderr.match(/True peak:\s*Peak:\s*(-?[\d.]+) dB(?:FS|TP)/i);
+  return { lufs: Number(m?.[1]), peakDbtp: Number(p?.[1]) };
 }
 
 export async function blackSeconds(file: string): Promise<number> {
@@ -215,6 +219,7 @@ export interface TechQa {
   problems: string[];
   probe: ProbeResult;
   loudnessLufs: number;
+  truePeakDbtp?: number;
   blackSeconds: number;
 }
 
@@ -249,7 +254,9 @@ export async function technicalQa(
 ): Promise<TechQa> {
   const want = { width: band.width ?? 1080, height: band.height ?? 1920 };
   const p = await probe(file);
-  const lufs = await loudness(file);
+  const { lufs, peakDbtp } = p.hasAudio
+    ? await measureAudio(file, true)
+    : { lufs: Number.NaN, peakDbtp: Number.NaN };
   const spans = await blackSpans(file);
   const black = spans.reduce((s, b) => s + b.end - b.start, 0);
   const problems: string[] = [];
@@ -260,6 +267,8 @@ export async function technicalQa(
   if (p.videoCodec !== "h264")
     problems.push(`Video codec is ${p.videoCodec}, expected h264.`);
   if (!p.hasAudio) problems.push("No audio stream.");
+  else if (!Number.isFinite(peakDbtp)) problems.push("Cannot measure audio true peak.");
+  else if (peakDbtp > -1) problems.push("Audio true peak " + peakDbtp + " dBTP exceeds -1 dBTP.");
   if (
     p.durationSeconds < band.minSeconds ||
     p.durationSeconds > band.maxSeconds
@@ -302,34 +311,68 @@ export async function technicalQa(
     problems,
     probe: p,
     loudnessLufs: lufs,
+    ...(Number.isFinite(peakDbtp) ? { truePeakDbtp: peakDbtp } : {}),
     blackSeconds: black,
     blackFlashes: flashes.length,
   };
 }
 
-/** Masters at -16 LUFS (YouTube normalises to -14; -16 keeps the music bed from tripping recurrence checks), without re-encoding video. */
+/** One gain for the whole programme keeps the gaps between narration and music intact. */
 export async function normaliseLoudness(
   input: string,
   output: string,
+  target: -16 | -14 = -16,
 ): Promise<void> {
-  await run(FFMPEG, [
-    "-loglevel",
-    "error",
-    "-y",
-    "-i",
-    input,
-    "-c:v",
-    "copy",
-    "-af",
-    "loudnorm=I=-16:TP=-1.5:LRA=9",
-    "-c:a",
-    "aac",
-    "-b:a",
-    "192k",
-    "-ar",
-    "48000",
-    "-movflags",
-    "+faststart",
-    output,
-  ]);
+  if (path.relative(input, output) === "") throw new Error("Master output must differ from input");
+  const { dir, ext } = path.parse(output);
+  const candidate = path.join(dir, ".master-" + randomUUID() + ext);
+  try {
+    await masterCandidate(input, candidate, target);
+    await fs.rename(candidate, output);
+  } finally {
+    await fs.rm(candidate, { force: true });
+  }
+}
+
+async function masterCandidate(input: string, output: string, target: number) {
+  const clean = ["aformat=sample_fmts=fltp:sample_rates=48000", "highpass=f=28"];
+  const source = await measureAudio(input, true, clean);
+  // Same silence threshold as the Mac render handoff. Never boost a failed mix.
+  if (!Number.isFinite(source.lufs) || source.lufs < -40 || !Number.isFinite(source.peakDbtp)) {
+    throw new Error("Unusable programme audio: " + source.lufs + " LUFS, " + source.peakDbtp + " dBTP");
+  }
+  let gain = target - source.lufs;
+  let ceiling = -2;
+  // Lossy encoding can overshoot. Check the actual decoded AAC and allow one
+  // correction from the original mix, never by transcoding the first attempt.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const chain = [...clean, "volume=" + gain.toFixed(2) + "dB"];
+    if (source.peakDbtp + gain > ceiling || attempt) {
+      // Limit only hot transients at 4x, with no automatic makeup or added delay.
+      const limit = (10 ** (ceiling / 20)).toFixed(6);
+      chain.push(
+        "aresample=192000",
+        "alimiter=limit=" + limit + ":attack=5:release=75:level=false:latency=1",
+        "aresample=48000",
+      );
+    }
+    await run(FFMPEG, [
+      "-loglevel", "error", "-nostdin", "-xerror", "-y", "-i", input,
+      "-map", "0:v:0", "-map", "0:a:0",
+      "-c:v", "copy", "-af", chain.join(","), "-c:a", "aac", "-b:a", "256k",
+      "-ar", "48000", "-movflags", "+faststart", output,
+    ]);
+    const encoded = await measureAudio(output, true);
+    if (!Number.isFinite(encoded.lufs) || !Number.isFinite(encoded.peakDbtp)) {
+      throw new Error("Cannot measure decoded AAC master");
+    }
+    const drift = target - encoded.lufs;
+    const hot = encoded.peakDbtp > -1.1;
+    if (!hot && Math.abs(drift) <= (attempt ? 1.5 : 0.6)) return;
+    if (attempt) {
+      throw new Error("Out-of-range AAC master: " + encoded.lufs + " LUFS, " + encoded.peakDbtp + " dBTP");
+    }
+    gain += Math.max(-3, Math.min(3, drift));
+    if (hot) ceiling -= encoded.peakDbtp + 1.8;
+  }
 }

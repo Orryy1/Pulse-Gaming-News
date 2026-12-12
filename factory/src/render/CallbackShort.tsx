@@ -68,13 +68,14 @@ export function bedVolume(
   level = 0.09,
   ramp = 0.2,
 ): number {
+  let volume = level;
   for (const h of heard) {
     if (t >= h.start && t <= h.end) return 0;
     if (t < h.start && h.start - t < ramp)
-      return (level * (h.start - t)) / ramp;
-    if (t > h.end && t - h.end < ramp) return (level * (t - h.end)) / ramp;
+      volume = Math.min(volume, level * (h.start - t) / ramp);
+    if (t > h.end && t - h.end < ramp) volume = Math.min(volume, level * (t - h.end) / ramp);
   }
-  return level;
+  return volume;
 }
 
 const strip = (t: string) =>
@@ -92,6 +93,7 @@ export const CallbackShort: React.FC<CallbackShortProps> = (props) => {
   const chunk = heardNow
     ? undefined
     : chunks.find((c) => t >= c.start - 0.04 && t < c.end + 0.04);
+  const current = chunk?.words.findLast(w => t >= w.start - .03 && t < w.end + .08);
   const credit = props.credits.find((c) => t >= c.start && t < c.end);
   const captionStyle: React.CSSProperties = {
     position: "absolute",
@@ -131,6 +133,7 @@ export const CallbackShort: React.FC<CallbackShortProps> = (props) => {
         <Audio
           src={resolveSrc(props.musicSrc)}
           loop
+          loopVolumeCurveBehavior="extend"
           volume={(f) => bedVolume(f / fps, props.heard)}
         />
       ) : null}
@@ -154,12 +157,16 @@ export const CallbackShort: React.FC<CallbackShortProps> = (props) => {
       ) : chunk ? (
         <div style={captionStyle}>
           {chunk.words.map((w, i) => {
-            const active = t >= w.start - 0.03 && t < w.end + 0.08;
+            const active = w === current;
             return (
               <span
                 key={i}
-                style={{ color: active ? props.accent : COLOUR.paper }}
+                style={{ position: "relative", color: active ? COLOUR.ink : COLOUR.paper,
+                  WebkitTextStroke: "0", textShadow: "none", isolation: "isolate" }}
               >
+                <span aria-hidden style={{position:"absolute", inset:"-2px -10px",
+                  background: active ? props.accent : "rgba(11,11,14,.88)",
+                  transform:"skewX(-6deg)", zIndex:-1}} />
                 {strip(w.text)}
               </span>
             );

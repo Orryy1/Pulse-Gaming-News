@@ -29,6 +29,7 @@ import type { ThumbProps } from "./Brand.tsx";
 import type { EngageProps } from "./Engage.tsx";
 import type { CutdownProps } from "./Cutdown.tsx";
 import type { GameplayShortProps } from "./GameplayShort.tsx";
+import { sampleReviewFrame, validateReview } from "./gameplay-review.ts";
 import type { CallbackShortProps } from "./CallbackShort.tsx";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -668,36 +669,86 @@ async function renderMemory(turnGranted = false): Promise<{
   };
 }
 
-/** Read-only loopback file server rooted at one directory. */
+/** A single inclusive byte interval. Unknown units and multipart requests use the full file. */
+function mediaRange(value:string|undefined, size:number) {
+  const range = /^bytes=(\d*)-(\d*)$/i.exec(value?.trim() ?? "");
+  if (!range || (!range[1] && !range[2])) return undefined;
+  const first=range[1] ? Number(range[1]) : Math.max(0,size-Number(range[2]));
+  const last=range[1] && range[2] ? Math.min(size-1, Number(range[2])) : size-1;
+  if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first>=size || first>last)
+    return null;
+  return {start:first,end:last};
+}
+
+/** Read-only loopback file server rooted at one directory. Video seeks do
+ * not need to transfer or decode the full recording. */
 export async function serveDir(
   root: string,
 ): Promise<{ url: string; close: () => Promise<void> }> {
-  const server = http.createServer((req, res) => {
-    const rel = decodeURIComponent((req.url ?? "/").split("?")[0]!).replace(
-      /^\/+/,
-      "",
-    );
-    const file = path.resolve(root, rel);
-    if (
-      !file.startsWith(path.resolve(root) + path.sep) ||
-      !fs.existsSync(file) ||
-      !fs.statSync(file).isFile()
-    ) {
-      res.writeHead(404).end();
+  const base = await fsp.realpath(root);
+  const inside = (name:string) => {
+    const rel=path.relative(base,name);
+    return !!rel && rel!==".." && !rel.startsWith(".."+path.sep) && !path.isAbsolute(rel);
+  };
+  const server = http.createServer(async (req, res) => {
+    res.setHeader("access-control-allow-origin","*");
+    if (req.method!=="GET" && req.method!=="HEAD") {
+      res.writeHead(405,{Allow:"GET, HEAD"}).end();
       return;
     }
-    res.writeHead(200, {
-      "content-type":
-        MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream",
-      "content-length": fs.statSync(file).size,
-      "access-control-allow-origin": "*",
-    });
-    fs.createReadStream(file).pipe(res);
+    try {
+      const rel=decodeURIComponent((req.url ?? "/").split("?")[0]!).replace(/^\/+/,"");
+      const target=path.resolve(base,rel);
+      if (!inside(target)) {
+        res.writeHead(404).end();
+        return;
+      }
+      const file=await fsp.realpath(target);
+      if (!inside(file)) {
+        res.writeHead(404).end();
+        return;
+      }
+      const stat=await fsp.stat(file);
+      if (!stat.isFile()) {
+        res.writeHead(404).end();
+        return;
+      }
+      const {size}=stat;
+      const range=mediaRange(req.headers.range,size);
+      res.setHeader("accept-ranges","bytes");
+      res.setHeader("access-control-expose-headers","Accept-Ranges, Content-Range");
+      if (range===null) {
+        res.writeHead(416,{"content-range":"bytes */"+size}).end();
+        return;
+      }
+      if(range) res.setHeader("content-range", "bytes "+range.start+"-"+range.end+"/"+size);
+      res.writeHead(range?206:200,{
+        "content-type":MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream",
+        "content-length":range ? range.end-range.start+1 : size,
+      });
+      if (req.method==="HEAD" || !size || res.destroyed) {
+        res.end();
+        return;
+      }
+      const stream=fs.createReadStream(file,range);
+      res.once("close",()=>stream.destroy());
+      stream.once("error",()=>res.destroy());
+      stream.pipe(res);
+    } catch (error) {
+      if (res.headersSent) res.destroy();
+      else res.writeHead(error instanceof URIError ? 400 : 404).end();
+    }
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve,reject)=>{
+    server.once("error",reject);
+    server.listen(0,"127.0.0.1",()=>{
+      server.off("error",reject);
+      resolve();
+    });
+  });
   const { port } = server.address() as AddressInfo;
   return {
-    url: `http://127.0.0.1:${port}`,
+    url: "http://127.0.0.1:"+port,
     close: () => new Promise((r) => server.close(() => r())),
   };
 }
@@ -1703,16 +1754,21 @@ export async function renderCallbackShort(input: {
 /** Renders the rebuilt gameplay Short (src/render/GameplayShort.tsx), with a poster on the outcome. */
 export async function renderGameplayShort(input: {
   episodeDir: string;
-  props: Omit<GameplayShortProps, "videoSrc" | "voiceSrc"> & {
-    videoFile: string;
-    voiceFile: string;
-  };
+  props: Omit<GameplayShortProps, "videoSrc" | "voiceSrc" | "review"> & { videoFile: string } & (
+    | { review?: undefined; voiceFile: string }
+    | { review: NonNullable<GameplayShortProps["review"]>; voiceFile: null }
+  );
   outFile: string;
   posterFile: string;
   concurrency: number;
   gl?: "swangle" | "angle" | "egl" | "swiftshader" | "vulkan" | "angle-egl";
   browserExecutable?: string;
 }): Promise<void> {
+  if (input.props.review) {
+    validateReview(input.props.review, input.props);
+    if (input.props.voiced.length || input.props.words.length || input.props.voiceFile)
+      throw new Error("An unvoiced review cut must not discard narration");
+  }
   const serveUrl = await getBundle();
   const files = await serveDir(input.episodeDir);
   try {
@@ -1720,7 +1776,7 @@ export async function renderGameplayShort(input: {
     const props: GameplayShortProps = {
       ...rest,
       videoSrc: `${files.url}/${webPath(videoFile)}`,
-      voiceSrc: `${files.url}/${webPath(voiceFile)}`,
+      voiceSrc: voiceFile ? `${files.url}/${webPath(voiceFile)}` : null,
       ...(rest.hud ? { hud: servedHud(rest.hud, files.url) } : {}),
     };
     const browserExecutable = input.browserExecutable || undefined;
@@ -1751,10 +1807,7 @@ export async function renderGameplayShort(input: {
       serveUrl,
       output: input.posterFile,
       inputProps: props,
-      frame: Math.min(
-        composition.durationInFrames - 1,
-        Math.round((props.payoffAt + 0.5) * composition.fps),
-      ),
+      frame: sampleReviewFrame(props.durationSeconds, props.payoffAt, composition.fps),
       imageFormat: "jpeg",
       jpegQuality: 88,
       browserExecutable,

@@ -652,7 +652,7 @@ test("wave15b: packagingRescue generates 3 angles, flags <65% velocity at T+5h, 
     if ((init?.method || "GET") === "GET") {
       return new Response(
         JSON.stringify({
-          items: [{ id: "vidSlow123", snippet: { title: "Old", description: "Keep", categoryId: "20" } }],
+          items: [{ id: "vidSlow123", snippet: { title: "Starfield Expansion Slip", description: "Keep", categoryId: "20" } }],
         }),
         { status: 200 },
       );
@@ -677,6 +677,7 @@ test("wave15b: packagingRescue generates 3 angles, flags <65% velocity at T+5h, 
           game_title: "Starfield",
           views: 12,
           published_at: "2026-12-01T12:00:00Z",
+          views_at: "2026-12-01T15:00:00Z",
           lane: "news",
         },
       ];

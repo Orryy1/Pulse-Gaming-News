@@ -127,6 +127,26 @@ export const mmss = (s: number): string => {
   return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
 };
 
+/** Most plans are in playback order. Retain crossing words and chapter windows until
+ * they end, without scanning an entire documentary for each frame. Archive imports
+ * can arrive out of order, in which case preserve the supplied order and tie-breaks. */
+function overlapsWith<T extends { start: number; end: number }>(spans: readonly T[]) {
+  const ordered = spans.every((s, i) => Number.isFinite(s.start) && (!i || spans[i - 1]!.start <= s.start));
+  let first = 0;
+  let previous = -Infinity;
+  return (start: number, end: number) => {
+    if (!ordered) return spans.filter((s) => s.end > start && s.start < end);
+    if (start < previous) first = 0;
+    previous = start;
+    while (first < spans.length && spans[first]!.end <= start) first++;
+    const found: T[] = [];
+    for (let i = first; i < spans.length && spans[i]!.start < end; i++) {
+      if (spans[i]!.end > start) found.push(spans[i]!);
+    }
+    return found;
+  };
+}
+
 /**
  * Every shot with narration over it: its middle frame, the exact words spoken while it is on screen and the
  * chapter the longest-spoken sentence belongs to. Shots with nothing spoken (a breather, the tail) are left
@@ -140,13 +160,15 @@ export function gateShots(
 ): GateShot[] {
   const out: GateShot[] = [];
   const fps = plan.fps || 30;
+  const wordsAt = overlapsWith(words);
+  const windowsAt = overlapsWith(windows);
   for (const [index, s] of plan.shots.entries()) {
     const start = s.start / fps;
     const end = s.end / fps;
-    const said = words.filter((w) => w.end > start && w.start < end);
+    const said = wordsAt(start, end);
     if (!said.length) continue;
     let best: { entry: number; moment: number; overlap: number } | undefined;
-    for (const w of windows) {
+    for (const w of windowsAt(start, end)) {
       const overlap = Math.min(end, w.end) - Math.max(start, w.start);
       if (overlap > 0.05 && overlap > (best?.overlap ?? 0))
         best = { entry: w.entry, moment: w.moment, overlap };
@@ -225,7 +247,7 @@ export function shortMismatches<T extends Pick<ScoredShot, "start" | "seconds" |
     (x) =>
       x.unsafe ||
       x.wrongGame ||
-      x.score === undefined ||
+      x.score === undefined || !Number.isFinite(x.score) ||
       x.score < 1 ||
       (x.score < 2 && (over || x.start < SHORT_OPENING_SECONDS)),
   );
@@ -373,7 +395,11 @@ export async function scoreShots(
     kind?: string;
   },
 ): Promise<ScoredShot[]> {
-  const found = new Map<GateShot, { score: number; reason: string; unsafe?: boolean; wrongGame?: boolean }>();
+  type Answer = z.infer<typeof GateBatchSchema>["frames"][number];
+  const found = new Map<GateShot, Answer>();
+  // Keep only unresolved evidence. Retrying a timeout should not decode the video again.
+  const pending = new Map<GateShot, string>();
+  let freeBytes = 8 * 1024 * 1024;
   // The PC vision relay is down and the paid fallback off: the rest are left unscored without asking again.
   let paused = false;
   const sequenceFor = (s: GateShot) => (needsSequence(s) ? deps.sequence : undefined);
@@ -384,7 +410,16 @@ export async function scoreShots(
     const content: LlmContent = [];
     for (const [i, s] of batch.entries()) {
       const sequence = sequenceFor(s);
-      const file = await (sequence ?? deps.frame)(s);
+      let data = pending.get(s);
+      if (!data) {
+        const file = await (sequence ?? deps.frame)(s);
+        data = (await fs.readFile(file)).toString("base64");
+        if (!data) throw new Error("Empty release review image");
+        if (data.length <= freeBytes) {
+          pending.set(s, data);
+          freeBytes -= data.length;
+        }
+      }
       content.push({ type: "text", text: `Frame ${i + 1} of ${batch.length}` +
         (sequence ? ". Three samples of this shot in playback order, left to right. Inspect the initial state, action and outcome. Contradicted order or numbers score 0. If the words claim a visible change or action (a number moving, a landing, an overtake, one thing becoming another) and it is not visible, score at most 1; words that only order events in the story (a request, then a payment) are scored like any other line. Give one score for the shot." : "") });
       content.push({
@@ -392,7 +427,7 @@ export async function scoreShots(
         source: {
           type: "base64",
           media_type: "image/jpeg",
-          data: (await fs.readFile(file)).toString("base64"),
+          data,
         },
       });
     }
@@ -416,12 +451,25 @@ export async function scoreShots(
           log("warn", "release gate batch failed", { error: errorMessage(err) });
         return undefined;
       });
-    const byFrame = new Map(
-      (r?.frames ?? []).map((f) => [Math.round(f.frame), f] as const),
-    );
-    for (const [i, s] of batch.entries()) {
-      const f = byFrame.get(i + 1);
-      if (f) found.set(s, f);
+    // A fractional ID cannot be attributed to an image. A second answer for the
+    // same image must never erase a lower score or a specific adverse finding.
+    for (const f of r?.frames ?? []) {
+      if (!Number.isInteger(f.frame) || f.frame < 1 || f.frame > batch.length) continue;
+      if (!Number.isFinite(f.score) && !f.unsafe && !f.wrongGame) continue;
+      const shot = batch[f.frame - 1]!;
+      const prior = found.get(shot);
+      const score = f.unsafe || f.wrongGame ? 0 : Math.max(0, Math.min(3, Math.round(f.score)));
+      const worse = !prior || score < prior.score || (f.unsafe && !prior.unsafe) ||
+        (f.wrongGame && !prior.unsafe && !prior.wrongGame);
+      found.set(shot, {
+        frame: f.frame,
+        score: Math.min(score, prior?.score ?? 3),
+        reason: worse || !prior ? f.reason : prior.reason,
+        unsafe: prior?.unsafe || f.unsafe,
+        wrongGame: prior?.wrongGame || f.wrongGame,
+      });
+      freeBytes += pending.get(shot)?.length ?? 0;
+      pending.delete(shot);
     }
     return Boolean(r);
   };
@@ -463,7 +511,7 @@ export async function scoreShots(
     return {
       ...s,
       ...(asked.has(s) ? { evidence: sequenceFor(s) ? ("sequence" as const) : ("frame" as const) } : {}),
-      score: f ? (f.unsafe ? 0 : Math.max(0, Math.min(3, Math.round(f.score)))) : undefined,
+      score: f?.score,
       reason: f ? f.reason.slice(0, 200) : "not scored",
       ...(f?.unsafe ? { unsafe: true } : {}),
       ...(f?.wrongGame ? { wrongGame: true } : {}),
@@ -625,20 +673,12 @@ export async function gateVisuals(
   };
 }
 
-/** Scores a rendered documentary's shots and decides; nothing is written to the episode here. */
-export async function scoreEpisode(
-  s: GateServices,
-  ep: Episode,
-  ctx: {
-    segments: Segment[];
-    chapters: Array<{ game: string; year?: number }>;
-  },
-): Promise<GateResult> {
-  const assets = ep.assets_json ?? {};
-  const script = ep.script_json!;
-  const plan = assets.longPlan!;
-  const words = assets.words ?? [];
-  const moments = [...(script.entries ?? [])]
+type ReviewContext = { segments: Segment[]; chapters: Array<{ game: string; year?: number }> };
+
+function reviewTimeline(ep: Episode, ctx: ReviewContext) {
+  const plan = ep.assets_json!.longPlan!;
+  const words = ep.assets_json!.words ?? [];
+  const moments = [...(ep.script_json!.entries ?? [])]
     .sort((a, b) => b.rank - a.rank)
     .map((e) => e.moments ?? []);
   const windows = momentWindows(
@@ -648,6 +688,34 @@ export async function scoreEpisode(
     moments.map((e) => e.map(momentKeys)),
   );
   const shots = gateShots(plan, words, windows, ctx.chapters);
+  return { plan, words, moments, windows, shots };
+}
+
+/** A matching timestamp alone cannot authenticate a partial, reordered or stale review. */
+function coversCurrentEdit(prior: GateResult, ep: Episode, ctx: ReviewContext): boolean {
+  if (!prior.for || prior.reviewedBy !== "codex" || !prior.shots.length ||
+      !ep.assets_json?.longPlan || !ep.script_json || !Number.isFinite(prior.visuals?.frameSlate)) return false;
+  const { shots } = reviewTimeline(ep, ctx);
+  return shots.length === prior.shots.length && shots.every((s, i) => {
+    const saved = prior.shots[i];
+    return !!saved && saved.index === s.index && saved.frame === s.frame &&
+      saved.start === s.start && saved.end === s.end && saved.words === s.words &&
+      saved.chapter === s.chapter && saved.entry === s.entry && saved.moment === s.moment &&
+      saved.score !== undefined && Number.isInteger(saved.score) && saved.score >= 0 && saved.score <= 3 &&
+      (!needsSequence(s) || saved.evidence === "sequence") &&
+      (!prior.pass || (!saved.unsafe && !saved.wrongGame));
+  });
+}
+
+/** Scores a rendered documentary's shots and decides; nothing is written to the episode here. */
+export async function scoreEpisode(
+  s: GateServices,
+  ep: Episode,
+  ctx: ReviewContext,
+): Promise<GateResult> {
+  const assets = ep.assets_json ?? {};
+  const script = ep.script_json!;
+  const { plan, words, moments, windows, shots } = reviewTimeline(ep, ctx);
   const cost = estimateGateCost(shots.length);
   const dir = s.episodeDir(ep.id);
   const video = path.join(dir, assets.video ?? "short.mp4");
@@ -748,10 +816,13 @@ export async function scoreEpisode(
   const unsafe = s.cfg.unattendedEditorial ? scored.filter((x) => x.unsafe) : [];
   if (unsafe.length)
     reasons.push(`${unsafe.length} shots may be unsafe for advertisers (${unsafe.map((x) => mmss(x.start)).slice(0, 5).join(", ")})`);
-  const pictures = reasons.filter((r) => /shows the wrong thing|generic visual|mean shot score|unsafe for advertisers|show what they say/.test(r));
+  const wrongGame = s.cfg.unattendedEditorial ? scored.filter((x) => x.wrongGame) : [];
+  if (wrongGame.length)
+    reasons.push(`${wrongGame.length} shots show a different game (${wrongGame.slice(0, 5).map((x) => mmss(x.start)).join(", ")})`);
+  const pictures = reasons.filter((r) => /shows the wrong thing|generic visual|mean shot score|unsafe for advertisers|show what they say|show a different game/.test(r));
   return {
     reviewedBy: s.cfg.unattendedEditorial ? "codex" : undefined,
-    pass: pass && !weak && !unsafe.length,
+    pass: pass && !weak && !unsafe.length && !wrongGame.length,
     recuttable: reasons.length > 0 && pictures.length === reasons.length,
     stats,
     visuals,
@@ -784,7 +855,8 @@ export async function releaseGateStep(
     ep.script_json?.youtube.title ?? ep.script_json?.headline ?? ep.id;
   const prior = ep.qa_json?.release as GateResult | undefined;
   let result: GateResult;
-  if (prior && (!s.cfg.unattendedEditorial || (prior.reviewedBy === "codex" && prior.shots?.length && prior.shots.every((shot) => !needsSequence(shot) || shot.evidence === "sequence") && prior.shots.every((shot) => shot.score !== undefined))) && prior.for === (ep.qa_json?.checked_at ?? null) && prior.shots) {
+  if (prior && Array.isArray(prior.shots) && prior.for === (ep.qa_json?.checked_at ?? null) &&
+      (!s.cfg.unattendedEditorial || coversCurrentEdit(prior, ep, ctx))) {
     result = prior;
   } else {
     try {

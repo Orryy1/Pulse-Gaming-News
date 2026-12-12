@@ -34,9 +34,9 @@ const STOP_WORDS = new Set([
   "can", "you", "your", "just", "now", "all", "new", "from", "into", "about",
 ]);
 
-const ANSWER_LEAK_RE = /\b(because|turns out|the reason is|here'?s why:|confirmed to be|was actually)\b/i;
+const ANSWER_LEAK_RE = /\b(?:because|turns out|the reason is|confirmed to be|was actually)\b|\bhere['’]?s why\s*:/i;
 const WEAK_WIRE_RE = /^(announced:|breaking:|patch notes|update \d|new trailer for|official reveal)/i;
-const STRONG_STAKES_RE = /\b(\$\d+|\d+\s?(?:gb|tb|fps|hours?|years?|million|billion|%)|deleted|banned|cancelled|canceled|shut down|shutdown|busted|tested|lied|broken|free|worse|secret|never|cost|ruined|saved)\b/i;
+const STRONG_STAKES_RE = /[$£€]\s?\d+|\b\d+(?:\.\d+)?\s?%|\b(?:\d+\s?(?:gb|tb|fps|hours?|years?|million|billion)|deleted|banned|cancelled|canceled|shut down|shutdown|busted|tested|lied|broken|free|worse|secret|never|cost|ruined|saved)\b/i;
 
 function contentWords(s: string): Set<string> {
   return new Set(
@@ -100,7 +100,7 @@ export function scorePackagingConcept(
   }
 
   // 4. Curiosity framing
-  if (/^(why|how|can|what|did|the \d+|ranking|we tested|i tested)/i.test(title) || /\?$/.test(title)) {
+  if (/^(why|how|can|what|did|the \d+|ranking|we tested|i tested)\b/i.test(title) || /\?$/.test(title)) {
     score += 0.8;
     strengths.push("opens an immediate curiosity loop");
   }
@@ -149,7 +149,7 @@ export function scorePackagingConcept(
   return {
     concept,
     score: finalScore,
-    pass: finalScore >= minScore && !ANSWER_LEAK_RE.test(title),
+    pass: !!title && !!thumb && finalScore >= minScore && !ANSWER_LEAK_RE.test(title),
     strengths,
     problems,
   };
@@ -165,14 +165,15 @@ export function evaluateTitleFirstGate(
   const ranked = concepts
     .map((c) => scorePackagingConcept(c, minScore))
     .sort((a, b) => b.score - a.score);
-  const winner = ranked[0];
-  if (!winner || !winner.pass) {
+  const winner = ranked.find((audit) => audit.pass);
+  if (!winner) {
+    const best = ranked[0];
     return {
       pass: false,
       minScore,
       ranked,
-      killReason: winner
-        ? `best packaging concept scored ${winner.score}/10 (needs ${minScore}): ${winner.problems.join("; ")}`
+      killReason: best
+        ? `best packaging concept scored ${best.score}/10 (needs ${minScore}): ${best.problems.join("; ")}`
         : "no packaging concepts provided",
     };
   }

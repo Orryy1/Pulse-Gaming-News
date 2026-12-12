@@ -1,11 +1,12 @@
-// Wave 15b: 3-Variant Title/Packaging Generator + Automated 4-Hour Outlier Rescue + Channel Packaging Genome.
-// Checks published videos at T+4h..36h; if early view velocity trails the channel median, automatically swaps
-// to an untested emotional angle (curiosity_gap -> urgent_proof -> mythic_scale) and records winning angles.
+// Compare public view captures with channel velocity. Optional title changes reuse the approved subject
+// and require an unchanged live title and a fresh capture since the previous change.
 
 import fs from "node:fs/promises";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import type { Db } from "../db.ts";
 import { CAPTURE_LABELS, LIVE_AT } from "../analytics.ts";
+import { titleArrangements } from "../packaging/titleVariants.ts";
 
 export type PackagingAngle = "original" | "curiosity_gap" | "urgent_proof" | "mythic_scale";
 
@@ -65,34 +66,10 @@ export function clampTitle(raw: string): string {
   return `${clean.slice(0, MAX_YT_TITLE - 1).trimEnd()}…`;
 }
 
-/**
- * Generate 3 distinct emotional framing variants for automated A/B rescue testing:
- * 1. curiosity_gap — open loop / hidden truth angle
- * 2. urgent_proof — tested/verified live authority angle
- * 3. mythic_scale — stakes / why players care angle
- */
+/** Keep the existing ledger's slot names. No slot implies a live test or a verified claim. */
 export function generateTitleVariants(baseTitle: string, gameTitle = ""): PackagingVariant[] {
-  const clean = baseTitle.replace(/\s+/g, " ").trim();
-  const game = gameTitle.trim();
-  const core = clean.replace(/[!?]+$/, "");
-
-  const curiosity = game && !core.toLowerCase().includes(game.toLowerCase())
-    ? `${game}: What Nobody Noticed About ${core}`
-    : `The Real Reason Behind ${core}`;
-
-  const proof = game && !core.toLowerCase().includes(game.toLowerCase())
-    ? `We Tested ${game} — ${core}`
-    : `${core} (Tested Live — Here's the Truth)`;
-
-  const scale = game && !core.toLowerCase().includes(game.toLowerCase())
-    ? `Why ${game} Changes Everything: ${core}`
-    : `Why ${core} Changes Everything for Gamers`;
-
-  return [
-    { angle: "curiosity_gap", title: clampTitle(curiosity) },
-    { angle: "urgent_proof", title: clampTitle(proof) },
-    { angle: "mythic_scale", title: clampTitle(scale) },
-  ];
+  const slots: PackagingAngle[] = ["curiosity_gap", "urgent_proof", "mythic_scale"];
+  return titleArrangements(baseTitle, gameTitle).map((title, i) => ({ title, angle: slots[i]! }));
 }
 
 /**
@@ -118,6 +95,12 @@ export function evaluateVelocityForRescue(
   }
   const ageHours = Math.max(0, (nowMs - publishedMs) / 3_600_000);
   const capturedMs = candidate.viewsAt ? Date.parse(candidate.viewsAt) : NaN;
+  if (!Number.isFinite(candidate.views) || candidate.views < 0 ||
+      (candidate.viewsAt !== undefined &&
+       (!Number.isFinite(capturedMs) || capturedMs < publishedMs || capturedMs > nowMs))) {
+    return { shouldRescue: false, reason: "invalid_view_capture", ageHours, viewsPerHour: 0,
+      targetViewsPerHour: 0, nextVariant: null };
+  }
   const rateHours = Number.isFinite(capturedMs) ? Math.max(1, (capturedMs - publishedMs) / 3_600_000) : ageHours;
   const viewsPerHour = rateHours > 0 ? candidate.views / rateHours : 0;
   const baseline = Math.max(12, channelMedianViewsPerHour);
@@ -195,7 +178,10 @@ export async function applyYoutubeTitleSwap(
   newTitle: string,
   accessToken: string,
   fetchFn: typeof fetch = fetch,
+  expectedTitle?: string,
 ): Promise<{ ok: boolean; error?: string }> {
+  if (!newTitle.trim() || newTitle.length > MAX_YT_TITLE || /[<>]/.test(newTitle))
+    return { ok: false, error: "invalid_title" };
   const getRes = await fetchFn(
     `https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${encodeURIComponent(videoId)}`,
     { headers: { Authorization: `Bearer ${accessToken}` } },
@@ -207,9 +193,13 @@ export async function applyYoutubeTitleSwap(
     items?: Array<{ id: string; snippet?: Record<string, unknown> }>;
   };
   const item = body.items?.[0];
-  if (!item?.snippet) {
+  if (!item?.snippet || item.id !== videoId) {
     return { ok: false, error: "video_not_found" };
   }
+  if (expectedTitle !== undefined && item.snippet.title !== expectedTitle)
+    return { ok: false, error: "title_changed" };
+  if (item.snippet.title === clampTitle(newTitle))
+    return { ok: false, error: "title_unchanged" };
   const putRes = await fetchFn("https://www.googleapis.com/youtube/v3/videos?part=snippet", {
     method: "PUT",
     headers: {
@@ -249,16 +239,18 @@ export async function runPackagingRescueJob(opts: {
   try {
     const raw = await fs.readFile(ledgerPath, "utf8");
     const parsed = JSON.parse(raw) as Partial<PackagingGenome>;
-    if (parsed.entries) {
-      genome = {
-        ...genome,
-        ...parsed,
-        angleCounts: { ...genome.angleCounts, ...(parsed.angleCounts ?? {}) },
-        entries: parsed.entries,
-      };
-    }
-  } catch {
-    // First run
+    if (!parsed.entries || typeof parsed.entries !== "object" || Array.isArray(parsed.entries) ||
+        Object.entries(parsed.entries).some(([id, e]) => !e || e.youtubeVideoId !== id ||
+          !Array.isArray(e.attempts) || typeof e.originalTitle !== "string"))
+      throw new Error("Invalid packaging rescue ledger");
+    genome = {
+      ...genome,
+      ...parsed,
+      angleCounts: { ...genome.angleCounts, ...(parsed.angleCounts ?? {}) },
+      entries: parsed.entries,
+    };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
 
   const rows = await opts.db.query<{
@@ -291,13 +283,17 @@ export async function runPackagingRescueJob(opts: {
       LIMIT 40`,
     [CAPTURE_LABELS.map((c) => c.label)],
   );
-  const iso = (t: string | Date | null) => (t == null ? undefined : new Date(t).toISOString());
-
   const nowMs = opts.nowMs ?? Date.now();
-  const velocities = rows
+  // No public capture means no evidence of low velocity. A missing count is not zero views.
+  const captured = rows.filter((r) => {
+    if (r.views == null || !Number.isFinite(Number(r.views)) || Number(r.views) < 0 || !r.views_at) return false;
+    const at = new Date(r.views_at).getTime();
+    return at >= new Date(r.published_at).getTime() && at <= nowMs;
+  });
+  const velocities = captured
     .map((r) => {
       // The rate at capture: a 3h count divided by a 20-hour age would read as a fraction of its real speed.
-      const at = r.views_at ? new Date(r.views_at).getTime() : nowMs;
+      const at = new Date(r.views_at!).getTime();
       const ageH = Math.max(1, (at - new Date(r.published_at).getTime()) / 3_600_000);
       return Number(r.views ?? 0) / ageH;
     })
@@ -305,18 +301,18 @@ export async function runPackagingRescueJob(opts: {
     .sort((a, b) => a - b);
   const medianVph = velocities.length ? velocities[Math.floor(velocities.length / 2)]! : 20;
 
-  let token: string | null = null;
-  if (opts.apply && opts.getToken) {
-    token = await opts.getToken();
-  }
+  let token: string | null | undefined;
 
   let rescued = 0;
   let dryRunSuggestions = 0;
 
-  for (const row of rows) {
+  for (const row of captured) {
     const existing = genome.entries[row.youtube_video_id];
+    if (existing && existing.episodeId !== row.episode_id) continue;
     // Only applied swaps use up a video's variants: dry-run suggestions are not attempts.
-    const priorAttempts = existing?.attempts.filter((a) => a.applied).length ?? 0;
+    const prior = existing?.attempts.filter((a) => a.applied) ?? [];
+    const last = prior.at(-1);
+    if (last && !(new Date(row.views_at!).getTime() > Date.parse(last.swappedAt))) continue;
     const decision = evaluateVelocityForRescue(
       {
         episodeId: row.episode_id,
@@ -324,23 +320,25 @@ export async function runPackagingRescueJob(opts: {
         title: existing?.originalTitle ?? row.title,
         gameTitle: row.game_title ?? "",
         views: Number(row.views ?? 0),
-        publishedAt: iso(row.published_at) ?? "",
-        viewsAt: iso(row.views_at),
+        publishedAt: new Date(row.published_at).toISOString(),
+        viewsAt: new Date(row.views_at!).toISOString(),
         lane: row.lane ?? "news",
       },
       medianVph,
-      priorAttempts,
+      prior.length,
       nowMs,
     );
     if (!decision.shouldRescue || !decision.nextVariant) continue;
 
     let applied = false;
+    if (opts.apply && opts.getToken && token === undefined) token = await opts.getToken();
     if (opts.apply && token) {
       const swap = await applyYoutubeTitleSwap(
         row.youtube_video_id,
         decision.nextVariant.title,
         token,
         opts.fetchFn,
+        last?.title ?? row.title,
       );
       applied = swap.ok;
       if (applied) rescued += 1;
@@ -371,7 +369,13 @@ export async function runPackagingRescueJob(opts: {
   genome.updatedAt = new Date(nowMs).toISOString();
   genome.totalTracked = Object.keys(genome.entries).length;
   await fs.mkdir(opts.dataDir, { recursive: true });
-  await fs.writeFile(ledgerPath, JSON.stringify(genome, null, 2), "utf8");
+  const tmp = `${ledgerPath}.${randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(tmp, JSON.stringify(genome, null, 2), "utf8");
+    await fs.rename(tmp, ledgerPath);
+  } finally {
+    await fs.rm(tmp, { force: true });
+  }
 
   return { checked: rows.length, rescued, dryRunSuggestions, ledgerPath };
 }

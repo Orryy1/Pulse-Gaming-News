@@ -549,21 +549,15 @@ test("a Short about an older release knows when the store page is a later one", 
 });
 
 
-test("leftover footage never flashes a one-to-six-frame still or jumps back in the same clip", () => {
+test("leftover footage never flashes a single-digit-frame still or plate, or rewinds a source", () => {
   for (let frames = 50; frames < 240; frames++) {
     const original = input();
     const clips = original.clips.map((clip, i) => ({
       ...clip, durationSeconds: (frames + (i * 17) % 50) / 30,
     }));
-    const plan = buildPlan(input({ clips, footageFirst: true }));
-    contiguous(plan);
-    for (const [i, shot] of plan.shots.entries()) {
-      const prev = plan.shots[i - 1];
-      if (i > 0 && i < plan.shots.length - 1 && shot.media.type === "image") {
-        assert.ok(shot.end - shot.start > 6, JSON.stringify({ frames, shot }));
-      }
-      if (shot.media.type === "clip" && prev?.media.type === "clip" && shot.media.index === prev.media.index)
-        assert.ok((shot.media.trimFrom ?? 0) > (prev.media.trimFrom ?? 0), JSON.stringify({ frames, prev, shot }));
+    for (const images of [original.images, []]) {
+      const plan = chronological(input({ clips, images, footageFirst: true }));
+      assert.equal(plan.totalFrames, 1230);
     }
   }
 });
@@ -583,6 +577,8 @@ function chronological(config: PlanInput) {
   const used = new Map<number,number>();
   for (const shot of p.shots) {
     const { index, trimFrom = 0, type } = shot.media;
+    if (type === "image" || type === "plate")
+      assert.ok(shot.end - shot.start >= 10, JSON.stringify({ shot, clips: config.clips }));
     if (type !== "clip") continue;
     const end = trimFrom + shot.end - shot.start;
     assert.ok(trimFrom >= (used.get(index) ?? 0), JSON.stringify({ shot, shots:p.shots.map(s=>s.media) }));
@@ -591,6 +587,25 @@ function chronological(config: PlanInput) {
   }
   return p;
 }
+
+test("a one-to-nine-frame shortage never becomes an insert or a long freeze", () => {
+  for (let missing = 1; missing <= 9; missing++) {
+    for (const images of [input().images, []]) {
+      const p = chronological(shortFixture({
+        images,
+        clips: [
+          { role: "hook", durationSeconds: 3 },
+          { beatIndex: 0, durationSeconds: (90 - missing + 0.01) / 30 },
+        ],
+      }));
+      assert.equal(p.totalFrames, 360);
+      const beat = p.shots.filter((s) => s.segment === 1);
+      assert.equal(beat.length, 1);
+      assert.equal(beat[0]!.end - beat[0]!.start, 90);
+      assert.equal(beat[0]!.media.type, missing <= 6 ? "clip" : images.length ? "image" : "plate");
+    }
+  }
+});
 
 test("an unfit two-second beat cannot leave three seconds of plate over available footage", () => {
   const p = chronological(shortFixture({ images: [], clips: [

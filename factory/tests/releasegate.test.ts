@@ -71,6 +71,36 @@ test("every shot with narration gets its middle frame, its exact words and its c
   );
 });
 
+test("a long edit reads ordered transcript and scene windows once, retaining boundary words", () => {
+  let wordReads = 0;
+  let windowReads = 0;
+  const shots = Array.from({length: 180}, (_, i) => ({start: i * 30, end: i * 30 + 30}));
+  const transcript = shots.map((_, i) => ({
+    text: "line" + i,
+    start: i + 0.5,
+    get end() {wordReads++; return i + 1.1;},
+  }));
+  const windows = shots.map((_, i) => ({
+    entry: i % 2, segment: i, moment: i, at: i, start: i,
+    get end() {windowReads++; return i + 1;},
+  }));
+  const chapters = [{game: "A"}, {game: "B"}];
+  const reviewed = gateShots({fps: 30, shots}, transcript, windows, chapters);
+  assert.equal(reviewed.length, 180);
+  assert.equal(reviewed[137]!.words, "line136 line137");
+  assert.equal(reviewed[137]!.chapter, "B");
+  assert.equal(reviewed[179]!.moment, 179);
+  assert.ok(wordReads < 180 * 12 && windowReads < 180 * 12, JSON.stringify({wordReads, windowReads}));
+  const unordered = gateShots(
+    {fps:30, shots:[shots[179]!, shots[1]!, shots[4]!]},
+    [transcript[179]!, transcript[1]!, transcript[0]!, transcript[4]!],
+    [windows[4]!, windows[179]!, windows[1]!], chapters,
+  );
+  assert.deepEqual(unordered.map(s => [s.words, s.chapter]), [
+    ["line179", "B"], ["line1 line0", "B"], ["line4", "A"],
+  ]);
+});
+
 test("the stats weigh scores by screen time and leave unscored shots out", () => {
   const s = gateStats([
     { seconds: 10, score: 3 },
@@ -235,6 +265,55 @@ test("scoring runs in batches of eight, maps frame numbers back, clamps scores a
   assert.equal(scored[7]!.score, 2);
   assert.equal(scored[7]!.reason, "second ask");
   assert.equal(scored.filter((s) => s.score === undefined).length, 6);
+});
+
+test("duplicate frame answers cannot erase a safety flag or a wrong-game finding", async () => {
+  const file = path.join(await tmpDir(), "picture.jpg");
+  await fs.writeFile(file, "fixture");
+  const llm = { structured: async () => ({frames: [
+    {frame:1, score:0, reason:"unsafe image", unsafe:true},
+    {frame:1, score:3, reason:"duplicate"},
+    {frame:2, score:3, reason:"another game", wrongGame:true},
+    {frame:2, score:3, reason:"duplicate"},
+    {frame:3, score:0, reason:"empty"},
+    {frame:3, score:3, reason:"duplicate"},
+    {frame:4, score:NaN, reason:"unsafe even with an invalid score", unsafe:true},
+    {frame:4, score:3, reason:"duplicate"},
+  ]}) } as unknown as Llm;
+  const scored = await scoreShots([shot(0,0,3,0), shot(1,0,3,3), shot(2,0,3,6), shot(3,0,3,9)], {
+    frame:async () => file, llm, headline:"game", game:"A",
+  });
+  assert.equal(scored[0]!.unsafe,true);
+  assert.equal(scored[0]!.reason,"unsafe image");
+  assert.equal(scored[1]!.wrongGame,true);
+  assert.equal(scored[3]!.unsafe,true);
+  assert.deepEqual(scored.map(s => s.score), [0, 0, 0, 0]);
+  assert.equal(shortMismatches(scored).length,4);
+});
+
+test("fractional frame IDs and invalid scores get a bounded second look at the exact original image", async () => {
+  const dir = await tmpDir();
+  let extractions = 0;
+  let calls = 0;
+  const llm = { structured: async () => ++calls === 1 ? {frames: [
+    {frame:1.4, score:3, reason:"bad frame id"},
+    {frame:2, score:NaN, reason:"bad score"},
+  ]} : {frames: [
+    {frame:1, score:1, reason:"corrected"},
+    {frame:2, score:0, reason:"corrected"},
+  ]} } as unknown as Llm;
+  const scored = await scoreShots([shot(0,0,3,0), shot(1,0,3,3)], {
+    frame:async s => {
+      extractions++;
+      const file = path.join(dir, s.index + ".jpg");
+      await fs.writeFile(file,"original " + extractions);
+      return file;
+    },
+    llm, headline:"game", game:"A",
+  });
+  assert.deepEqual(scored.map(s => s.score), [1,0]);
+  assert.equal(extractions,2);
+  assert.equal(calls,2);
 });
 
 test("the held card lists the worst shots with their words and reasons, the links and no em dash", () => {
@@ -528,6 +607,24 @@ test("unattended review retries unavailable evidence before any release", async 
   await db.close();
 });
 
+test("a partial cached pass cannot cover another shot, even with the same render timestamp", async () => {
+  const {db,s,ctx,llmCalls} = await documentary(await tmpDir(), [3,3]);
+  try {
+    s.cfg.unattendedEditorial = true;
+    assert.equal(await releaseGateStep(s, (await getEpisode(db,"doc1"))!, ctx), false);
+    const ep = (await getEpisode(db,"doc1"))!;
+    assert.equal(await releaseGateStep(s, ep, ctx), false);
+    assert.equal(llmCalls.length,1,"identical evidence is reusable");
+    const cached = ep.qa_json!.release as {shots: ScoredShot[]};
+    cached.shots.pop();
+    s.llm = {structured: async () => ({frames:[]})} as unknown as Llm;
+    await assert.rejects(releaseGateStep(s,ep,ctx), /incomplete shot coverage/);
+    assert.equal((await getEpisode(db,"doc1"))!.status, "rendered");
+  } finally {
+    await db.close();
+  }
+});
+
 test("unattended review cuts a film again without its wrong clips, twice at most, and keeps a failed one private", async () => {
   const { db, s, ctx, notices } = await documentary(await tmpDir(), [0, 1]);
   s.cfg.unattendedEditorial = true;
@@ -565,7 +662,7 @@ test("unattended, the gate's limits are shares of screen time: a film like the b
   assert.equal(weakShareOf([{ seconds: 3 }, { seconds: 1, score: 1 }, { seconds: 1, score: 2 }]), 0.5);
   assert.equal(weakShareOf([]), 0);
   // Forty shots of a quarter of a second, so each is 2.5% of the film.
-  const run = async (given: number[], unsafe?: number) => {
+  const run = async (given: number[], unsafe?: number, wrongGame?: number) => {
     const { db, s, ctx } = await documentary(await tmpDir(), []);
     s.cfg.unattendedEditorial = true;
     const ep = (await getEpisode(db, "doc1"))!;
@@ -577,7 +674,9 @@ test("unattended, the gate's limits are shares of screen time: a film like the b
       structured: async (o: { content: Array<{ type: string }> }) => ({
         frames: o.content.filter((c) => c.type === "image").map((_, n) => {
           const shot = at++;
-          return { frame: n + 1, score: given[shot], reason: "r", ...(unsafe === shot ? { unsafe: true } : {}) };
+          return { frame: n + 1, score: given[shot], reason: "r",
+            ...(unsafe === shot ? { unsafe: true } : {}),
+            ...(wrongGame === shot ? { wrongGame: true } : {}) };
         }),
       }),
     } as unknown as typeof s.llm;
@@ -598,6 +697,9 @@ test("unattended, the gate's limits are shares of screen time: a film like the b
   const unsafe = await run(film(1, 0), 20);
   assert.equal(unsafe.held, true);
   assert.match(unsafe.reasons.join(), /1 shots may be unsafe for advertisers \(0:05\)/);
+  const otherGame = await run(film(0, 0), undefined, 20);
+  assert.equal(otherGame.held, true);
+  assert.match(otherGame.reasons.join(), /different game \(0:05\)/);
 });
 
 test("a film the gate rejected is cut again with its script and voice, its wrong media out and its bare lines open", () => {
@@ -736,6 +838,8 @@ test("a Short fails on wrong, unsafe, unscored or opening-weak shots, and on wea
   assert.equal(shortMismatches([good, shot(40, 1, 0)]).length, 1);
   assert.equal(shortMismatches([good, shot(40, 1, 3, true)]).length, 1);
   assert.equal(shortMismatches([good, shot(40, 1)]).length, 1);
+  assert.equal(shortMismatches([good, shot(40, 1, NaN)]).length, 1);
+  assert.equal(shortMismatches([good, shot(40, 1, Infinity)]).length, 1);
   assert.equal(shortMismatches([shot(0, 1, 1), shot(1, 40, 2)]).length, 1);
   // Another game or entry fails at any length; 3.0 s is past the opening.
   assert.equal(shortMismatches([good, { ...shot(40, 1, 1), wrongGame: true }]).length, 1);

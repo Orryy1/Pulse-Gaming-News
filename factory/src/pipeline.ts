@@ -1016,6 +1016,7 @@ import {
 import { sameStoryGoingOut, type StoryCopy } from "./samestory.ts";
 import {
   captionable,
+  currentGameplayReview,
   gameplayScript,
   gameplayWindow,
   GameplayReviewSchema,
@@ -1033,6 +1034,7 @@ import {
   reviewClip,
   wordsInWindow,
   worthPosting,
+  gameplayId,
   writeManifest,
   writeMeta,
   type GameplayStatus,
@@ -7467,17 +7469,21 @@ async function stepScriptGameplay(s: Services, ep: Episode): Promise<void> {
   // voice, since the answer's real length decides how the ending runs.
   // With the PC vision relay down (and the paid fallback off) there is no second look: the reviewer's window is cut
   // the old way below, and the Short still waits for the owner's tap.
-  const look = path.join(episodeDir(s.cfg, ep.id), "look");
-  const direction = s.cfg.gameplayDirect
-    ? await directClip(
+  let direction: Awaited<ReturnType<typeof directClip>> | undefined;
+  if (s.cfg.gameplayDirect) {
+    const look = path.join(episodeDir(s.cfg, ep.id), "look");
+    try {
+      direction = await directClip(
         s.llm,
         await directFrames(source, meta.clip.seconds, look),
         ref.review,
         blacks,
         meta.source.credit ?? "",
-      ).catch(whenVisionPaused(undefined))
-    : undefined;
-  if (s.cfg.gameplayDirect) await fs.rm(look, { recursive: true, force: true });
+      ).catch(whenVisionPaused(undefined));
+    } finally {
+      await fs.rm(look, { recursive: true, force: true });
+    }
+  }
   if (direction) {
     direction.hook = cleanLine(direction.hook);
     direction.setup = cleanLine(direction.setup);
@@ -7654,7 +7660,7 @@ async function gameplayStatus(
 
 /** A clip's inbox folder, found by id under GAMEPLAY_ROOT (so it survives the move to the Mac). */
 function gameplayDir(cfg: Config, id: string): string {
-  return path.join(cfg.gameplayRoot, "inbox", id);
+  return path.join(cfg.gameplayRoot, "inbox", gameplayId(id));
 }
 
 /** Once a gameplay Short is public: published/<id>.json for Leonida Intel's article. */
@@ -10844,6 +10850,11 @@ async function stepVoiceGameplayDirect(s: Services, ep: Episode): Promise<void> 
   const clipDir = gameplayDir(s.cfg, ref.id);
   const meta = await readMeta(clipDir);
   if (!meta) throw new FatalError("the gameplay clip is gone from the inbox");
+  const source = path.join(clipDir, meta.clip.file || "clip.mp4");
+  // Verify the recording before buying either take. Some player-saved clips have no game audio.
+  const media = await probeMedia(source);
+  if (!media.width || !media.height || !media.durationSeconds)
+    throw new FatalError("Missing gameplay picture");
   const dir = episodeDir(s.cfg, ep.id);
   await fs.mkdir(dir, { recursive: true });
   const ctx = speakContext();
@@ -10867,12 +10878,7 @@ async function stepVoiceGameplayDirect(s: Services, ep: Episode): Promise<void> 
     answer.durationSeconds,
   );
   const run = promisify(execFile);
-  const source = path.join(clipDir, meta.clip.file || "clip.mp4");
-  const tone = hdrFilter(
-    await run(FFPROBE, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_transfer", "-of", "csv=p=0", source])
-      .then((r) => r.stdout.trim())
-      .catch(() => ""),
-  );
+  const tone = hdrFilter(media.colorTransfer ?? "");
   await run(
     FFMPEG,
     [
@@ -10889,6 +10895,8 @@ async function stepVoiceGameplayDirect(s: Services, ep: Episode): Promise<void> 
           focusStart: d.focus_start,
           focusPayoff: d.focus_payoff,
           replaySource: timing.replaySource,
+          replaySpeed: timing.replaySpeed,
+          hasAudio: media.hasAudio,
         },
       ),
       "-map",
@@ -19263,9 +19271,8 @@ async function stepRequestApproval(s: Services, ep: Episode): Promise<void> {
   const risky = !ep.story_json.corroborated;
   const gameplay = ep.story_json.gameplay;
   const reviewedGameplay = s.cfg.unattendedEditorial && ep.lane === "gameplay" &&
-    gameplay?.reviewedBy === "codex" && gameplay.review.keep === true && gameplay.review.radio_audible === false &&
-    script.gameplay?.inbox_id === gameplay.id && script.gameplay.radio === false && !gameplay.rehearsal;
-  // The owner taps every gameplay Short: their own recordings never publish on a timer.
+    currentGameplayReview(gameplay, script);
+  // Gameplay without a matching unattended verdict always needs the owner's tap.
   // A twin repeats a Short the owner already approved: it goes out on its own.
   const mode =
     ep.lane === "twin" || reviewedGameplay
@@ -20121,7 +20128,9 @@ export function videoMetadata(
     publisher,
     ep.story_json.headline,
   );
-  const writerBody = script.youtube.description
+  // A guest recording's credit belongs in the protected footer, even after the byte limit cuts the body.
+  const guest = script.gameplay?.credit?.trim();
+  const writerBody = (guest ? script.youtube.description.replaceAll(guest, "") : script.youtube.description)
     .trim()
     .replace(/#\w+/g, "")
     .replace(/\s{2,}/g, " ")
@@ -20205,6 +20214,8 @@ export function videoMetadata(
         : "",
       pack
         ? `\n${disclosureLine(script)}\n${sourcesLine(pack.siteBase, ep.id)}`
+        : guest
+        ? `\n${disclosureLine(script)}`
         : script.gameplay?.direct
         ? `\nGameplay recorded by Pulse Gaming on Xbox Series X from our own copy of ${script.game_title}. Narration: AI-generated synthetic voice.`
         : script.gameplay
@@ -20247,7 +20258,7 @@ export function videoMetadata(
       : undefined,
     // The narrator is a cloned voice, so disclose it (as Codex did). The
     // label does not affect reach or monetisation.
-    containsSyntheticMedia: syntheticMedia,
+    containsSyntheticMedia: syntheticMedia || Boolean(script.gameplay?.direct),
     defaultLanguage: "en",
   };
 }

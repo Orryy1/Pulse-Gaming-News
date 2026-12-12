@@ -13,6 +13,7 @@ export interface ProbeResult {
   height: number;
   durationSeconds: number;
   hasAudio: boolean;
+  colorTransfer?: string;
   videoCodec: string;
   fps: number;
 }
@@ -40,6 +41,7 @@ export async function probe(file: string): Promise<ProbeResult> {
     height: Number(v?.height ?? 0),
     durationSeconds: Number(j.format.duration ?? 0),
     hasAudio: j.streams.some((s) => s.codec_type === "audio"),
+    ...(v?.color_transfer ? { colorTransfer: String(v.color_transfer) } : {}),
     videoCodec: String(v?.codec_name ?? ""),
     fps: den ? num! / den : 0,
   };

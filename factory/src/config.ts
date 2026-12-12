@@ -401,6 +401,8 @@ export interface Config {
   whyFreshDays: number;
   /** A Why pick is made only when its sources state the reason, quoted word for word (WHY_ANSWER_CHECK, on; src/editorial/why.ts). */
   whyAnswerCheck: boolean;
+  /** A Why slot the Why steps leave empty takes one Short from the usual news or evergreen selection (WHY_PASS_FALLBACK, on; src/pipeline.ts whyPassFill). */
+  whyPassFallback: boolean;
   /**
    * FACT_REPAIR for Shorts (SHORT_FACT_REPAIR, on): a news, Why, callback, GTA File or run-topic Short whose rewrite still
    * has a disputed side clause is mended and kept only on a clean re-check. Off, those are dropped as before; rankings'
@@ -2305,6 +2307,7 @@ export function loadConfig(): Config {
     whySlots: whySlotsFrom(str("WHY_SLOTS"), str("WHY_SLOT")),
     whyFreshDays: Math.max(0, int("WHY_FRESH_DAYS", 14)),
     whyAnswerCheck: bool("WHY_ANSWER_CHECK", true),
+    whyPassFallback: bool("WHY_PASS_FALLBACK", true),
     shortFactRepair: bool("SHORT_FACT_REPAIR", true),
     whySerialEnabled: bool("WHY_SERIAL_ENABLED", false),
     whyTargetSeconds: parseBand(str("WHY_TARGET_SECONDS", "45-60")),
@@ -3291,6 +3294,7 @@ export function redactedConfig(c: Config): Record<string, unknown> {
     factRepair: c.factRepair,
     shortFactRepair: c.shortFactRepair,
     whyAnswerCheck: c.whyAnswerCheck,
+    whyPassFallback: c.whyPassFallback,
     letterWatchNames: c.letterWatchNames,
     longFactDiscipline: c.longFactDiscipline,
     visionPaidFallback: c.visionPaidFallback,

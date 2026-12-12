@@ -2556,6 +2556,128 @@ test("two Why slots a day; a game used in the last 14 days is refused and the sl
   await db.close();
 });
 
+import { missedSlots } from "../src/outputwatch.ts";
+import { parseGameDayCap as gameDayCapFor } from "../src/gamecap.ts";
+
+const EVERY_DAY = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+/** Saturday 12 Dec 2026 (GMT), 17:00: the 18:30 Why slot's lead time has begun; the editor passes on every question. */
+async function passedWhySlot(cfg: Partial<Config> = {}) {
+  const t = await setup({
+    whyEnabled: true,
+    whyDays: EVERY_DAY,
+    whySlots: ["12:00", "18:30"],
+    whySlot: "12:00",
+    whyFreshDays: 14,
+    dailyTarget: 5,
+    whyPassFallback: true,
+    ...cfg,
+  });
+  t.setClock(new Date("2026-12-12T17:00:00Z"));
+  await discoverTick(t.s);
+  t.f.whyTopics = [];
+  return t;
+}
+
+test("WHY_PASS_FALLBACK: a Why slot the editor passes on takes the usual news pick at the slot's time, once, and is not called missed", async () => {
+  const { db, f, s, setClock } = await passedWhySlot();
+  const id = await maybeSelectWhy(s);
+  assert.ok(id, "the passed slot takes a news Short");
+  const ep = (await getEpisode(db, id!))!;
+  assert.equal(ep.lane, "news");
+  assert.match(ep.story_json.headline, /Starfield/);
+  assert.equal(new Date(ep.slot_at!).toISOString(), "2026-12-12T18:30:00.000Z", "it goes out at the Why slot's time");
+  assert.equal((await db.query(`SELECT 1 FROM events WHERE kind = 'why_passed'`)).length, 1);
+  const [fill] = await db.query<{ episode_id: string; detail: { made: boolean; kind: string; slot_at: string } }>(
+    `SELECT episode_id, detail FROM events WHERE kind = 'why_pass_fill'`,
+  );
+  assert.equal(fill?.episode_id, id);
+  assert.deepEqual([fill?.detail.made, fill?.detail.kind, fill?.detail.slot_at], [true, "news", "2026-12-12T18:30:00.000Z"]);
+  assert.ok(f.notifications.some((n) => /18:30 slot empty .*goes out in it instead/.test(n)));
+  // Tried once: the next tick neither asks the Why editor nor the news editor again.
+  const whyCalls = f.whyPrompts?.length ?? 0;
+  assert.equal(f.selections, 1);
+  setClock(new Date("2026-12-12T17:05:00Z"));
+  assert.equal(await maybeSelectWhy(s), undefined);
+  assert.equal(f.whyPrompts?.length ?? 0, whyCalls);
+  assert.equal(f.selections, 1);
+  // The output watch counts the slot as made (src/outputwatch.ts reads slot_at).
+  const taken = (await db.query<{ at: string }>(`SELECT slot_at AS at FROM episodes WHERE slot_at IS NOT NULL`)).map(
+    (r) => new Date(r.at),
+  );
+  assert.deepEqual(
+    missedSlots(["12:00", "18:30"], new Date("2026-12-12T13:00:00Z"), new Date("2026-12-12T19:00:00Z"), "Europe/London", taken),
+    [],
+  );
+  await db.close();
+});
+
+test("WHY_PASS_FALLBACK: a slot passed before a restart (no fallback tried yet) still gets its one fallback", async () => {
+  const { db, f, s } = await passedWhySlot();
+  // The code before the deploy passed the 18:30 slot: its try is spent and its why_passed line written.
+  await db.query(`INSERT INTO settings (key, value) VALUES ('weekly_tried:why:2026-12-12T18:30:00.000Z', 'yes')`);
+  await db.query(`INSERT INTO events (episode_id, kind, detail) VALUES (NULL, 'why_passed', $1)`, [
+    JSON.stringify({ slot_at: "2026-12-12T18:30:00.000Z", reason: "its sources never say why" }),
+  ]);
+  const id = await maybeSelectWhy(s);
+  assert.ok(id, "the passed slot falls back");
+  assert.equal(f.whyPrompts?.length ?? 0, 0, "the Why editor is not asked again");
+  assert.equal(new Date((await getEpisode(db, id!))!.slot_at!).toISOString(), "2026-12-12T18:30:00.000Z");
+  const [fill] = await db.query<{ detail: { passed: string } }>(`SELECT detail FROM events WHERE kind = 'why_pass_fill'`);
+  assert.equal(fill!.detail.passed, "its sources never say why");
+  await db.close();
+});
+
+test("WHY_PASS_FALLBACK: a Why step that fails still falls back; WHY_PASS_FALLBACK=false keeps the old empty slot", async () => {
+  const failing = await passedWhySlot();
+  (failing.s as unknown as { discoverEvergreen: unknown }).discoverEvergreen = async () => {
+    throw new Error("evergreen feed down");
+  };
+  const id = await maybeSelectWhy(failing.s);
+  assert.ok(id, "the failed Why step gives way to the news pick");
+  const [fill] = await failing.db.query<{ detail: { passed: string } }>(
+    `SELECT detail FROM events WHERE kind = 'why_pass_fill'`,
+  );
+  assert.match(fill!.detail.passed, /the Why step failed: evergreen feed down/);
+  await failing.db.close();
+
+  const off = await passedWhySlot({ whyPassFallback: false });
+  assert.equal(await maybeSelectWhy(off.s), undefined);
+  assert.equal(off.f.selections ?? 0, 0, "no news pick");
+  assert.equal((await off.db.query(`SELECT 1 FROM episodes`)).length, 0);
+  assert.equal((await off.db.query(`SELECT 1 FROM events WHERE kind = 'why_pass_fill'`)).length, 0);
+  await off.db.close();
+});
+
+test("WHY_PASS_FALLBACK: the game day cap, the day's target and the news editor's pass still leave the slot empty, with one line saying why", async () => {
+  const reasonOf = async (db: Db) => {
+    const rows = await db.query<{ detail: { made: boolean; why: string } }>(
+      `SELECT detail FROM events WHERE kind = 'why_pass_fill'`,
+    );
+    assert.equal(rows.length, 1, "one line");
+    assert.equal(rows[0]!.detail.made, false);
+    assert.equal((await db.query(`SELECT 1 FROM episodes`)).length, 0, "nothing made");
+    return rows[0]!.detail.why;
+  };
+  // Every fresh story names a game whose day is used up: the cap holds strictly, the news editor is not asked.
+  const capped = await passedWhySlot({ gameDayCap: gameDayCapFor("Starfield=0") });
+  assert.equal(await maybeSelectWhy(capped.s), undefined);
+  assert.equal(capped.f.selections ?? 0, 0);
+  assert.match(await reasonOf(capped.db), /used up/);
+  await capped.db.close();
+  // The day's Shorts target is met.
+  const full = await passedWhySlot({ dailyTarget: 0, sprintExtra: 0 });
+  assert.equal(await maybeSelectWhy(full.s), undefined);
+  assert.match(await reasonOf(full.db), /target is already met/);
+  await full.db.close();
+  // The news editor passes on every story too.
+  const pass = await passedWhySlot();
+  pass.f.pick = -1;
+  assert.equal(await maybeSelectWhy(pass.s), undefined);
+  assert.equal(pass.f.selections, 1);
+  assert.match(await reasonOf(pass.db), /news editor passed/);
+  await pass.db.close();
+});
+
 test("one breaking Short a day: a second story waits for a news slot unless it scores BREAKING_BIG_SCORE", async () => {
   const { db, f, s, setClock } = await setup({
     dailyTarget: 6,

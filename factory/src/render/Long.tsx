@@ -4306,7 +4306,7 @@ export const Long: React.FC<LongProps> = (props) => {
     const tune = bedAt(button === undefined ? at : Math.max(0, at - 1));
     return [
       { name: mix.swell, volume: LEVEL.swellLong, seconds: 1.4 },
-      { name: mix.land, volume: button !== undefined ? LEVEL.buttonLong : LEVEL.landLong, seconds: 1.8 },
+      { name: mix.land, volume: mix.landVolume, seconds: 1.8 },
     ].flatMap(({ name, volume, seconds }) => {
       const from = at - leadFrames(name, fps);
       if (from < 0 || quoteSpans.some(q => from < q.from + q.frames && from + fps * seconds > q.from)) return [];

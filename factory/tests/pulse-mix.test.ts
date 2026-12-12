@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { shortMix, entryMix } from "../src/render/pulseMix.ts";
-import { inKey } from "../src/render/soundscape.ts";
+import { inKey, LEVEL } from "../src/render/soundscape.ts";
 import { bedVolume, clipVolume } from "../src/render/StreamWeekly.tsx";
 
 const base = {
@@ -47,7 +47,14 @@ test("chapters, ranks and the winner each get one distinct landing and a soft le
     entryMix("chapter", 1, false), entryMix("rank", 3, false), entryMix("rank", 1, false),
   ];
   assert.deepEqual(chosen.map(m => m.land), ["pulse/chapter", "pulse/rank", "pulse/win"]);
-  assert.equal(entryMix("rank", 1, true).land, "foley/button");
+  assert.equal(chosen[0]!.landVolume, LEVEL.landLong);
+  for (const [i, cue] of [
+    entryMix("chapter", 1, true), entryMix("rank", 3, true), entryMix("rank", 1, true),
+  ].entries()) {
+    assert.equal(cue.land, chosen[i]!.land);
+    assert.equal(cue.swell, "pulse/rise");
+    assert.equal(cue.landVolume, LEVEL.buttonLong);
+  }
   for (const cue of chosen) {
     for (const src of ["music_1.mp3", "music_4.mp3"])
       for (const name of [cue.swell, cue.land]) assert.ok(existsSync("public/sfx/"+inKey(name,src)+".mp3"));

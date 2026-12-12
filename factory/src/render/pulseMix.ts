@@ -1,6 +1,6 @@
 import { MOTION_SFX, planMotionSfxCues, type MotionSfxInput } from "./motionSfx.ts";
 import type { SfxCue } from "./plan.ts";
-import { leadFrames, SFX, sfxFile } from "./soundscape.ts";
+import { leadFrames, LEVEL, SFX, sfxFile } from "./soundscape.ts";
 
 interface ShortMix extends MotionSfxInput {
   soundPlan?: "sparse";
@@ -51,7 +51,9 @@ export function shortMix(input: ShortMix): SfxCue[] {
 export function entryMix(kind: "chapter" | "rank", rank: number | undefined, button: boolean) {
   const chapter = kind === "chapter";
   return {
-    swell: button ? SFX.swell : "pulse/rise",
-    land: button ? "foley/button" : chapter ? "pulse/chapter" : rank === 1 ? "pulse/win" : "pulse/rank",
+    // A chapter button only changes the timing and level of this sound.
+    landVolume: button ? LEVEL.buttonLong : LEVEL.landLong,
+    swell: "pulse/rise",
+    land: chapter ? "pulse/chapter" : rank === 1 ? "pulse/win" : "pulse/rank",
   };
 }

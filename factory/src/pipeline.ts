@@ -2287,6 +2287,64 @@ async function logSeatHolders(db: Db): Promise<void> {
   log("info", "selection waits: production seats taken", { holders });
 }
 
+type SlotStory = { cluster: StoryCluster; sighting: Sighting };
+
+/**
+ * The stories a news slot may pick from: the fresh sightings not yet seen (nor covered by a big story under another of
+ * its hashes), corroborated or an allowed rumour within the day's rumour cap, with a score above nothing.
+ */
+async function slotStories(s: Services): Promise<{ sightings: SlotStory[]; eligible: SlotStory[] }> {
+  const { db, cfg } = s;
+  const seen = await seenHashes(db);
+  const sightings = (await recentSightings(s)).filter(
+    (x) =>
+      !seen.has(x.cluster.hash) &&
+      // A story the big-story desk has made or sees planned is not picked again by a slot under another of its hashes.
+      !(cfg.bigStoryMode === "make" && lastBigCovered.has(x.cluster.hash)),
+  );
+  // Rumours are capped a day: once today's is in, stories carrying rumour signals wait for tomorrow.
+  const rumoursToday = cfg.includeRumours
+    ? await countRumoursToday(db, cfg.timezone)
+    : 0;
+  const rumourCap = await rumoursPerDayNow(db, cfg); // the leak verdict may have lowered it (src/experiments.ts)
+  const eligible = sightings
+    .filter(
+      (x) =>
+        x.cluster.corroborated ||
+        (cfg.includeRumours && x.cluster.rumourSignals),
+    )
+    .filter((x) => !(x.cluster.rumourSignals && rumoursToday >= rumourCap))
+    .filter((x) => x.cluster.score > 0);
+  return { sightings, eligible };
+}
+
+/**
+ * A slot's stories in pick order. ANALYTICS_LOOP_SCORING (src/loopfeedback.ts): the weekly report's small multiplier
+ * per story type and format reorders them (sightings arrive best score first, so with no multipliers nothing moves).
+ * LOOP_FANDOM_WEIGHT: the report's strong-fandom key lifts (or lowers) a story in a strong-identity fandom too.
+ */
+function rankForSlot(cfg: Config, now: Date, eligible: SlotStory[]): StoryCluster[] {
+  const loopW = loopWeights(cfg, now);
+  const weights = cfg.loopFandomWeight ? loopW : withoutFandomWeight(loopW);
+  const weighted = (x: SlotStory) => {
+    const k = guessKind(x.cluster.headline, x.cluster.rumourSignals);
+    return (
+      breakingScore(x.cluster, x.sighting) *
+      pickWeight(
+        weights,
+        k.storyType,
+        k.format,
+        strongFandom({ title: x.cluster.headline, game: x.cluster.gameHint }),
+      )
+    );
+  };
+  return (
+    Object.keys(weights).length
+      ? [...eligible].sort((a, b) => weighted(b) - weighted(a))
+      : eligible
+  ).map((x) => x.cluster);
+}
+
 export async function maybeSelect(s: Services): Promise<string | undefined> {
   const { db, cfg } = s;
   const now = s.now();
@@ -2316,8 +2374,19 @@ export async function maybeSelect(s: Services): Promise<string | undefined> {
           })
         : undefined;
     if (seated) {
-      log("info", "why slot took the spare production seat", { id: seated, producing, max: cfg.maxProducing });
-      await logEvent(db, seated, "why_seat", { producing, max: cfg.maxProducing });
+      // WHY_PASS_FALLBACK: the seat may go to the slot's fallback Short (news or ranking), said as such.
+      // A ready spare moved into the slot is not in production: it takes no seat.
+      const [filled] = await db.query<{ kind: string | null }>(
+        `SELECT detail->>'kind' AS kind FROM events WHERE episode_id = $1 AND kind = 'why_pass_fill'`,
+        [seated],
+      );
+      if (filled?.kind === "spare") return seated;
+      log("info", filled ? "why slot's fallback Short took the spare production seat" : "why slot took the spare production seat", {
+        id: seated,
+        producing,
+        max: cfg.maxProducing,
+      });
+      await logEvent(db, seated, "why_seat", { producing, max: cfg.maxProducing, ...(filled ? { fallback: true } : {}) });
       return seated;
     }
     // 4 Dec 2026: the 22:00 slot went by with the seats taken for five hours and no record of by what.
@@ -2382,26 +2451,7 @@ export async function maybeSelect(s: Services): Promise<string | undefined> {
   if (total >= dailyTargetNow(cfg, now))
     return (await maybeSelectLongAfterTarget(s)) ?? (await maybeSelectSpare(s)) ?? undefined;
 
-  const seen = await seenHashes(db);
-  const sightings = (await recentSightings(s)).filter(
-    (x) =>
-      !seen.has(x.cluster.hash) &&
-      // A story the big-story desk has made or sees planned is not picked again by a slot under another of its hashes.
-      !(cfg.bigStoryMode === "make" && lastBigCovered.has(x.cluster.hash)),
-  );
-  // Rumours are capped a day: once today's is in, stories carrying rumour signals wait for tomorrow.
-  const rumoursToday = cfg.includeRumours
-    ? await countRumoursToday(db, cfg.timezone)
-    : 0;
-  const rumourCap = await rumoursPerDayNow(db, cfg); // the leak verdict may have lowered it (src/experiments.ts)
-  const eligible = sightings
-    .filter(
-      (x) =>
-        x.cluster.corroborated ||
-        (cfg.includeRumours && x.cluster.rumourSignals),
-    )
-    .filter((x) => !(x.cluster.rumourSignals && rumoursToday >= rumourCap))
-    .filter((x) => x.cluster.score > 0);
+  const { sightings, eligible } = await slotStories(s);
 
   // 1. Breaking lane. During a live showcase (a Direct, a State of Play) it sprints: a few more
   // Shorts that day and a lower bar for the showcase's own stories, but only while the quota still
@@ -2550,29 +2600,8 @@ export async function maybeSelect(s: Services): Promise<string | undefined> {
       (await maybeSelectWhy(s)) ??
       (await maybeSelectSpare(s))
     );
-  // ANALYTICS_LOOP_SCORING (src/loopfeedback.ts): the weekly report's small multiplier per story type and format
-  // reorders the slot's candidates (sightings arrive best score first, so with no multipliers nothing moves).
-  // Breaking news above never passes through it: speed matters more than format.
-  // LOOP_FANDOM_WEIGHT: the report's strong-fandom key lifts (or lowers) a story in a strong-identity fandom too.
-  const loopW = loopWeights(cfg, now);
-  const weights = cfg.loopFandomWeight ? loopW : withoutFandomWeight(loopW);
-  const weighted = (x: (typeof eligible)[number]) => {
-    const k = guessKind(x.cluster.headline, x.cluster.rumourSignals);
-    return (
-      breakingScore(x.cluster, x.sighting) *
-      pickWeight(
-        weights,
-        k.storyType,
-        k.format,
-        strongFandom({ title: x.cluster.headline, game: x.cluster.gameHint }),
-      )
-    );
-  };
-  const ranked = (
-    Object.keys(weights).length
-      ? [...eligible].sort((a, b) => weighted(b) - weighted(a))
-      : eligible
-  ).map((x) => x.cluster);
+  // Breaking news above never passes through the loop weights: speed matters more than format.
+  const ranked = rankForSlot(cfg, now, eligible);
   // GAME_DAY_CAP (src/gamecap.ts): a story naming a game whose Shorts for the day are used up leaves the slot's list
   // before the best twelve are taken; when every story names one, the slot keeps them all (an empty slot costs more).
   const capCut = capCounts
@@ -3024,6 +3053,8 @@ async function createEvergreen(
   s: Services,
   due: Date,
   spare = false,
+  /** GAME_DAY_CAP: true for a topic naming a game whose Shorts for the day are used up; it is left out. */
+  capped?: (text: string) => boolean,
 ): Promise<string | undefined> {
   const { db } = s;
   const now = s.now();
@@ -3036,7 +3067,7 @@ async function createEvergreen(
   // Ranked by recent YouTube demand, topics with none skipped (src/discovery/searchdemand.ts).
   const { candidates, demand, skipped } = await demandRanked(
     s,
-    await s.discoverEvergreen(),
+    (await s.discoverEvergreen()).filter((c) => !capped?.(c.name)),
   );
   if (!candidates.length) return undefined;
   const topic = await selectEvergreenTopic(
@@ -3049,6 +3080,10 @@ async function createEvergreen(
     log("info", "editor passed on every evergreen candidate", {
       reason: topic.reason,
     });
+    return undefined;
+  }
+  if (capped?.(`${topic.title_idea} ${topic.theme}`)) {
+    log("info", "evergreen topic held by the game day cap", { theme: topic.theme });
     return undefined;
   }
   const pickedDemand = demand.get(candidates[topic.candidate_index]!.name);
@@ -3364,6 +3399,21 @@ export async function fillSpareGaps(s: Services): Promise<string | undefined> {
     )
     .sort((a, b) => a.getTime() - b.getTime())[0];
   if (!gap) return undefined;
+  return spareForSlot(s, gap);
+}
+
+/**
+ * The first ready run spare that fits the slot's day goes out in it (fillSpareGaps, and a passed Why slot's fallback
+ * first, so a Short already rendered and approved is never passed over for a fresh one). `capped`: GAME_DAY_CAP, a
+ * spare naming a game whose Shorts for the day are used up is left for another day.
+ */
+async function spareForSlot(
+  s: Services,
+  gap: Date,
+  capped?: (text: string) => boolean,
+): Promise<string | undefined> {
+  const { db, cfg } = s;
+  if (!cfg.shortRunFile) return undefined;
   // A slot the 03:00 rule emptied on purpose stays empty.
   const [bumped] = await db.query(`SELECT 1 FROM settings WHERE key = $1`, [
     `weekly_tried:bumped:${gap.toISOString()}`,
@@ -3374,7 +3424,11 @@ export async function fillSpareGaps(s: Services): Promise<string | undefined> {
       ORDER BY created_at ASC`,
   );
   const day = dayKey(gap, cfg.timezone);
-  const pick = ready.find((e) => spareFits(e.story_json.spare ?? {}, day));
+  const pick = ready.find(
+    (e) =>
+      spareFits(e.story_json.spare ?? {}, day) &&
+      !capped?.(`${e.script_json?.youtube.title ?? ""} ${e.story_json.headline} ${e.story_json.gameHint ?? ""}`),
+  );
   if (!pick) return undefined;
   const [moved] = await db.query<{ id: string }>(
     `UPDATE episodes SET slot_at = $2, next_attempt_at = NULL WHERE id = $1 AND slot_at IS NULL RETURNING id`,
@@ -3515,9 +3569,28 @@ export async function maybeSelectWhy(s: Services): Promise<string | undefined> {
         AND created_at > $1::timestamptz - interval '3 hours'`,
     [now],
   );
-  if (dropped.length > WHY_DROP_RETRIES) return undefined;
+  // Every retry used: the slot falls back once to the usual selection (WHY_PASS_FALLBACK) rather than go by empty.
+  if (dropped.length > WHY_DROP_RETRIES)
+    return cfg.whyPassFallback
+      ? whyPassFill(s, due, `the Why picks failed their checks ${dropped.length} times.`)
+      : undefined;
   const tryKey = `why:${due.toISOString()}${dropped.length ? `:${dropped.length}` : ""}`;
-  if (await weeklyTried(db, tryKey)) return undefined;
+  if (await weeklyTried(db, tryKey)) {
+    // A slot already passed (by an earlier tick, or by the code before a restart) still gets its one fallback, read
+    // from its why_passed line; once that is tried, nothing more is read.
+    if (!cfg.whyPassFallback) return undefined;
+    const [tried] = await db.query(`SELECT 1 FROM settings WHERE key = $1`, [
+      `weekly_tried:whyfill:${due.toISOString()}`,
+    ]);
+    if (tried) return undefined;
+    const [prior] = await db.query<{ reason: string | null }>(
+      `SELECT detail->>'reason' AS reason FROM events
+        WHERE kind = 'why_passed' AND created_at > $1::timestamptz - interval '1 day' AND detail->>'slot_at' = $2
+        ORDER BY created_at DESC LIMIT 1`,
+      [now, due.toISOString()],
+    );
+    return prior ? whyPassFill(s, due, prior.reason ?? "the Why editor passed") : undefined;
+  }
   // The news slots already gave way to this one; it is held only once the cap itself is reached.
   if (
     await holdWhyForCap(db, cfg, now, due, (m) => s.notify(m)).catch(
@@ -3525,6 +3598,36 @@ export async function maybeSelectWhy(s: Services): Promise<string | undefined> {
     )
   )
     return undefined;
+  // WHY_PASS_FALLBACK: a slot the Why steps leave empty (the editor passed, no source said why, nothing fresh, a step
+  // failed) takes one Short from the usual selection instead (12 Dec 2026: the 12:00 slot went by with nothing made
+  // after both questions were refused). A slot given way to a big story on purpose stays empty.
+  let passed: string;
+  try {
+    const made = await whyForDueSlot(s, due, dropped);
+    if (made === undefined || typeof made === "string") return made;
+    passed = made.passed;
+  } catch (err) {
+    if (err instanceof FatalError || !cfg.whyPassFallback) throw err;
+    passed = `the Why step failed: ${errorMessage(err)}`;
+    log("warn", "why step failed; the slot falls back to the usual selection", {
+      slot: due.toISOString(),
+      error: errorMessage(err),
+    });
+  }
+  return whyPassFill(s, due, passed);
+}
+
+/**
+ * The Why steps for a due slot: the GTA File part, a planned topic, the callback, then the editor's pick. A Short's id,
+ * `{ passed }` when the slot is left with nothing, or undefined when it gave way to a big story on purpose.
+ */
+async function whyForDueSlot(
+  s: Services,
+  due: Date,
+  dropped: Array<{ game: string | null }>,
+): Promise<string | { passed: string } | undefined> {
+  const { db, cfg } = s;
+  const now = s.now();
   // The GTA File (src/gtafile.ts) owns its slot: the part planned for today, else the slot goes to the Why editor.
   const file = gtaFileFrom(cfg);
   if (file && isGtaFileSlot(file, due, cfg.timezone)) {
@@ -3645,7 +3748,7 @@ export async function maybeSelectWhy(s: Services): Promise<string | undefined> {
   const uncapped = fresher.filter((c) => !whyFull(c.name));
   const base = uncapped.length ? uncapped : fresher;
   const { candidates, demand, skipped } = await demandRanked(s, base);
-  if (!candidates.length) return undefined;
+  if (!candidates.length) return { passed: "no Why game was left after the freshness and demand checks." };
   const demandText = await topicDemand(s, "why");
   let topic = await selectWhyTopic(
     s.llm,
@@ -3681,10 +3784,10 @@ export async function maybeSelectWhy(s: Services): Promise<string | undefined> {
       slot_at: due.toISOString(),
       reason: stale.length ? stale.join(" ") : topic.reason,
     });
-    return undefined;
+    return { passed: stale.length ? stale.join(" ") : topic.reason };
   }
   let pack = await whySourcePack(s, topic);
-  if (!pack) return undefined;
+  if (!pack) return { passed: `"${topic.question}": no usable Wikipedia article.` };
   // WHY_ANSWER_CHECK (src/editorial/why.ts): a pick whose sources never say why gives way to one more pick, told why,
   // rather than spend the slot on a Short that can only be dropped as thin or fail its fact check on a guessed reason.
   let answer = cfg.whyAnswerCheck ? await checkWhyAnswer(s, topic, pack.checked) : undefined;
@@ -3715,7 +3818,7 @@ export async function maybeSelectWhy(s: Services): Promise<string | undefined> {
       ].join(" ");
       log("info", "editor passed on every why question", { reason });
       await logEvent(db, null, "why_passed", { slot_at: due.toISOString(), reason });
-      return undefined;
+      return { passed: reason };
     }
     topic = again;
     pack = againPack;
@@ -3780,7 +3883,7 @@ export async function maybeSelectWhy(s: Services): Promise<string | undefined> {
       slotAt: due,
     }))
   )
-    return undefined;
+    return { passed: `"${topic.question}" was made before.` };
   const picked = candidates[topic.candidate_index];
   const pickedDemand = picked ? demand.get(picked.name) : undefined;
   await logEvent(db, id, "selected", {
@@ -3809,6 +3912,117 @@ export async function maybeSelectWhy(s: Services): Promise<string | undefined> {
     question: topic.question,
     game: topic.game,
   });
+  return id;
+}
+
+/**
+ * WHY_PASS_FALLBACK (on unless "false"): a due Why slot the Why steps left empty takes one Short from the usual
+ * selection instead, so it goes out at the slot's time: first the news pick a news slot would make (fresh, corroborated
+ * or an allowed rumour, not yet seen, not covered by a big story, ranked the same way), then an evergreen ranking. The
+ * game day cap holds strictly here (a capped game's stories and topics are left out, never all kept), and the day's
+ * Shorts target, SHORTS_PER_DAY_MAX and a big story's claim on filler slots still apply. Tried once per slot; with
+ * nothing fair, the slot stays empty and one line says why.
+ */
+export async function whyPassFill(
+  s: Services,
+  due: Date,
+  passed: string,
+): Promise<string | undefined> {
+  const { db, cfg } = s;
+  if (!cfg.whyPassFallback) return undefined;
+  const now = s.now();
+  // Another lane took the slot meanwhile: nothing to fill.
+  if ((await takenSlots(db)).some((t) => t.getTime() === due.getTime())) return undefined;
+  // A slot the 03:00 rule emptied on purpose for a breaking story stays empty.
+  const [bumped] = await db.query(`SELECT 1 FROM settings WHERE key = $1`, [`weekly_tried:bumped:${due.toISOString()}`]);
+  if (bumped) return undefined;
+  if (await weeklyTried(db, `whyfill:${due.toISOString()}`)) return undefined;
+  const empty = async (why: string): Promise<undefined> => {
+    log("info", "why slot passed and the fallback found nothing fair; the slot stays empty", {
+      slot: due.toISOString(),
+      passed,
+      why,
+    });
+    await logEvent(db, null, "why_pass_fill", { slot_at: due.toISOString(), passed, made: false, why }).catch(
+      () => undefined,
+    );
+    return undefined;
+  };
+  if ((await shortsTowardTarget(db, cfg)) >= dailyTargetNow(cfg, now))
+    return empty("the day's Shorts target is already met");
+  if (await holdWhyForCap(db, cfg, now, due, (m) => s.notify(m)).catch(() => false))
+    return empty("SHORTS_PER_DAY_MAX is reached");
+  if (await bumpFiller(db, cfg, "why", now)) return empty("the slot gave way to a big story");
+  // GAME_DAY_CAP (src/gamecap.ts): counted as the news slot counts it; a fault leaves the cap open, as there.
+  const capCounts = cfg.gameDayCap.length
+    ? await gameCapCounts(s).catch((err) => {
+        log("warn", "game day cap count failed", { error: errorMessage(err) });
+        return undefined;
+      })
+    : undefined;
+  const capped = (text: string) => !!capCounts && !!fullCap(cfg.gameDayCap, capCounts, text);
+  // 1. A run spare already rendered, checked and approved (fillSpareGaps' own pick; it says so itself).
+  let kind = "spare";
+  let id = await spareForSlot(s, due, capped);
+  // 2. The news pick a news slot would make, with its premise test split keyed on this slot.
+  const { eligible } = await slotStories(s);
+  const ranked = rankForSlot(cfg, now, eligible);
+  const uncapped = ranked.filter((c) => !capped(`${c.headline} ${c.gameHint ?? ""}`));
+  if (!id && uncapped.length) {
+    kind = "news";
+    const pool = uncapped.slice(0, 12);
+    const premiseArm =
+      cfg.storyPremiseGateShare > 0
+        ? premiseArmFor(unitHash(`premise:${due.toISOString()}`), cfg.storyPremiseGateShare)
+        : undefined;
+    const gated = premiseArm ? gateCandidates(pool, premiseArm) : undefined;
+    id = await createFromChoice(
+      s,
+      gated?.kept ?? pool,
+      { lane: "news", priority: LANE_PRIORITY.news, slotAt: due },
+      `why slot fallback ${due.toISOString()}`,
+    );
+    if (premiseArm && gated)
+      await logEvent(db, id ?? null, "premise_gate", {
+        arm: premiseArm,
+        slot: due.toISOString(),
+        dropped: gated.dropped,
+        allFlagged: gated.allFlagged,
+        candidates: pool.length,
+        why_fallback: true,
+      }).catch(() => undefined);
+  }
+  // 3. An evergreen ranking, its capped games left out.
+  if (!id && cfg.evergreenEnabled && !(await bumpFiller(db, cfg, "evergreen", now))) {
+    kind = "evergreen";
+    id = await createEvergreen(s, due, false, capped);
+  }
+  if (!id)
+    return empty(
+      `${
+        uncapped.length
+          ? "the news editor passed on every story"
+          : ranked.length
+            ? `every fresh news story names a game whose Shorts for today are used up (${ranked.length} held)`
+            : "no fresh news story is waiting"
+      }${cfg.evergreenEnabled ? ", and no ranking topic was picked" : ""}${cfg.shortRunFile ? "; no ready spare fits" : ""}`,
+    );
+  const ep = await getEpisode(db, id);
+  const title = ep?.script_json?.youtube.title ?? ep?.story_json.headline ?? id;
+  await logEvent(db, id, "why_pass_fill", { slot_at: due.toISOString(), passed, made: true, kind });
+  log("info", "a passed Why slot takes a Short from the usual selection", {
+    id,
+    kind,
+    slot: due.toISOString(),
+    passed,
+  });
+  if (kind !== "spare")
+    await s
+      .notify({
+        level: "info",
+        content: `The Why editor left the ${slotLabel(due, cfg.timezone)} slot empty (${passed.slice(0, 200)}), so ${kind === "news" ? "the news story" : "the ranking"} "${title}" goes out in it instead.`,
+      })
+      .catch(() => undefined);
   return id;
 }
 
